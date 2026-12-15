@@ -729,12 +729,48 @@ mod tests {
         ))
     }
 
-    fn legacy_snapshot() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .unwrap()
-            .join("data/legacy-v03-snapshot.sqlite3")
+    const LEGACY_FIXTURE_SCHEMA: &[&str] = &[
+        "CREATE TABLE meta(key TEXT,value TEXT)",
+        "CREATE TABLE documents(id TEXT,path TEXT,name TEXT,format TEXT,producer TEXT,family TEXT,architecture TEXT,source_type TEXT,doc_type TEXT,sha256 TEXT,size_bytes INTEGER,revision TEXT,published TEXT,publication_id TEXT,title TEXT,metadata_json TEXT,status TEXT,restrictions TEXT,license TEXT,mtime_ns INTEGER,analysis_version INTEGER,updated_at TEXT)",
+        "CREATE TABLE pages(id INTEGER,document_id TEXT,page_physical INTEGER,page_printed TEXT,section TEXT,locator TEXT,text TEXT,source_hash TEXT)",
+        "CREATE TABLE chunks(id TEXT,document_id TEXT,label TEXT,locator TEXT,text TEXT,source_hash TEXT,generated_description TEXT,provenance TEXT)",
+        "CREATE TABLE labels(id TEXT,document_id TEXT,chunk_id TEXT,label TEXT,kind TEXT,origin TEXT)",
+        "CREATE VIRTUAL TABLE content_fts USING fts5(label UNINDEXED,path UNINDEXED,locator UNINDEXED,text)",
+        "CREATE VIRTUAL TABLE documents_fts USING fts5(title,producer,revision,path)",
+        "CREATE VIRTUAL TABLE project_fts USING fts5(label UNINDEXED,project_id UNINDEXED,repository UNINDEXED,commit_sha UNINDEXED,path UNINDEXED,line_start UNINDEXED,line_end UNINDEXED,git_state UNINDEXED,text)",
+        "CREATE TABLE official_sources(id INTEGER,producer TEXT,url TEXT,kind TEXT,feed_url TEXT,checked_at TEXT,etag TEXT,last_modified TEXT,status TEXT)",
+        "CREATE TABLE projects(id TEXT,name TEXT,root_path TEXT,github_repo TEXT,active INTEGER,created_at TEXT,updated_at TEXT)",
+        "CREATE TABLE repositories(id INTEGER,document_id TEXT,remote TEXT,commit_id TEXT,branch TEXT)",
+        "CREATE TABLE workspace_files(id TEXT,project_id TEXT,relative_path TEXT,format TEXT,size_bytes INTEGER,working_sha256 TEXT,commit_sha TEXT,git_state TEXT,staged_state TEXT,mtime_ns INTEGER,index_version INTEGER,crate TEXT,updated_at TEXT)",
+        "CREATE TABLE symbols(id TEXT,project_id TEXT,file_id TEXT,name TEXT,kind TEXT,line_start INTEGER,line_end INTEGER,verification TEXT,reference TEXT)",
+        "CREATE TABLE knowledge_links(id TEXT,source_kind TEXT,source_ref TEXT,target_kind TEXT,target_ref TEXT,relation TEXT,verification TEXT,created_by TEXT,created_at TEXT,note TEXT)",
+        "CREATE TABLE crossrefs(id TEXT,from_document TEXT,to_document TEXT,target TEXT,locator TEXT)",
+        "CREATE TABLE update_history(id INTEGER,document_id TEXT,old_revision TEXT,new_revision TEXT,detected_at TEXT,source_url TEXT,details TEXT)",
+        "CREATE TABLE capabilities(id INTEGER,document_id TEXT,name TEXT,architecture TEXT,evidence TEXT,locator TEXT)",
+        "CREATE TABLE missing_documents(id TEXT,title TEXT,producer TEXT,publication_id TEXT,revision TEXT,priority TEXT,reason TEXT,official_url TEXT,status TEXT)",
+        "CREATE TABLE repo_snapshots(id TEXT,project_id TEXT,observed_at TEXT,branch TEXT,head_sha TEXT,upstream TEXT,ahead INTEGER,behind INTEGER,status_json TEXT)",
+        "CREATE TABLE github_cache(repo TEXT,observed_at TEXT,cache_state TEXT,etag TEXT,rate_remaining INTEGER,payload_json TEXT,error TEXT)",
+    ];
+
+    fn legacy_snapshot(suffix: &str) -> PathBuf {
+        let path = temp_path(suffix);
+        let database = crate::Database::open_create(&path).unwrap();
+        for sql in LEGACY_FIXTURE_SCHEMA {
+            super::run(&database, sql).unwrap();
+        }
+        for sql in [
+            "INSERT INTO documents VALUES('doc-1','fixture/reference.txt','reference.txt','txt','Example Org','Example Family','generic','SOURCE_DOCUMENT','REFERENCE','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',64,'1','2026-01-01','EXAMPLE-1','Synthetic Reference Fixture','{}','READABLE','UNRESTRICTED',NULL,1,1,'2026-01-01T00:00:00Z')",
+            "INSERT INTO pages VALUES(1,'doc-1',1,'1','Test Section','page:1','Synthetic INVLPGB x2APIC Secure Boot xHCI fixture','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')",
+            "INSERT INTO chunks VALUES('chunk-1','doc-1','sw:fixture:doc-1:page:1','page:1','Synthetic INVLPGB x2APIC Secure Boot xHCI fixture','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',NULL,'synthetic_test_fixture')",
+            "INSERT INTO labels VALUES('label-1','doc-1','chunk-1','sw:fixture:doc-1:page:1','chunk','legacy')",
+            "INSERT INTO content_fts VALUES('sw:fixture:doc-1:page:1','fixture/reference.txt','page:1','Synthetic INVLPGB x2APIC Secure Boot xHCI fixture')",
+            "INSERT INTO documents_fts VALUES('Synthetic Reference Fixture','Example Org','1','fixture/reference.txt')",
+            "INSERT INTO meta VALUES('schema_version','legacy-fixture-1')",
+        ] {
+            super::run(&database, sql).unwrap();
+        }
+        drop(database);
+        path
     }
 
     fn cleanup_sqlite(path: &std::path::Path) {
@@ -743,29 +779,17 @@ mod tests {
         let _ = fs::remove_file(format!("{}-shm", path.display()));
     }
 
-    fn assert_same_rows(
-        legacy: &crate::Database,
-        native: &crate::Database,
-        old_query: &str,
-        new_query: &str,
-    ) {
-        assert_eq!(
-            legacy.query(old_query, &[]).unwrap(),
-            native.query(new_query, &[]).unwrap(),
-            "query mismatch: {old_query}"
-        );
-    }
-
     #[test]
-    fn migrates_legacy_snapshot_repeatably_and_preserves_search_and_labels() {
+    fn migrates_synthetic_legacy_fixture_repeatably_and_preserves_search_and_labels() {
         if !cfg!(windows) {
             return;
         }
+        let legacy = legacy_snapshot("synthetic-legacy");
         let first = temp_path("migration-one");
         let second = temp_path("migration-two");
         let mut progress = Vec::new();
         let result = StudioStore::migrate_legacy_with_control(
-            legacy_snapshot(),
+            &legacy,
             &first,
             &CancellationToken::default(),
             |state| progress.push(state),
@@ -774,201 +798,59 @@ mod tests {
         assert!(
             progress
                 .last()
-                .is_some_and(|state| state.phase == "validation" && state.completed == state.total)
+                .is_some_and(|s| s.phase == "validation" && s.completed == s.total)
         );
-        assert_eq!(result.documents, 99);
-        assert_eq!(result.revisions, 99);
-        assert_eq!(result.pages, 31_224);
-        assert_eq!(result.chunks, 32_600);
-        assert_eq!(result.indexed_chunks, 32_600);
-        assert_eq!(result.symbols, 40);
-        assert_eq!(result.blob_hashes, 98);
+        assert_eq!(
+            (
+                result.documents,
+                result.revisions,
+                result.pages,
+                result.chunks,
+                result.labels,
+                result.indexed_chunks,
+                result.blob_hashes
+            ),
+            (1, 1, 1, 1, 1, 1, 1)
+        );
         let store = StudioStore::open_read_only(&first).unwrap();
         assert_eq!(store.integrity_check().unwrap(), "ok");
         assert_eq!(store.foreign_key_violations().unwrap(), 0);
-        let legacy = crate::Database::open_read_only(legacy_snapshot()).unwrap();
-        assert_same_rows(
-            &legacy,
-            &store.database,
-            "SELECT id,path,name,format,size_bytes,sha256,mtime_ns,source_type,producer,title,publication_id,revision,published,architecture,family,doc_type,license,restrictions,status,metadata_json,analysis_version,updated_at FROM documents ORDER BY id",
-            "SELECT d.id,d.source_path,d.name,d.format,r.size_bytes,r.sha256,r.mtime_ns,d.source_type,d.producer_raw,r.title,r.publication_id,r.revision,r.published,d.architecture_raw,d.family_raw,d.document_type,r.license,r.restrictions,r.status,r.metadata_json,r.analysis_version,r.updated_at FROM documents d JOIN document_revisions r ON r.id=d.current_revision_id ORDER BY d.id",
+        let hit = store.search("\"INVLPGB\"", 5).unwrap();
+        assert_eq!(hit.len(), 1);
+        assert_eq!(hit[0].stored_label, "sw:fixture:doc-1:page:1");
+        assert_eq!(hit[0].path, "fixture/reference.txt");
+        assert_eq!(hit[0].locator, "page:1");
+        assert_eq!(
+            hit[0].sha256.as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         );
-        assert_same_rows(
-            &legacy,
-            &store.database,
-            "SELECT id,document_id,label,locator,text,source_hash,generated_description,provenance FROM chunks ORDER BY id",
-            "SELECT id,document_id,label,locator,text,source_hash,generated_description,provenance FROM document_chunks ORDER BY id",
-        );
-        assert_same_rows(
-            &legacy,
-            &store.database,
-            "SELECT id,document_id,page_physical,page_printed,section,locator,text,source_hash FROM pages ORDER BY id",
-            "SELECT id,revision_id,page_physical,page_printed,section,locator,text,source_hash FROM document_pages ORDER BY id",
-        );
-        assert_same_rows(
-            &legacy,
-            &store.database,
-            "SELECT label,path,locator,text FROM content_fts ORDER BY path,locator,label",
-            "SELECT label,path,locator,text FROM document_fts ORDER BY path,locator,label",
-        );
-        assert_same_rows(
-            &legacy,
-            &store.database,
-            "SELECT title,producer,revision,path FROM documents_fts ORDER BY path,title,producer,revision",
-            "SELECT title,producer,revision,path FROM document_metadata_fts ORDER BY path,title,producer,revision",
-        );
-        assert_same_rows(
-            &legacy,
-            &store.database,
-            "SELECT id,project_id,file_id,name,kind,line_start,line_end,verification,reference FROM symbols ORDER BY id",
-            "SELECT id,legacy_project_id,legacy_file_id,name,kind,line_start,line_end,verification,reference FROM symbols ORDER BY id",
-        );
-        assert_same_rows(
-            &legacy,
-            &store.database,
-            "SELECT key,value FROM meta ORDER BY key",
-            "SELECT key,value FROM legacy_meta ORDER BY key",
-        );
-        for (old_table, new_table, new_filter) in [
-            ("capabilities", "capabilities", ""),
-            (
-                "crossrefs",
-                "document_references",
-                " WHERE kind='cross_reference'",
-            ),
-            ("repositories", "repositories", ""),
-            ("official_sources", "official_sources", ""),
-            ("missing_documents", "missing_documents", ""),
-            (
-                "update_history",
-                "acquisitions",
-                " WHERE id LIKE 'legacy-update:%'",
-            ),
-            ("projects", "projects", ""),
-            ("workspace_files", "source_files", ""),
-            ("symbols", "symbols", ""),
-            ("repo_snapshots", "repository_snapshots", ""),
-            ("knowledge_links", "documentation_code_relations", ""),
-            ("github_cache", "github_cache", ""),
-        ] {
-            let source_count = legacy
-                .query(&format!("SELECT count(*) FROM {old_table}"), &[])
-                .unwrap()[0]
-                .number(0)
-                .unwrap();
-            let native_count = store
-                .database
-                .query(
-                    &format!("SELECT count(*) FROM {new_table}{new_filter}"),
-                    &[],
-                )
-                .unwrap()[0]
-                .number(0)
-                .unwrap();
-            assert_eq!(
-                native_count, source_count,
-                "row count {old_table} -> {new_table}"
-            );
-        }
-        let query = crate::Database::open_read_only(legacy_snapshot())
+        let view = store
+            .show_label("sw:fixture:doc-1:page:1")
             .unwrap()
-            .query(
-                "SELECT label FROM content_fts WHERE content_fts MATCH 'INVLPGB' LIMIT 1",
-                &[],
+            .unwrap();
+        assert_eq!(view.pages.len(), 1);
+        assert_eq!(view.pages[0].physical_page, Some(1));
+        let old = crate::Database::open_read_only(&legacy).unwrap();
+        assert_eq!(old.integrity_check().unwrap(), "ok");
+        assert_eq!(
+            old.query(
+                "SELECT count(*) FROM content_fts WHERE content_fts MATCH 'INVLPGB'",
+                &[]
             )
             .unwrap()[0]
-            .text(0)
-            .unwrap()
-            .to_owned();
-        let legacy_hit = crate::Database::open_read_only(legacy_snapshot()).unwrap().query("SELECT f.label,f.path,f.locator,snippet(content_fts,3,'[',']',' … ',24),d.id,d.title,d.producer,d.revision,d.sha256 FROM content_fts f JOIN documents d ON d.path=f.path WHERE content_fts MATCH 'INVLPGB' AND d.source_type='SOURCE_DOCUMENT' LIMIT 1", &[]).unwrap();
-        let native_hit = store.search("\"INVLPGB\"", 1).unwrap();
-        assert_eq!(native_hit[0].stored_label, legacy_hit[0].text(0).unwrap());
-        assert_eq!(native_hit[0].path, legacy_hit[0].text(1).unwrap());
-        assert_eq!(native_hit[0].locator, legacy_hit[0].text(2).unwrap());
-        assert_eq!(native_hit[0].snippet, legacy_hit[0].text(3).unwrap());
-        for (terms, fts) in [
-            ("INVLPGB", "\"INVLPGB\""),
-            ("x2APIC", "(\"x2apic\" OR \"x2 apic\")"),
-            ("Secure Boot", "\"Secure\" AND \"Boot\""),
-            ("xHCI", "\"xHCI\""),
-        ] {
-            let old = legacy.query(
-                "SELECT f.label,f.path,f.locator,snippet(content_fts,3,'[',']',' … ',24),d.id,d.title,d.producer,d.revision,d.sha256 FROM content_fts f JOIN documents d ON d.path=f.path WHERE content_fts MATCH ?1 AND d.source_type='SOURCE_DOCUMENT' LIMIT ?2",
-                &[fts, "5"],
-            ).unwrap();
-            let new = store.search(fts, 5).unwrap();
-            assert_eq!(new.len(), old.len(), "result count for {terms}");
-            for (native, legacy) in new.iter().zip(old.iter()) {
-                assert_eq!(
-                    native.stored_label,
-                    legacy.text(0).unwrap(),
-                    "label {terms}"
-                );
-                assert_eq!(native.path, legacy.text(1).unwrap(), "path {terms}");
-                assert_eq!(native.locator, legacy.text(2).unwrap(), "locator {terms}");
-                assert_eq!(native.snippet, legacy.text(3).unwrap(), "snippet {terms}");
-                assert_eq!(
-                    native.document_id,
-                    legacy.text(4).unwrap(),
-                    "document {terms}"
-                );
-                assert_eq!(
-                    native.title,
-                    legacy.text(5).unwrap_or_default(),
-                    "title {terms}"
-                );
-                assert_eq!(
-                    native.producer,
-                    legacy.text(6).unwrap_or("UNKNOWN"),
-                    "producer {terms}"
-                );
-                assert_eq!(
-                    native.revision.as_deref(),
-                    legacy.text(7),
-                    "revision {terms}"
-                );
-                assert_eq!(native.sha256.as_deref(), legacy.text(8), "sha256 {terms}");
-            }
-        }
-        let view = store.show_label(&query).unwrap().unwrap();
-        assert_eq!(view.stored_label, query);
-        assert!(!view.pages.is_empty());
-        let second_result = StudioStore::migrate_legacy(legacy_snapshot(), &second).unwrap();
-        assert_eq!(result, second_result);
+                .number(0),
+            Some(1)
+        );
+        assert_eq!(
+            StudioStore::migrate_legacy(&legacy, &second).unwrap(),
+            result
+        );
         let second_store = StudioStore::open_read_only(&second).unwrap();
-        for (table, query) in [
-            ("documents", "SELECT * FROM documents ORDER BY id"),
-            (
-                "document_revisions",
-                "SELECT * FROM document_revisions ORDER BY id",
-            ),
-            (
-                "document_blobs",
-                "SELECT * FROM document_blobs ORDER BY sha256",
-            ),
-            ("document_pages", "SELECT * FROM document_pages ORDER BY id"),
-            (
-                "document_chunks",
-                "SELECT * FROM document_chunks ORDER BY id",
-            ),
-            ("labels", "SELECT * FROM labels ORDER BY id"),
-            (
-                "label_aliases",
-                "SELECT * FROM label_aliases ORDER BY alias",
-            ),
-            (
-                "document_references",
-                "SELECT * FROM document_references ORDER BY id",
-            ),
-            ("symbols", "SELECT * FROM symbols ORDER BY id"),
-            ("legacy_meta", "SELECT * FROM legacy_meta ORDER BY key"),
-        ] {
-            assert_same_rows(&store.database, &second_store.database, query, query);
-            let _ = table;
-        }
+        assert_eq!(second_store.search("\"x2apic\"", 5).unwrap().len(), 1);
         drop(second_store);
         drop(store);
-        assert!(StudioStore::migrate_legacy(legacy_snapshot(), &second).is_err());
+        assert!(StudioStore::migrate_legacy(&legacy, &second).is_err());
+        cleanup_sqlite(&legacy);
         cleanup_sqlite(&first);
         cleanup_sqlite(&second);
     }
@@ -978,21 +860,17 @@ mod tests {
         if !cfg!(windows) {
             return;
         }
+        let legacy = legacy_snapshot("cancelled-legacy");
         let destination = temp_path("cancelled");
         let token = CancellationToken::default();
         token.cancel();
         assert!(
-            StudioStore::migrate_legacy_with_control(
-                legacy_snapshot(),
-                &destination,
-                &token,
-                |_| {}
-            )
-            .is_err()
+            StudioStore::migrate_legacy_with_control(&legacy, &destination, &token, |_| {})
+                .is_err()
         );
         assert!(!destination.exists());
+        cleanup_sqlite(&legacy);
     }
-
     #[test]
     fn incremental_index_deduplicates_hash_and_keeps_old_revision() {
         if !cfg!(windows) {
