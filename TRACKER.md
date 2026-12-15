@@ -20,10 +20,16 @@
 - A2.7 **NOT STARTED** — official-source discovery, coverage verification, and update monitoring remain deferred.
 - A2.8 **PARTIAL** — typed scan progress and cancellation/checkpoint resume tested without GUI; CLI cancellation and database-commit-coupled checkpointing are not implemented.
 - No GUI is available. The runtime has not been tested on Linux or macOS.
-- Publication gate remains blocked: inherited database-migration tests refer to the ignored local `legacy-v03-snapshot.sqlite3` fixture. It is not tracked, but the test suite is not self-contained for a clean checkout and must be converted to synthetic fixtures before publication.
+- Database, migration, backup, and CLI test fixtures are synthetic and generated locally; standard tests do not read user databases or library material.
 
 ## Preserved A0/A1 limitations
 - A0 technical verdict remains NON PASS with administrative ACCEPTED WITH LIMITATIONS: the password-required encrypted-PDF regression test remained failed, and the historical D0 SHA256 baseline was unrecoverable.
 - A1 verdict remains PARTIAL. The 77-source A0 hash manifest was reused, not physically rehashed in A1; live legacy database binary hash drifted while all 35 logical tables matched the read-only snapshot.
 - `rusqlite` was unavailable in the local Cargo cache; current crates.io network access fails. The SQLite backend is Windows-verified only.
 - No Rust GUI was delivered.
+
+## Recovery R1
+- Synthetic migration fixtures replaced the versioned tests' dependency on a private legacy SQLite snapshot. A synthetic end-to-end CLI integration test now covers init, text indexing, FTS search, and database verification.
+- The complete local gate passed from a fresh local clone at `cf3d1ee7ef44d499039cc17afbb7a5ab27ed6aa9`; test suites use synthetic fixtures only.
+- The source library backup was hash-verified locally for the 80 active non-audit source files. Production deployment, migration, reorganization, quarantine, and cleanup remain blocked until the E: destinations are writable.
+- crates.io and GitHub remain unreachable in the current environment. No parser dependencies were added, and no remote push was made.

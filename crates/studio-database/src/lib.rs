@@ -570,19 +570,34 @@ mod tests {
         ))
     }
 
+    fn synthetic_fts_database(name: &str) -> PathBuf {
+        let path = unique_path(name);
+        let database = Database::open_create(&path).unwrap();
+        database
+            .query(
+                "CREATE VIRTUAL TABLE content_fts USING fts5(label UNINDEXED,path UNINDEXED,locator UNINDEXED,text)",
+                &[],
+            )
+            .unwrap();
+        database
+            .query(
+                "INSERT INTO content_fts VALUES('sw:fixture:doc:page_1','fixture/reference.md','page:1','Synthetic INVLPGB fixture')",
+                &[],
+            )
+            .unwrap();
+        drop(database);
+        path
+    }
+
+    fn cleanup_sqlite(path: &std::path::Path) {
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(format!("{}-wal", path.display()));
+        let _ = fs::remove_file(format!("{}-shm", path.display()));
+    }
+
     #[test]
     fn opens_database_read_only_and_queries_fts5() {
-        if !cfg!(windows) {
-            return;
-        }
-        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .unwrap()
-            .join("data/legacy-v03-snapshot.sqlite3");
-        if !source.exists() {
-            return;
-        }
+        let source = synthetic_fts_database("read-only-fixture");
         let db = Database::open_read_only(&source).unwrap();
         assert_eq!(db.is_read_only().unwrap(), Some(true));
         let hits = db
@@ -591,30 +606,19 @@ mod tests {
                 &["INVLPGB"],
             )
             .unwrap();
-        assert!(!hits.is_empty());
-        let stored_label = hits[0].text(0).unwrap();
-        let view = db.document_by_label(stored_label).unwrap().unwrap();
-        assert_eq!(view.stored_label, stored_label);
-        assert!(!view.excerpt.is_empty());
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].text(0), Some("sw:fixture:doc:page_1"));
         assert_eq!(
             db.query("PRAGMA quick_check", &[]).unwrap()[0].text(0),
             Some("ok")
         );
+        drop(db);
+        cleanup_sqlite(&source);
     }
 
     #[test]
     fn online_backup_preserves_fts_rows_and_refuses_overwrite() {
-        if !cfg!(windows) {
-            return;
-        }
-        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .unwrap()
-            .join("data/legacy-v03-snapshot.sqlite3");
-        if !source.exists() {
-            return;
-        }
+        let source = synthetic_fts_database("backup-fixture");
         let target = unique_path("backup");
         let summary = backup_to(&source, &target).unwrap();
         let copy = Database::open_read_only(&summary.path).unwrap();
@@ -625,10 +629,11 @@ mod tests {
             )
             .unwrap()[0]
                 .number(0),
-            Some(45)
+            Some(1)
         );
         assert!(backup_to(&source, &target).is_err());
         drop(copy);
-        fs::remove_file(target).unwrap();
+        cleanup_sqlite(&target);
+        cleanup_sqlite(&source);
     }
 }
