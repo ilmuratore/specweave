@@ -1,7 +1,12 @@
-﻿# Changelog
+# Changelog
 
 ## 0.1.0-alpha
-- Preserved the native SQLite, FTS5, migration, backup, search, and workspace foundation.
-- Added the recursive scanner, incremental inventory cache, resumable checkpoints, UTF-8 text chunking, and per-document SQLite/FTS indexing on the dedicated A2 branch.
-- Added local build, publication-content, and portable deployment scripts.
-- PDF, archive extraction, XLSX, GUI, remote discovery, and cross-platform validation remain unavailable.
+- Preserved the native SQLite/FTS5 schema, migration, backup, search, and local Git inspection foundation.
+- Added the incremental scanner and parser adapters for text/source, JSON, XML, static HTML, CSV, workbook formats, bounded ZIP content, and PDF page text.
+- Replaced the Windows-only SQLite FFI backend with bundled Rust `rusqlite` and added a native eframe/egui desktop shell.
+- Added local build, validation, publication-content, and portable deployment tooling.
+- The license is undecided. Linux/macOS portability, graphical PDF rendering, OCR, official-source monitoring, and full repository/symbol analysis remain unverified, incomplete, or unsupported.
+
+## Unreleased
+- Completed offline dependency bootstrap and set the workspace MSRV to the highest declared dependency requirement verified in Cargo metadata (Rust 1.96); pinned local toolchain 1.99.1.
+- A2/A3 verification results and remaining limitations are maintained in local reports and tracker; private library manifests and reports are not part of repository content.

@@ -1,21 +1,20 @@
-﻿# Roadmap
+# Roadmap
 
 ## 0.1.0-alpha foundation
-- Rust CLI, workspace separation, locked dependencies.
-- Native SQLite schema, FTS5 query, migration, backup and integrity primitives.
-- Read-only local Git inspection.
-- Recursive scan with streaming hashes, incremental cache, move/removal/dedup reporting, and resumable per-file checkpoints.
-- Bounded UTF-8 text chunking and FTS indexing for supported plain-text/documentation/source formats.
+- Rust workspace, local-first CLI, schema-versioned SQLite/FTS5 access, backup and integrity primitives.
+- Recursive inventory with streaming SHA256, incremental cache, stable content revisions, limits, progress, cancellation, and checkpoint recovery.
+- Bounded document parser interface and native desktop shell.
 
-## Next: complete native knowledge engine
-- PDF parser and explicit encrypted/damaged/scanned-page states.
-- Safe archive listing and bounded member extraction.
-- XLSX and structured HTML parsing.
-- Transactional scan checkpoints tied to successful database indexing; persistent tombstones for removals.
-- Parser fixtures, benchmark suite, and database update/recovery verification.
-- Cross-platform SQLite backend validation.
+## A2: native knowledge engine — PARTIAL
+- Implemented parser adapters for PDF text, UTF-8 text/source, JSON, XML, static HTML, CSV, workbook formats, and bounded ZIP text/code members.
+- Implemented clean database initialization and real-library indexing path; full real-library outcome is recorded in the local A2 report.
+- Remaining: all-or-nothing library transaction/tombstones, richer metadata extraction, robust resource policy configuration, full archive/repository analysis, broader source symbol indexing, official-source verification and update discovery.
+- OCR, protected-document password acquisition, graphical PDF rendering, and unsupported binary/member extraction remain unsupported or partial.
+
+## A3: native desktop — PARTIAL
+- Implemented an eframe/egui and egui_dock desktop shell with real database inventory/search/label navigation, settings, Git workspace status, and cancellable background indexing.
+- GUI build and startup smoke are recorded locally. PDF graphical rendering, editor/source symbol navigation, richer archive browsing, and interactive usability/accessibility review remain incomplete.
 
 ## Later
-- Desktop GUI, editor, document reader, and extension API.
-
-Every feature remains incomplete until exercised by tests on supported platforms. No GUI or cross-platform compatibility is claimed today.
+- Official source discovery and update monitoring, extension interfaces, semantic search, AI integrations, and MCP are not implemented.
+- Cross-platform builds must be independently tested before claiming portability. Every feature remains incomplete until exercised by its acceptance checks.

@@ -1,9 +1,7 @@
+use rusqlite::{Connection, OpenFlags, backup::StepResult, params_from_iter, types::ValueRef};
 use std::{
-    ffi::{CStr, CString, c_char, c_int, c_uchar, c_void},
     fs::OpenOptions,
     path::{Path, PathBuf},
-    ptr::{self, NonNull},
-    thread,
     time::Duration,
 };
 use studio_core::{
@@ -11,104 +9,8 @@ use studio_core::{
     StudioError, stable_label,
 };
 
-const SQLITE_OPEN_READONLY: c_int = 0x0000_0001;
-const SQLITE_OPEN_READWRITE: c_int = 0x0000_0002;
-const SQLITE_OPEN_CREATE: c_int = 0x0000_0004;
-const SQLITE_OPEN_URI: c_int = 0x0000_0040;
-const SQLITE_ROW: c_int = 100;
-const SQLITE_DONE: c_int = 101;
-const SQLITE_BUSY: c_int = 5;
-const SQLITE_LOCKED: c_int = 6;
-const SQLITE_NULL: c_int = 5;
-
-#[cfg(windows)]
-#[link(name = "winsqlite3")]
-unsafe extern "C" {
-    fn sqlite3_open_v2(
-        filename: *const c_char,
-        db: *mut *mut c_void,
-        flags: c_int,
-        vfs: *const c_char,
-    ) -> c_int;
-    fn sqlite3_close(db: *mut c_void) -> c_int;
-    fn sqlite3_errmsg(db: *mut c_void) -> *const c_char;
-    fn sqlite3_libversion() -> *const c_char;
-    fn sqlite3_compileoption_used(option: *const c_char) -> c_int;
-    fn sqlite3_db_readonly(db: *mut c_void, schema: *const c_char) -> c_int;
-    fn sqlite3_busy_timeout(db: *mut c_void, ms: c_int) -> c_int;
-    fn sqlite3_prepare_v2(
-        db: *mut c_void,
-        sql: *const c_char,
-        bytes: c_int,
-        stmt: *mut *mut c_void,
-        tail: *mut *const c_char,
-    ) -> c_int;
-    fn sqlite3_bind_text(
-        stmt: *mut c_void,
-        index: c_int,
-        value: *const c_char,
-        bytes: c_int,
-        destructor: Option<unsafe extern "C" fn(*mut c_void)>,
-    ) -> c_int;
-    fn sqlite3_step(stmt: *mut c_void) -> c_int;
-    fn sqlite3_column_count(stmt: *mut c_void) -> c_int;
-    fn sqlite3_column_type(stmt: *mut c_void, column: c_int) -> c_int;
-    fn sqlite3_column_text(stmt: *mut c_void, column: c_int) -> *const c_uchar;
-    fn sqlite3_column_bytes(stmt: *mut c_void, column: c_int) -> c_int;
-    fn sqlite3_finalize(stmt: *mut c_void) -> c_int;
-    fn sqlite3_backup_init(
-        destination: *mut c_void,
-        destination_name: *const c_char,
-        source: *mut c_void,
-        source_name: *const c_char,
-    ) -> *mut c_void;
-    fn sqlite3_backup_step(backup: *mut c_void, pages: c_int) -> c_int;
-    fn sqlite3_backup_finish(backup: *mut c_void) -> c_int;
-}
-
-#[cfg(all(unix, not(windows)))]
-#[link(name = "sqlite3")]
-unsafe extern "C" {
-    fn sqlite3_open_v2(
-        filename: *const c_char,
-        db: *mut *mut c_void,
-        flags: c_int,
-        vfs: *const c_char,
-    ) -> c_int;
-    fn sqlite3_close(db: *mut c_void) -> c_int;
-    fn sqlite3_errmsg(db: *mut c_void) -> *const c_char;
-    fn sqlite3_libversion() -> *const c_char;
-    fn sqlite3_compileoption_used(option: *const c_char) -> c_int;
-    fn sqlite3_db_readonly(db: *mut c_void, schema: *const c_char) -> c_int;
-    fn sqlite3_busy_timeout(db: *mut c_void, ms: c_int) -> c_int;
-    fn sqlite3_prepare_v2(
-        db: *mut c_void,
-        sql: *const c_char,
-        bytes: c_int,
-        stmt: *mut *mut c_void,
-        tail: *mut *const c_char,
-    ) -> c_int;
-    fn sqlite3_bind_text(
-        stmt: *mut c_void,
-        index: c_int,
-        value: *const c_char,
-        bytes: c_int,
-        destructor: Option<unsafe extern "C" fn(*mut c_void)>,
-    ) -> c_int;
-    fn sqlite3_step(stmt: *mut c_void) -> c_int;
-    fn sqlite3_column_count(stmt: *mut c_void) -> c_int;
-    fn sqlite3_column_type(stmt: *mut c_void, column: c_int) -> c_int;
-    fn sqlite3_column_text(stmt: *mut c_void, column: c_int) -> *const c_uchar;
-    fn sqlite3_column_bytes(stmt: *mut c_void, column: c_int) -> c_int;
-    fn sqlite3_finalize(stmt: *mut c_void) -> c_int;
-    fn sqlite3_backup_init(
-        destination: *mut c_void,
-        destination_name: *const c_char,
-        source: *mut c_void,
-        source_name: *const c_char,
-    ) -> *mut c_void;
-    fn sqlite3_backup_step(backup: *mut c_void, pages: c_int) -> c_int;
-    fn sqlite3_backup_finish(backup: *mut c_void) -> c_int;
+fn sqlite_error(error: rusqlite::Error) -> StudioError {
+    StudioError(error.to_string())
 }
 
 pub mod studio;
@@ -129,56 +31,50 @@ impl QueryRow {
 }
 
 pub struct Database {
-    raw: NonNull<c_void>,
+    connection: Connection,
     path: PathBuf,
+    read_only: bool,
 }
 
 impl Database {
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
-        Self::open(path.as_ref(), SQLITE_OPEN_READONLY)
+        Self::open(path.as_ref(), OpenFlags::SQLITE_OPEN_READ_ONLY, true)
     }
 
     fn open_read_write(path: &Path) -> Result<Self> {
-        Self::open(path, SQLITE_OPEN_READWRITE | SQLITE_OPEN_URI)
+        Self::open(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_URI,
+            false,
+        )
     }
 
     fn open_create(path: &Path) -> Result<Self> {
         Self::open(
             path,
-            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_URI,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_URI,
+            false,
         )
     }
 
-    fn open(path: &Path, flags: c_int) -> Result<Self> {
-        let filename = CString::new(path.to_string_lossy().as_bytes())
-            .map_err(|_| StudioError("Il percorso del database contiene un byte NUL".into()))?;
-        let mut raw = ptr::null_mut();
-        // SQLite owns the connection after a successful open; the pointer is closed in Drop.
-        let code = unsafe { sqlite3_open_v2(filename.as_ptr(), &mut raw, flags, ptr::null()) };
-        if code != 0 {
-            let message = if raw.is_null() {
-                format!("sqlite3_open_v2 error {code}")
-            } else {
-                error_message(raw)
-            };
-            if !raw.is_null() {
-                unsafe { sqlite3_close(raw) };
-            }
-            return Err(StudioError(message));
-        }
-        let raw = NonNull::new(raw)
-            .ok_or_else(|| StudioError("SQLite ha restituito una connessione nulla".into()))?;
-        let connection = Self {
-            raw,
+    fn open(path: &Path, open_flags: OpenFlags, read_only: bool) -> Result<Self> {
+        let connection = Connection::open_with_flags(path, open_flags).map_err(sqlite_error)?;
+        connection
+            .busy_timeout(Duration::from_secs(3))
+            .map_err(sqlite_error)?;
+        let database = Self {
+            connection,
             path: path.to_path_buf(),
+            read_only,
         };
-        unsafe { sqlite3_busy_timeout(connection.raw.as_ptr(), 3000) };
-        if flags == SQLITE_OPEN_READONLY && connection.is_read_only()? != Some(true) {
+        if database.read_only && database.is_read_only()? != Some(true) {
             return Err(StudioError(
                 "La connessione SQLite non risulta read-only".into(),
             ));
         }
-        Ok(connection)
+        Ok(database)
     }
 
     pub fn path(&self) -> &Path {
@@ -186,24 +82,26 @@ impl Database {
     }
 
     pub fn is_read_only(&self) -> Result<Option<bool>> {
-        let schema = CString::new("main").expect("literal has no NUL");
-        let answer = unsafe { sqlite3_db_readonly(self.raw.as_ptr(), schema.as_ptr()) };
-        Ok(match answer {
-            0 => Some(false),
-            1 => Some(true),
-            _ => None,
-        })
+        self.connection
+            .is_readonly(rusqlite::MAIN_DB)
+            .map(Some)
+            .map_err(sqlite_error)
     }
 
     pub fn sqlite_version() -> String {
-        unsafe { CStr::from_ptr(sqlite3_libversion()) }
-            .to_string_lossy()
-            .into_owned()
+        rusqlite::version().to_owned()
     }
 
     pub fn fts5_compile_option_present() -> bool {
-        let option = CString::new("ENABLE_FTS5").expect("literal has no NUL");
-        unsafe { sqlite3_compileoption_used(option.as_ptr()) != 0 }
+        Connection::open_in_memory()
+            .and_then(|connection| {
+                connection.query_row(
+                    "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )
+            })
+            .unwrap_or(false)
     }
 
     pub fn fts5_available(&self) -> bool {
@@ -330,74 +228,28 @@ impl Database {
     }
 
     pub fn query(&self, sql: &str, parameters: &[&str]) -> Result<Vec<QueryRow>> {
-        let sql = CString::new(sql).map_err(|_| StudioError("SQL contiene un byte NUL".into()))?;
-        let mut stmt = ptr::null_mut();
-        let code = unsafe {
-            sqlite3_prepare_v2(
-                self.raw.as_ptr(),
-                sql.as_ptr(),
-                -1,
-                &mut stmt,
-                ptr::null_mut(),
-            )
-        };
-        if code != 0 {
-            return Err(StudioError(error_message(self.raw.as_ptr())));
+        let mut statement = self.connection.prepare(sql).map_err(sqlite_error)?;
+        let params = params_from_iter(parameters.iter().copied());
+        if statement.column_count() == 0 {
+            statement.execute(params).map_err(sqlite_error)?;
+            return Ok(Vec::new());
         }
-        let statement = Statement(
-            NonNull::new(stmt)
-                .ok_or_else(|| StudioError("SQLite non ha preparato la query".into()))?,
-        );
-        for (index, parameter) in parameters.iter().enumerate() {
-            let value = CString::new(parameter.as_bytes())
-                .map_err(|_| StudioError("Parametro SQL contiene un byte NUL".into()))?;
-            let destructor = unsafe {
-                std::mem::transmute::<isize, Option<unsafe extern "C" fn(*mut c_void)>>(-1)
-            };
-            let code = unsafe {
-                sqlite3_bind_text(
-                    statement.0.as_ptr(),
-                    (index + 1) as c_int,
-                    value.as_ptr(),
-                    value.as_bytes().len() as c_int,
-                    destructor,
-                )
-            };
-            if code != 0 {
-                return Err(StudioError(error_message(self.raw.as_ptr())));
-            }
-        }
+        let mut result = statement.query(params).map_err(sqlite_error)?;
         let mut rows = Vec::new();
-        loop {
-            match unsafe { sqlite3_step(statement.0.as_ptr()) } {
-                SQLITE_ROW => {
-                    let columns = unsafe { sqlite3_column_count(statement.0.as_ptr()) };
-                    let mut values = Vec::with_capacity(columns as usize);
-                    for column in 0..columns {
-                        if unsafe { sqlite3_column_type(statement.0.as_ptr(), column) }
-                            == SQLITE_NULL
-                        {
-                            values.push(None);
-                        } else {
-                            let pointer =
-                                unsafe { sqlite3_column_text(statement.0.as_ptr(), column) };
-                            let length = unsafe {
-                                sqlite3_column_bytes(statement.0.as_ptr(), column)
-                            }
-                            .max(0) as usize;
-                            let bytes = if pointer.is_null() {
-                                &[][..]
-                            } else {
-                                unsafe { std::slice::from_raw_parts(pointer, length) }
-                            };
-                            values.push(Some(String::from_utf8_lossy(bytes).into_owned()));
-                        }
+        while let Some(row) = result.next().map_err(sqlite_error)? {
+            let mut values = Vec::with_capacity(row.as_ref().column_count());
+            for column in 0..row.as_ref().column_count() {
+                let value = match row.get_ref(column).map_err(sqlite_error)? {
+                    ValueRef::Null => None,
+                    ValueRef::Integer(value) => Some(value.to_string()),
+                    ValueRef::Real(value) => Some(value.to_string()),
+                    ValueRef::Text(value) | ValueRef::Blob(value) => {
+                        Some(String::from_utf8_lossy(value).into_owned())
                     }
-                    rows.push(QueryRow { values });
-                }
-                SQLITE_DONE => break,
-                _ => return Err(StudioError(error_message(self.raw.as_ptr()))),
+                };
+                values.push(value);
             }
+            rows.push(QueryRow { values });
         }
         Ok(rows)
     }
@@ -429,31 +281,6 @@ fn document_from_row(row: &QueryRow) -> DocumentMetadata {
 
 fn document_from_row_prefix(row: &QueryRow) -> DocumentMetadata {
     document_from_row(row)
-}
-
-impl Drop for Database {
-    fn drop(&mut self) {
-        unsafe { sqlite3_close(self.raw.as_ptr()) };
-    }
-}
-
-struct Statement(NonNull<c_void>);
-
-impl Drop for Statement {
-    fn drop(&mut self) {
-        unsafe { sqlite3_finalize(self.0.as_ptr()) };
-    }
-}
-
-fn error_message(db: *mut c_void) -> String {
-    let pointer = unsafe { sqlite3_errmsg(db) };
-    if pointer.is_null() {
-        "Errore SQLite senza messaggio".into()
-    } else {
-        unsafe { CStr::from_ptr(pointer) }
-            .to_string_lossy()
-            .into_owned()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -510,43 +337,30 @@ pub fn backup_to(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> Res
 }
 
 fn backup_inner(source: &Database, temporary: &Path) -> Result<()> {
-    let destination = Database::open_read_write(temporary)?;
-    let main = CString::new("main").expect("literal has no NUL");
-    let backup = unsafe {
-        sqlite3_backup_init(
-            destination.raw.as_ptr(),
-            main.as_ptr(),
-            source.raw.as_ptr(),
-            main.as_ptr(),
-        )
-    };
-    if backup.is_null() {
-        return Err(StudioError(error_message(destination.raw.as_ptr())));
-    }
-    let mut code = unsafe { sqlite3_backup_step(backup, -1) };
-    let mut attempts = 0;
-    while code == SQLITE_BUSY || code == SQLITE_LOCKED {
-        if attempts >= 100 {
-            break;
+    let mut destination = Database::open_create(temporary)?;
+    let backup = rusqlite::backup::Backup::new(&source.connection, &mut destination.connection)
+        .map_err(sqlite_error)?;
+    let mut contention = 0;
+    loop {
+        match backup.step(128).map_err(sqlite_error)? {
+            StepResult::Done => return Ok(()),
+            StepResult::More => contention = 0,
+            StepResult::Busy | StepResult::Locked => {
+                contention += 1;
+                if contention >= 100 {
+                    return Err(StudioError(
+                        "SQLite backup remained busy after bounded retries".into(),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => {
+                return Err(StudioError(
+                    "SQLite backup returned an unknown step status".into(),
+                ));
+            }
         }
-        thread::sleep(Duration::from_millis(50));
-        attempts += 1;
-        code = unsafe { sqlite3_backup_step(backup, -1) };
     }
-    let finish_code = unsafe { sqlite3_backup_finish(backup) };
-    if code != SQLITE_DONE {
-        return Err(StudioError(format!(
-            "SQLite Online Backup step fallito ({code}): {}",
-            error_message(destination.raw.as_ptr())
-        )));
-    }
-    if finish_code != 0 {
-        return Err(StudioError(format!(
-            "SQLite Online Backup finish fallito ({finish_code}): {}",
-            error_message(destination.raw.as_ptr())
-        )));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

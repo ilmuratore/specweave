@@ -1,35 +1,39 @@
-﻿# Tracker
+# Tracker
 
-## P0
-- [x] Build a sanitized Rust-source staging tree and public documentation locally.
-- [x] Prepare local `main` commit `59dacae0f168ac05194a84bb6b7a8b4d69ec3dbf` with the requested subject and Simone Iengo as author.
-- [x] Inventory 80 current non-audit files (4,534,837,394 bytes) and calculate streaming SHA256; 79 unique hashes, one exact-duplicate pair.
-- [ ] Transfer repository to the configured development root (blocked: managed filesystem writes are limited to the documentation workspace).
-- [ ] Configure/verify remote branch and publish (GitHub network unavailable; GitHub CLI unauthenticated; license approval remains pending).
-- [ ] Deploy CLI to the configured portable production root (outside writable workspace; production directory absent).
-- [ ] Verify backup, organize, and clean the library (backup not found in checked locations; no originals changed or removed).
-- [ ] Migrate the database into production and retire/archive the prototype.
+## P0 bootstrap and preservation
+- Maintainer-reported and previously inspected outcomes (repository transfer/history, Release deployment, copied library, deduplication aliases, migrated production DB and 32,600 legacy labels) remain maintainer-verified, not re-executed by this task.
+- P0 remains **PARTIAL** for administrative completion and historical cleanup. Production library/database and the prototype were not modified in this work.
+- The old D0 technical verdict remains **NON PASS** with administrative acceptance-with-limitations; the password-required PDF test failure and unavailable historical SHA256 baseline remain preserved in local audit history.
 
-## A2 status
-- A2.1 **PARTIAL** — stable toolchain and local locked dependency cache verified; crates.io unreachable. No `rusqlite` present in the copied cache. Current Windows SQLite system backend only; Linux/macOS not verified.
-- A2.2 **PARTIAL** — recursive scanner, streaming SHA256, cache, additions/modifications/removals, unique content-move matching, duplicates, limits, symlink skipping, progress, cancellation, and resumable checkpoint implemented and unit-tested. A second full filesystem scan still hashes all files to detect same-size/same-time edits.
-- A2.3 **PARTIAL** — bounded raw UTF-8 text extraction/chunking for Markdown/plain text and selected source/configuration types. PDF, archive, XLSX, and structured HTML parsers unsupported.
-- A2.4 **UNSUPPORTED** — no PDF parsing/OCR; historical password-required PDF test limitation remains recorded in local history.
-- A2.5 **PARTIAL** — archives are detected and explicitly not opened or executed. Member extraction and decompression safety tests are not applicable until a parser is added.
-- A2.6 **PARTIAL** — text records enter SQLite/FTS transactionally per document, preserving SHA revisions and labels; source code and technical documents are distinguished. Folder-level transaction/tombstone synchronization is not implemented.
-- A2.7 **NOT STARTED** — official-source discovery, coverage verification, and update monitoring remain deferred.
-- A2.8 **PARTIAL** — typed scan progress and cancellation/checkpoint resume tested without GUI; CLI cancellation and database-commit-coupled checkpointing are not implemented.
-- No GUI is available. The runtime has not been tested on Linux or macOS.
-- Database, migration, backup, and CLI test fixtures are synthetic and generated locally; standard tests do not read user databases or library material.
+## A2 native knowledge engine — PARTIAL
+- **PASS (Windows only):** replaced system SQLite FFI with bundled `rusqlite 0.44.0`, FTS5 and backup features; offline build/test succeeds with Rust 1.99.1. Workspace MSRV is 1.96, the highest declared dependency requirement found in Cargo metadata. Linux/macOS are unverified.
+- **PASS (implemented formats, bounded):** parser adapters use lopdf, calamine, zip, quick-xml and scraper for PDF text, XLS/XLSX/XLSB/ODS workbooks, ZIP members, XML, static HTML, JSON, CSV, UTF-8 text and selected source/configuration types. Parser metadata reports extraction state and limitations; it is not authenticity or currency verification.
+- **PASS (clean local validation):** initialized a new ignored test database from the active library without using or modifying production DB. Real library contained 76 files / 4,519,009,700 bytes; 69 documents were indexed into 31,055 pages, 31,051 chunks and labels. Five files exceeded the 16 MiB parser input limit; two ZIP archives exceeded the aggregate expansion cap and were reported as failed. SQLite integrity was `ok`, foreign-key violations 0.
+- **PASS (incremental repeat):** second scan saw 76 unchanged files, reindexed 0, and reused all 69 indexed revisions. The scanner still hashes files on each pass to detect edits whose size/timestamp did not change.
+- **PASS (search smoke):** local FTS searches returned results for INVLPGB, x2APIC, Secure Boot and xHCI; a persistent label resolved to its document, revision hash, page locator and excerpt.
+- **PARTIAL:** PDF graphical rendering, OCR, printed page numbering, rich document metadata extraction, password acquisition, and complex protected/damaged documents. ZIP nested archives are not recursively opened; unsupported members are skipped and safety-limit violations are explicit. Full repository/snapshot metadata, licenses, and symbol parsing are not implemented.
+- **NOT STARTED:** official-source discovery, online revision checks and update monitoring (future A6).
+- **LIMITATION RETAINED:** historical D0 password-required encrypted-PDF regression test failure remains recorded; new synthetic parser tests distinguish blank-password access from genuinely required passwords.
+
+## A3 native desktop — PARTIAL
+- **PASS (Windows build/startup):** native eframe/egui + egui_dock application builds in Debug and Release. A GUI process stayed open for 6 seconds and exposed a non-zero native window handle while connected read-only to the clean local database.
+- Implemented real inventory/dashboard, library listing, FTS search, label selection/reference view, workspace Git status, configurable library/database/workspace paths and parser input limit, and background indexing with progress/cancellation controls.
+- **PARTIAL / NOT VERIFIED:** PDF graphic rendering is not connected; reader displays indexed text/reference only. Archive browsing, symbol navigation, external editor integration, accessibility and High-DPI usability were not interactively validated. Automated user interaction is not claimed.
+- PowerShell deployment script syntax parsed, but execution was **NOT RUN** because this host's PowerShell execution policy blocks scripts. Production deployment was intentionally not attempted in this workspace.
+
+## Verification run in this workspace
+- No commit or push was created: the managed filesystem denied creation of `.git/index.lock` (`Permission denied`). No alternate workspace or staging repository was created.
+- `cargo fmt --all -- --check`: PASS
+- `cargo clippy --offline --workspace --all-targets -- -D warnings`: PASS
+- `cargo build --offline --workspace`: PASS
+- `cargo build --offline --workspace --release`: PASS
+- `cargo test --offline --workspace`: PASS, 21 tests total (including one synthetic CLI integration test); doc-test suites had no tests.
+- GUI `--version`/process startup: PASS; interactive pane behavior not fully exercised.
+- Local Release deployment smoke via PowerShell: NOT RUN (execution policy block); production root untouched.
 
 ## Preserved A0/A1 limitations
 - A0 technical verdict remains NON PASS with administrative ACCEPTED WITH LIMITATIONS: the password-required encrypted-PDF regression test remained failed, and the historical D0 SHA256 baseline was unrecoverable.
 - A1 verdict remains PARTIAL. The 77-source A0 hash manifest was reused, not physically rehashed in A1; live legacy database binary hash drifted while all 35 logical tables matched the read-only snapshot.
-- `rusqlite` was unavailable in the local Cargo cache; current crates.io network access fails. The SQLite backend is Windows-verified only.
-- No Rust GUI was delivered.
+- The prior Windows system SQLite backend has been replaced in the new A2 code; portability beyond tested Windows remains unverified.
 
-## Recovery R1
-- Synthetic migration fixtures replaced the versioned tests' dependency on a private legacy SQLite snapshot. A synthetic end-to-end CLI integration test now covers init, text indexing, FTS search, and database verification.
-- The complete local gate passed from fresh local clone `clean-checkout-r1d` at `817bef32204d273520d9433ece77e67c8dc6cb7b`; test suites use synthetic fixtures only.
-- The source library backup was hash-verified locally for the 80 active non-audit source files. Production deployment, migration, reorganization, quarantine, and cleanup remain blocked until the E: destinations are writable.
-- crates.io and GitHub remain unreachable in the current environment. No parser dependencies were added, and no remote push was made.
+Local reports, real-library inventory/hashes, test logs, and clean database are excluded from Git under `docs/reports/` and `data/`.

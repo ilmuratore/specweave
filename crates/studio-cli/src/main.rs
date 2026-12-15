@@ -17,7 +17,8 @@ use studio_workspace::inspect_git_workspace;
 #[derive(Debug, Parser)]
 #[command(
     name = "specweave",
-    about = "Local-first knowledge and engineering workspace"
+    about = "Local-first knowledge and engineering workspace",
+    version
 )]
 struct Cli {
     #[arg(
@@ -92,6 +93,8 @@ enum Command {
         library: String,
         #[arg(long)]
         cache: PathBuf,
+        #[arg(long, default_value_t = DEFAULT_MAX_TEXT_BYTES)]
+        max_text_bytes: u64,
     },
     Snapshot {
         source: PathBuf,
@@ -266,12 +269,14 @@ fn run(cli: Cli) -> Result<()> {
             root,
             library,
             cache,
+            max_text_bytes,
         } => {
             let database_path = cli
                 .database
                 .ok_or_else(|| StudioError("specificare --database <studio.sqlite3>".into()))?;
             let store = StudioStore::open_read_write(database_path)?;
-            let config = ScanConfig::new(&root, &cache);
+            let mut config = ScanConfig::new(&root, &cache);
+            config.max_text_bytes = max_text_bytes;
             let report = scan(
                 &config,
                 &studio_core::CancellationToken::default(),
@@ -297,7 +302,7 @@ fn run(cli: Cli) -> Result<()> {
                     already_indexed_or_duplicate += 1;
                     continue;
                 }
-                match to_index_document(&root, &library, &entry.record, DEFAULT_MAX_TEXT_BYTES) {
+                match to_index_document(&root, &library, &entry.record, max_text_bytes) {
                     Ok(Some(document)) => match store.index_document(&document) {
                         Ok((_, true)) => relocated += 1,
                         Ok((_, false)) => indexed += 1,

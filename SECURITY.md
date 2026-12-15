@@ -1,7 +1,9 @@
-﻿# Security
+# Security
 
-SpecWeave performs local processing and does not upload documents or source code. It does not execute content discovered during scanning. Symlinks and common generated directories are skipped. File count, directory depth, and text extraction size are bounded/configurable.
+SpecWeave processes documents locally. It does not upload documents, source code, logs, or metadata and does not execute content discovered during scanning. Symlinks and common generated/private directories are skipped. File count, depth, text input, ZIP entry count, member size, aggregate expanded size, and compression ratio are bounded by parser/scanner policy.
 
-Archives are recognized but not opened. PDF, XLSX, and structured HTML content is not extracted in this release. Do not treat unsupported input as validated. Keep private library material, local databases, cache files, credentials, and logs outside this repository.
+ZIP entries with unsafe paths are rejected; symbolic links are not extracted; nested archives are not recursively processed. Files are read-only inputs. A file changing between scan and parse is rejected by a SHA256 check. PDF passwords are not requested or searched for. PDF extraction without a password is allowed only when the parser can open the document; permission flags are metadata and are not bypassed deliberately. OCR is not provided.
 
-The public repository license has not been approved; no license file is present.
+Parser state describes extraction/indexing only. It must not be interpreted as authenticity, provenance verification, current revision, license permission, or technical completeness. Those checks belong to later explicit verification workflows.
+
+Keep user libraries, databases, cache, reports, local Cargo vendor sources, credentials, and logs outside the public repository. `.vendor`, `.dependency-bootstrap`, and local `.cargo/config.toml` are ignored. The project license remains undecided; no license file is included. Linux/macOS security behavior is not yet verified.

@@ -10,7 +10,9 @@ use std::{
 use studio_core::{CancellationToken, Result, StudioError};
 use studio_database::studio::{IndexChunk, IndexDocument, IndexPage};
 
-pub const SCANNER_SCHEMA_VERSION: u32 = 1;
+pub mod parsers;
+
+pub const SCANNER_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_MAX_FILES: usize = 1_000_000;
 pub const DEFAULT_MAX_DEPTH: usize = 32;
 pub const DEFAULT_MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
@@ -40,7 +42,7 @@ impl ScanConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ParserSupport {
-    SupportedText { parser: String, version: String },
+    Supported { parser: String, version: String },
     Unsupported { reason: String },
     LimitExceeded { reason: String },
 }
@@ -311,7 +313,7 @@ pub fn scan(
         if file.duplicate_of.is_some() {
             summary.duplicate_files += 1;
         }
-        if !matches!(file.record.parser, ParserSupport::SupportedText { .. }) {
+        if !matches!(file.record.parser, ParserSupport::Supported { .. }) {
             summary.unsupported += 1;
         }
     }
@@ -341,7 +343,7 @@ pub fn to_index_document(
     record: &FileRecord,
     max_text_bytes: u64,
 ) -> Result<Option<IndexDocument>> {
-    if !matches!(record.parser, ParserSupport::SupportedText { .. }) {
+    if !matches!(record.parser, ParserSupport::Supported { .. }) {
         return Ok(None);
     }
     if record.size_bytes > max_text_bytes {
@@ -353,9 +355,7 @@ pub fn to_index_document(
             "Il file è cambiato dopo la scansione; ripetere l'indicizzazione".into(),
         ));
     }
-    let text = String::from_utf8(bytes)
-        .map_err(|_| StudioError("Il file testuale non contiene UTF-8 valido".into()))?;
-    let actual_sha256 = Sha256::digest(text.as_bytes())
+    let actual_sha256 = Sha256::digest(&bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
@@ -364,41 +364,57 @@ pub fn to_index_document(
             "File modificato dopo la scansione; ripetere l'indicizzazione".into(),
         ));
     }
-    let text = text.trim_start_matches('\u{feff}').to_owned();
+    let parsed = parsers::parse_bytes(
+        &record.original_name,
+        &record.format,
+        &bytes,
+        max_text_bytes,
+    )?;
     let mut pages = Vec::new();
     let mut chunks = Vec::new();
-    for (ordinal, (start, end)) in text_chunks(&text).into_iter().enumerate() {
-        let locator = format!("text:{start}-{end}");
-        let excerpt = &text[start..end];
-        let label = format!(
-            "sw:{}:{}:{ordinal}",
-            record.document_id,
-            &record.sha256[..12]
-        );
-        let section = markdown_heading(&text[..end]);
-        pages.push(IndexPage {
-            physical_page: None,
-            printed_page: None,
-            section: section.clone(),
-            locator: Some(locator.clone()),
-            text: excerpt.to_owned(),
-        });
-        chunks.push(IndexChunk {
-            id: format!("{}:{}:{ordinal}", record.document_id, &record.sha256[..12]),
-            label,
-            locator,
-            text: excerpt.to_owned(),
-        });
+    let mut ordinal = 0usize;
+    for parsed_page in parsed.pages {
+        let chunks_for_page = text_chunks(&parsed_page.text);
+        if chunks_for_page.is_empty() {
+            pages.push(IndexPage {
+                physical_page: parsed_page.physical_page,
+                printed_page: parsed_page.printed_page,
+                section: parsed_page.section,
+                locator: Some(parsed_page.locator),
+                text: String::new(),
+            });
+            continue;
+        }
+        for (start, end) in chunks_for_page {
+            let locator = format!("{}#text:{start}-{end}", parsed_page.locator);
+            let excerpt = &parsed_page.text[start..end];
+            let label = format!(
+                "sw:{}:{}:{ordinal}",
+                record.document_id,
+                &record.sha256[..12]
+            );
+            pages.push(IndexPage {
+                physical_page: parsed_page.physical_page,
+                printed_page: parsed_page.printed_page.clone(),
+                section: parsed_page.section.clone(),
+                locator: Some(locator.clone()),
+                text: excerpt.to_owned(),
+            });
+            chunks.push(IndexChunk {
+                id: format!("{}:{}:{ordinal}", record.document_id, &record.sha256[..12]),
+                label,
+                locator,
+                text: excerpt.to_owned(),
+            });
+            ordinal += 1;
+        }
     }
     let title = Path::new(&record.original_name)
         .file_stem()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let source_type = if matches!(
-        record.format.as_str(),
-        "rs" | "c" | "h" | "cc" | "cpp" | "hpp" | "asm" | "s" | "ps1"
-    ) {
+    let source_type = if source_language(&record.format).is_some() {
         "SOURCE_CODE"
     } else {
         "SOURCE_DOCUMENT"
@@ -423,8 +439,12 @@ pub fn to_index_document(
         revision: None,
         published: None,
         metadata_json: Some(
-            serde_json::to_string(&record.parser)
-                .map_err(|error| StudioError(error.to_string()))?,
+            serde_json::to_string(&serde_json::json!({
+                "parser": parsed.metadata,
+                "language": source_language(&record.format),
+                "indexing_state": parsed.metadata.state
+            }))
+            .map_err(|error| StudioError(error.to_string()))?,
         ),
         pages,
         chunks,
@@ -460,7 +480,21 @@ fn collect_files(
         if kind.is_dir() {
             if matches!(
                 name.as_ref(),
-                ".git" | "target" | ".specweave" | "node_modules" | "__pycache__"
+                ".git"
+                    | "target"
+                    | ".specweave"
+                    | "node_modules"
+                    | "__pycache__"
+                    | "_audit"
+                    | "audit"
+                    | "reports"
+                    | "logs"
+                    | "cache"
+                    | "backups"
+                    | "downloads"
+                    | "quarantine"
+                    | ".vendor"
+                    | ".dependency-bootstrap"
             ) {
                 continue;
             }
@@ -527,8 +561,17 @@ fn detect_format(path: &Path, sha256: &str) -> Result<String> {
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase();
+    let filename = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let bytes = &signature[..count];
-    Ok(if bytes.starts_with(b"%PDF-") {
+    Ok(if filename == "makefile" || filename == "gnumakefile" {
+        "makefile".into()
+    } else if filename == "cmakelists.txt" {
+        "cmake".into()
+    } else if bytes.starts_with(b"%PDF-") {
         "pdf".into()
     } else if bytes.starts_with(b"PK\x03\x04") {
         if ext == "xlsx" {
@@ -549,7 +592,7 @@ fn detect_format(path: &Path, sha256: &str) -> Result<String> {
     })
 }
 
-fn parser_support(path: &Path, format: &str, size: u64, max_text_bytes: u64) -> ParserSupport {
+fn parser_support(_path: &Path, format: &str, size: u64, max_text_bytes: u64) -> ParserSupport {
     let ext = format.to_ascii_lowercase();
     if matches!(
         ext.as_str(),
@@ -571,19 +614,58 @@ fn parser_support(path: &Path, format: &str, size: u64, max_text_bytes: u64) -> 
             | "yml"
             | "csv"
             | "ps1"
+            | "py"
+            | "sh"
+            | "bat"
+            | "js"
+            | "ts"
+            | "go"
+            | "java"
+            | "cs"
+            | "css"
+            | "sql"
+            | "lua"
+            | "rb"
+            | "php"
+            | "swift"
+            | "kt"
+            | "dart"
+            | "zig"
+            | "ex"
+            | "exs"
+            | "html"
+            | "htm"
+            | "makefile"
+            | "cmake"
+            | "pdf"
+            | "zip"
+            | "xlsx"
+            | "xls"
+            | "xlsb"
+            | "ods"
     ) {
         if size <= max_text_bytes {
-            match fs::read(path) {
-                Ok(bytes) if std::str::from_utf8(&bytes).is_ok() => ParserSupport::SupportedText {
-                    parser: "utf8-text".into(),
-                    version: "1".into(),
-                },
-                Ok(_) => ParserSupport::Unsupported {
-                    reason: "file di testo non codificato in UTF-8".into(),
-                },
-                Err(error) => ParserSupport::Unsupported {
-                    reason: format!("lettura di validazione UTF-8 fallita: {error}"),
-                },
+            let parser = match ext.as_str() {
+                "pdf" => "lopdf",
+                "zip" => "zip",
+                "xlsx" | "xls" | "xlsb" | "ods" => "calamine",
+                "html" | "htm" => "scraper",
+                "xml" => "quick-xml",
+                "json" => "serde_json",
+                "csv" => "csv-rfc4180",
+                _ => "utf8-text",
+            };
+            ParserSupport::Supported {
+                parser: parser.into(),
+                version: match parser {
+                    "lopdf" => "0.48.0",
+                    "zip" => "9.9.0",
+                    "calamine" => "0.40.0",
+                    "scraper" => "0.27.0",
+                    "quick-xml" => "0.42.0",
+                    _ => "1",
+                }
+                .into(),
             }
         } else {
             ParserSupport::LimitExceeded {
@@ -592,11 +674,9 @@ fn parser_support(path: &Path, format: &str, size: u64, max_text_bytes: u64) -> 
         }
     } else {
         let reason = match ext.as_str() {
-            "pdf" => "parser PDF non disponibile in questa build",
-            "zip" | "7z" | "rar" | "tar" | "gz" => {
-                "ispezione archivio non implementata; contenuto non eseguito"
+            "7z" | "rar" | "tar" | "gz" => {
+                "formato archivio non supportato; contenuto non eseguito"
             }
-            "xlsx" | "xls" => "parser foglio di calcolo non disponibile",
             _ => "formato senza parser registrato",
         };
         ParserSupport::Unsupported {
@@ -626,14 +706,32 @@ fn text_chunks(text: &str) -> Vec<(usize, usize)> {
     chunks
 }
 
-fn markdown_heading(prefix: &str) -> Option<String> {
-    prefix.lines().rev().find_map(|line| {
-        let trimmed = line.trim();
-        if trimmed.starts_with('#') {
-            Some(trimmed.trim_start_matches('#').trim().to_owned())
-        } else {
-            None
-        }
+fn source_language(format: &str) -> Option<&'static str> {
+    Some(match format.to_ascii_lowercase().as_str() {
+        "rs" => "Rust",
+        "c" | "h" => "C",
+        "cc" | "cpp" | "hpp" => "C++",
+        "asm" | "s" => "Assembly",
+        "ps1" => "PowerShell",
+        "py" => "Python",
+        "sh" | "bat" => "Shell",
+        "js" => "JavaScript",
+        "ts" => "TypeScript",
+        "go" => "Go",
+        "java" => "Java",
+        "cs" => "C#",
+        "css" => "CSS",
+        "sql" => "SQL",
+        "lua" => "Lua",
+        "rb" => "Ruby",
+        "php" => "PHP",
+        "swift" => "Swift",
+        "kt" => "Kotlin",
+        "dart" => "Dart",
+        "zig" => "Zig",
+        "ex" | "exs" => "Elixir",
+        "cmake" | "makefile" => "Build script",
+        _ => return None,
     })
 }
 
@@ -926,7 +1024,7 @@ mod tests {
     }
 
     #[test]
-    fn pdf_parser_limitations_are_explicit_and_never_report_success() {
+    fn recognized_parsers_reject_invalid_pdf_archive_and_text_payloads() {
         let temp = temp_dir("limits");
         let root = temp.join("library");
         fs::create_dir_all(&root).unwrap();
@@ -934,7 +1032,7 @@ mod tests {
         fs::write(root.join("unread.zip"), b"PK\x03\x04unread fixture").unwrap();
         fs::write(root.join("invalid.txt"), [0xff, 0xfe, 0x00]).unwrap();
         let mut config = ScanConfig::new(&root, temp.join("cache/scan.json"));
-        config.max_text_bytes = 4;
+        config.max_text_bytes = 1024;
         let report = scan(&config, &CancellationToken::default(), |_| {}).unwrap();
         let pdf = report
             .files
@@ -944,16 +1042,40 @@ mod tests {
         assert_eq!(pdf.record.format, "pdf");
         assert!(matches!(
             pdf.record.parser,
-            ParserSupport::Unsupported { .. }
+            ParserSupport::Supported { ref parser, .. } if parser == "lopdf"
         ));
-        assert!(report.files.iter().any(|file| {
-            file.record.format == "zip"
-                && matches!(file.record.parser, ParserSupport::Unsupported { .. })
-        }));
-        assert!(report.files.iter().any(|file| {
-            file.record.original_name == "invalid.txt"
-                && matches!(file.record.parser, ParserSupport::Unsupported { .. })
-        }));
+        assert!(
+            to_index_document(&root, "library-one", &pdf.record, DEFAULT_MAX_TEXT_BYTES).is_err()
+        );
+        let zip = report
+            .files
+            .iter()
+            .find(|file| file.record.format == "zip")
+            .unwrap();
+        assert!(
+            matches!(zip.record.parser, ParserSupport::Supported { ref parser, .. } if parser == "zip")
+        );
+        assert!(
+            to_index_document(&root, "library-one", &zip.record, DEFAULT_MAX_TEXT_BYTES).is_err()
+        );
+        let invalid = report
+            .files
+            .iter()
+            .find(|file| file.record.original_name == "invalid.txt")
+            .unwrap();
+        assert!(matches!(
+            invalid.record.parser,
+            ParserSupport::Supported { .. }
+        ));
+        assert!(
+            to_index_document(
+                &root,
+                "library-one",
+                &invalid.record,
+                DEFAULT_MAX_TEXT_BYTES
+            )
+            .is_err()
+        );
         fs::remove_dir_all(temp).unwrap();
     }
 }

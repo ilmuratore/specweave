@@ -1,9 +1,13 @@
-﻿# Architecture
+# Architecture
 
-The workspace separates shared application contracts (`studio-core`), persistence (`studio-database`), query behavior (`studio-search`), local repository inspection (`studio-workspace`), recursive scanning and text extraction (`studio-indexer`), and CLI orchestration (`studio-cli`).
+SpecWeave separates shared contracts (`studio-core`), persistence (`studio-database`), query behavior (`studio-search`), local repository inspection (`studio-workspace`), scanning and parsers (`studio-indexer`), CLI orchestration (`studio-cli`), and the native desktop shell (`studio-ui`). Core crates do not depend on a specific operating system or project.
 
-SQLite access remains behind `studio-database`. The current system-library backend uses Windows SQLite on Windows and expects a system SQLite library on Unix. Only Windows has been exercised; Unix and macOS support are unverified. Parser modules must declare support and limitations instead of claiming extraction for unsupported formats.
+`studio-database` uses `rusqlite` with bundled SQLite, FTS5, and backup support. Writes to each indexed document are transactional; an entire library scan is not one transaction. SQLite WAL behavior uses SQLite defaults and is not yet stress-tested under concurrent UI and CLI writers. The UI opens its connected database read-only and indexing runs in a worker.
 
-Scanner checkpoints and cache locations are supplied by the caller. Document identifiers are based on relative paths and preserved through uniquely identified moves from the cache; immutable content revisions are SHA256-bound. FTS writes happen per document in a transaction. The current CLI does not make an entire folder scan one database transaction.
+The scanner records paths relative to a caller-selected library root and binds revisions to SHA256. A cache preserves IDs through uniquely recognized moves; labels are based on document/revision identity and page/chunk ordinal. Aliases remain database records. Paths are not used as permanent source identity.
 
-User data does not belong in this repository. GUI, extension host, remote discovery, and AI integrations are not implemented.
+Parsers report parser/version/state and notes. Implemented adapters cover UTF-8 text and source, JSON, XML, static HTML, CSV, workbook formats through calamine, text/code members of bounded ZIPs, and PDF page text through lopdf. The parser contract does not establish authenticity, publisher identity, license permission, or current revision. PDFs that need OCR, graphical PDF rendering, precise geometry, or printed page numbering are not fully supported. ZIP nesting is not recursively unpacked; binary and complex members may be skipped. Unsupported and limit-exceeded records are explicit.
+
+The Rust desktop application uses eframe/egui with egui_dock. It provides dashboard, library, FTS search, text/reference reader, archive status, Git workspace status, indexing tasks, and settings. The reader does not yet render PDF pages as graphics. There is no symbol browser, automatic official-source discovery, or update monitor.
+
+Windows is the only platform built and exercised in this task. Linux and macOS support remain unverified. Local dependencies are pinned in `Cargo.lock`; local vendor/configuration data is excluded from Git. User libraries, databases, caches, and reports are not repository content.

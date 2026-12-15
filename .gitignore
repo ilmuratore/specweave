@@ -3,12 +3,16 @@
 /target/
 /.cargo-home/
 /cargo-home/
+/.vendor/
+/.dependency-bootstrap/
+/.cargo/config.toml
 /data/
 /local-data/
 /cache/
 /backups/
 /downloads/
 /reports/
+/docs/reports/
 /quarantine/
 *.sqlite
 *.sqlite3
