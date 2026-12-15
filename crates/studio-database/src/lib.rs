@@ -132,7 +132,7 @@ impl Database {
         let records = self.query("SELECT count(*) FROM documents", &[])?[0]
             .number(0)
             .unwrap_or(0);
-        let technical = self.query("SELECT count(*), coalesce(sum(size_bytes),0) FROM documents WHERE source_type='SOURCE_DOCUMENT'", &[])?;
+        let technical = self.query("SELECT count(*), coalesce(sum(r.size_bytes),0) FROM documents d LEFT JOIN document_revisions r ON r.id=d.current_revision_id WHERE d.source_type='SOURCE_DOCUMENT'", &[])?;
         let technical_sources = technical[0].number(0).unwrap_or(0);
         let bytes = self.query("SELECT coalesce(sum(size_bytes),0) FROM documents WHERE source_type IN ('SOURCE_DOCUMENT','SOURCE_METADATA')", &[])?[0].number(0).unwrap_or(0);
         let grouped = self.query("SELECT source_type,count(*),coalesce(sum(size_bytes),0) FROM documents GROUP BY source_type ORDER BY source_type", &[])?;

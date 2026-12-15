@@ -580,7 +580,7 @@ impl StudioTabViewer<'_> {
             ui.label("Database non connesso");
             return;
         };
-        match database.query("SELECT title,producer,revision,path,sha256,size_bytes,status FROM documents ORDER BY title LIMIT 500", &[]) {
+        match database.query("SELECT COALESCE(r.title,d.name),COALESCE(p.name,d.producer_raw,''),COALESCE(r.revision,''),d.source_path,COALESCE(r.sha256,''),COALESCE(r.size_bytes,0),COALESCE(r.status,'') FROM documents d LEFT JOIN document_revisions r ON r.id=d.current_revision_id LEFT JOIN producers p ON p.id=COALESCE(r.producer_id,d.producer_id) ORDER BY 1 LIMIT 500", &[]) {
             Ok(rows) => {
                 egui::ScrollArea::both().show(ui, |ui| {
                     egui::Grid::new("library-table").striped(true).show(ui, |ui| {
