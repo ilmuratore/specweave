@@ -10,6 +10,7 @@ use std::{
 };
 use studio_core::{InventorySummary, Result, StudioError};
 use studio_database::{Database, backup_to, studio::StudioStore};
+use studio_indexer::{DEFAULT_MAX_TEXT_BYTES, ScanConfig, scan, to_index_document};
 use studio_search::{fts_query, search_documents};
 use studio_workspace::inspect_git_workspace;
 
@@ -23,7 +24,7 @@ struct Cli {
         long,
         global = true,
         value_name = "FILE",
-        help = "Database SQLite da aprire in sola lettura"
+        help = "Studio SQLite database"
     )]
     database: Option<PathBuf>,
     #[command(subcommand)]
@@ -32,6 +33,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    Init,
     MigrateLegacy {
         source: PathBuf,
         destination: PathBuf,
@@ -84,6 +86,13 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    Index {
+        root: PathBuf,
+        #[arg(long)]
+        library: String,
+        #[arg(long)]
+        cache: PathBuf,
+    },
     Snapshot {
         source: PathBuf,
         destination: PathBuf,
@@ -107,6 +116,17 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
+        Command::Init => {
+            let path = cli
+                .database
+                .ok_or_else(|| StudioError("specificare --database <studio.sqlite3>".into()))?;
+            let store = StudioStore::create_empty(&path)?;
+            println!(
+                "Database creato: {} (schema {})",
+                path.display(),
+                store.schema_version()?
+            );
+        }
         Command::MigrateLegacy {
             source,
             destination,
@@ -241,6 +261,75 @@ fn run(cli: Cli) -> Result<()> {
             } else {
                 print_workspace_status(&status);
             }
+        }
+        Command::Index {
+            root,
+            library,
+            cache,
+        } => {
+            let database_path = cli
+                .database
+                .ok_or_else(|| StudioError("specificare --database <studio.sqlite3>".into()))?;
+            let store = StudioStore::open_read_write(database_path)?;
+            let config = ScanConfig::new(&root, &cache);
+            let report = scan(
+                &config,
+                &studio_core::CancellationToken::default(),
+                |progress| {
+                    if progress.completed == progress.total || progress.completed % 100 == 0 {
+                        eprintln!(
+                            "Scansione {}/{}: {}",
+                            progress.completed, progress.total, progress.relative_path
+                        );
+                    }
+                },
+            )?;
+            let mut indexed = 0u64;
+            let mut relocated = 0u64;
+            let mut already_indexed_or_duplicate = 0u64;
+            let mut unsupported_text = 0u64;
+            let mut failed = Vec::new();
+            for entry in &report.files {
+                let revision_exists =
+                    store.has_revision(&entry.record.document_id, &entry.record.sha256)?;
+                let moved = matches!(entry.change, studio_indexer::ChangeKind::Moved { .. });
+                if entry.duplicate_of.is_some() || (revision_exists && !moved) {
+                    already_indexed_or_duplicate += 1;
+                    continue;
+                }
+                match to_index_document(&root, &library, &entry.record, DEFAULT_MAX_TEXT_BYTES) {
+                    Ok(Some(document)) => match store.index_document(&document) {
+                        Ok((_, true)) => relocated += 1,
+                        Ok((_, false)) => indexed += 1,
+                        Err(error) => {
+                            failed.push(format!("{}: {error}", entry.record.relative_path))
+                        }
+                    },
+                    Ok(None) => unsupported_text += 1,
+                    Err(error) => failed.push(format!("{}: {error}", entry.record.relative_path)),
+                }
+            }
+            #[derive(Serialize)]
+            struct IndexOutcome<'a> {
+                scan: &'a studio_indexer::ScanSummary,
+                indexed_text_documents: u64,
+                existing_revisions_relocated: u64,
+                already_indexed_or_duplicate: u64,
+                unsupported_text: u64,
+                failed_documents: &'a [String],
+            }
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&IndexOutcome {
+                    scan: &report.summary,
+                    indexed_text_documents: indexed,
+                    existing_revisions_relocated: relocated,
+                    already_indexed_or_duplicate,
+                    unsupported_text,
+                    failed_documents: &failed
+                })
+                .map_err(json_error)?
+            );
         }
         Command::Snapshot {
             source,

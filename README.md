@@ -1,12 +1,19 @@
 ﻿# SpecWeave Studio
 
-SpecWeave Studio is a local-first, modular Rust workspace for technical knowledge management and software engineering. Version: `0.1.0-alpha`.
+SpecWeave Studio is a local-first, modular Rust knowledge and engineering workspace. Version: `0.1.0-alpha`.
 
-The current Rust foundation provides a command-line interface, a native SQLite/FTS5 database layer, search, workspace status, and a one-time migration path from the previous local database format. The desktop GUI, cross-platform SQLite packaging, and document extraction coverage are not yet available.
+## Current capabilities
 
-## Build and verify
+- Rust CLI for inventory, FTS5 search, document labels, database verification/backup, and read-only local Git status.
+- Native SQLite schema with transactional migration and immutable document revisions.
+- Recursive scanner with streaming SHA256, exact-duplicate identification, path-move recognition, size/depth/file-count limits, symlink skipping, and resumable checkpoints.
+- Text indexing for UTF-8 Markdown, plain text, and selected source/configuration files. Code and technical text are stored with distinct source types.
 
-Use Rust stable and Cargo. Local PowerShell scripts are provided under `scripts/`; no hosted CI is required.
+PDF, ZIP/archive, XLSX, HTML structure parsing, OCR, automatic source discovery, GUI, and cross-platform packaging are not implemented. Unsupported inputs are reported as unsupported; no extraction success is simulated.
+
+## Local build
+
+Use Rust stable. Cargo dependencies are locked in `Cargo.lock`.
 
 ```text
 cargo fmt --all -- --check
@@ -16,12 +23,19 @@ cargo build --workspace --release
 cargo test --workspace
 ```
 
-The current SQLite system-library backend has only been exercised on Windows. Linux and macOS support are not verified. PDF, archive, XLSX, and broad document extraction are not implemented by this foundation.
+The local PowerShell tooling under `scripts/` requires PowerShell 7.4+. The system used for the current staging build has Windows PowerShell 5.1, so those scripts were syntax-checked but not run. Runtime SQLite support has only been verified on Windows.
 
-## Data and privacy
+## CLI examples
 
-The application is local-first. It does not upload documents or source code. User libraries, databases, caches, downloaded materials, and personal configuration must stay outside the public source repository.
+```text
+specweave --database PATH init
+specweave --database PATH index LIBRARY_ROOT --library LIBRARY_ID --cache CACHE_JSON
+specweave --database PATH studio-verify --json
+specweave --database PATH studio-search "memory ordering"
+```
 
-## License
+Provide database, library, and cache locations explicitly. The index command parses only the documented UTF-8 text types and records unsupported formats in its scan report. The initial release contains a CLI only; it has no GUI.
 
-No license has been approved or applied. MIT OR Apache-2.0 is a proposal pending maintainer approval.
+## Privacy and licensing
+
+Processing is local; files are not uploaded. Private databases and libraries must stay outside the source repository. No license has been approved or applied. MIT OR Apache-2.0 remains a proposal pending maintainer approval.

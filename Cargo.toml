@@ -4,6 +4,7 @@ members = [
     "crates/studio-database",
     "crates/studio-search",
     "crates/studio-workspace",
+    "crates/studio-indexer",
     "crates/studio-cli",
 ]
 default-members = ["crates/studio-cli"]
@@ -23,3 +24,4 @@ studio-core = { path = "crates/studio-core" }
 studio-database = { path = "crates/studio-database" }
 studio-search = { path = "crates/studio-search" }
 studio-workspace = { path = "crates/studio-workspace" }
+studio-indexer = { path = "crates/studio-indexer" }

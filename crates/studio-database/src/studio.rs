@@ -38,6 +38,8 @@ pub struct IndexDocument {
     pub path: String,
     pub name: String,
     pub format: String,
+    pub source_type: String,
+    pub document_type: String,
     pub sha256: String,
     pub size_bytes: u64,
     pub title: String,
@@ -418,6 +420,14 @@ impl StudioStore {
         }))
     }
 
+    pub fn has_revision(&self, document_id: &str, sha256: &str) -> Result<bool> {
+        let rows = self.database.query(
+            "SELECT 1 FROM document_revisions WHERE document_id=?1 AND lower(sha256)=lower(?2) LIMIT 1",
+            &[document_id, sha256],
+        )?;
+        Ok(!rows.is_empty())
+    }
+
     /// Insert a new revision without changing older revision identities. An identical
     /// SHA256 returns the existing revision ID and does not replace its index rows.
     pub fn index_document(&self, input: &IndexDocument) -> Result<(String, bool)> {
@@ -429,11 +439,36 @@ impl StudioStore {
         let sha256 = input.sha256.to_ascii_lowercase();
         self.transaction(|database| {
         let existing = database.query(
-            "SELECT id FROM document_revisions WHERE document_id=?1 AND sha256=?2 LIMIT 1",
+            "SELECT r.id,d.source_path FROM document_revisions r JOIN documents d ON d.id=r.document_id WHERE r.document_id=?1 AND lower(r.sha256)=lower(?2) LIMIT 1",
             &[&input.id, &sha256],
         )?;
         if let Some(row) = existing.first() {
-            return Ok((row.text(0).unwrap_or_default().to_owned(), true));
+            let revision_id = row.text(0).unwrap_or_default().to_owned();
+            let previous_path = row.text(1).unwrap_or_default();
+            if previous_path != input.path {
+                let path_owners = database.query(
+                    "SELECT count(*) FROM documents WHERE source_path=?1",
+                    &[previous_path],
+                )?;
+                if path_owners.first().and_then(|value| value.number(0)).unwrap_or(0) > 1 {
+                    return Err(StudioError(
+                        "Percorso precedente condiviso da più documenti; aggiornamento del path ambiguo".into(),
+                    ));
+                }
+                database.query(
+                    "UPDATE documents SET source_path=?2,name=?3,format=?4 WHERE id=?1",
+                    &[&input.id, &input.path, &input.name, &input.format],
+                )?;
+                database.query(
+                    "UPDATE document_fts SET path=?2 WHERE revision_id IN (SELECT id FROM document_revisions WHERE document_id=?1)",
+                    &[&input.id, &input.path],
+                )?;
+                database.query(
+                    "UPDATE document_metadata_fts SET path=?2 WHERE path=?1",
+                    &[previous_path, &input.path],
+                )?;
+            }
+            return Ok((revision_id, true));
         }
         let revision_id = format!("{}:{}", input.id, &sha256[..12]);
         database.query("INSERT OR IGNORE INTO libraries(id,name,root_uri) VALUES(?1,?1,NULL)", &[&input.library_id])?;
@@ -449,8 +484,8 @@ impl StudioStore {
         if current.is_empty() {
             let producer = input.producer.as_deref().unwrap_or("");
             database.query(
-                "INSERT INTO documents(id,library_id,source_path,name,format,producer_id,source_type,document_type,producer_raw) VALUES(?1,?2,?3,?4,?5,NULLIF(?6,''),'SOURCE_DOCUMENT','technical_document',?6)",
-                &[&input.id, library, &input.path, &input.name, &input.format, producer],
+                "INSERT INTO documents(id,library_id,source_path,name,format,producer_id,source_type,document_type,producer_raw) VALUES(?1,?2,?3,?4,?5,NULLIF(?6,''),?7,?8,?6)",
+                &[&input.id, library, &input.path, &input.name, &input.format, producer, &input.source_type, &input.document_type],
             )?;
         }
         database.query(
@@ -458,8 +493,8 @@ impl StudioStore {
             &[&revision_id, &input.id, input.revision.as_deref().unwrap_or(""), input.published.as_deref().unwrap_or(""), &sha256, &input.size_bytes.to_string(), &input.title, input.metadata_json.as_deref().unwrap_or(""), input.producer.as_deref().unwrap_or("")],
         )?;
         database.query(
-            "UPDATE documents SET current_revision_id=?2,source_path=?3,name=?4,format=?5,producer_id=NULLIF(?6,'') WHERE id=?1",
-            &[&input.id, &revision_id, &input.path, &input.name, &input.format, input.producer.as_deref().unwrap_or("")],
+            "UPDATE documents SET current_revision_id=?2,source_path=?3,name=?4,format=?5,producer_id=NULLIF(?6,''),source_type=?7,document_type=?8 WHERE id=?1",
+            &[&input.id, &revision_id, &input.path, &input.name, &input.format, input.producer.as_deref().unwrap_or(""), &input.source_type, &input.document_type],
         )?;
         database.query(
             "INSERT INTO document_metadata_fts(title,producer,revision,path) VALUES(?1,?2,?3,?4)",
@@ -972,6 +1007,8 @@ mod tests {
             path: "manual.pdf".into(),
             name: "manual.pdf".into(),
             format: "pdf".into(),
+            source_type: "SOURCE_DOCUMENT".into(),
+            document_type: "technical_document".into(),
             sha256: "a".repeat(64),
             size_bytes: 10,
             title: "Manual".into(),

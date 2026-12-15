@@ -276,6 +276,7 @@ dependencies = [
  "sha2",
  "studio-core",
  "studio-database",
+ "studio-indexer",
  "studio-search",
  "studio-workspace",
 ]
@@ -293,6 +294,17 @@ version = "0.1.0-alpha"
 dependencies = [
  "serde",
  "studio-core",
+]
+
+[[package]]
+name = "studio-indexer"
+version = "0.1.0-alpha"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "studio-core",
+ "studio-database",
 ]
 
 [[package]]

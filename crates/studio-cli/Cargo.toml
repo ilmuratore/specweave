@@ -17,4 +17,5 @@ studio-core.workspace = true
 studio-database.workspace = true
 studio-search.workspace = true
 studio-workspace.workspace = true
+studio-indexer.workspace = true
 
