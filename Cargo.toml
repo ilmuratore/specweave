@@ -1,0 +1,25 @@
+[workspace]
+members = [
+    "crates/studio-core",
+    "crates/studio-database",
+    "crates/studio-search",
+    "crates/studio-workspace",
+    "crates/studio-cli",
+]
+default-members = ["crates/studio-cli"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0-alpha"
+edition = "2024"
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.149"
+clap = { version = "=4.5.28", features = ["derive"] }
+sha2 = "=0.10.9"
+studio-core = { path = "crates/studio-core" }
+studio-database = { path = "crates/studio-database" }
+studio-search = { path = "crates/studio-search" }
+studio-workspace = { path = "crates/studio-workspace" }

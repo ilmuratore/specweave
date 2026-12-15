@@ -1,0 +1,9 @@
+[package]
+name = "studio-workspace"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+studio-core.workspace = true
+serde.workspace = true
