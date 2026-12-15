@@ -30,6 +30,6 @@
 
 ## Recovery R1
 - Synthetic migration fixtures replaced the versioned tests' dependency on a private legacy SQLite snapshot. A synthetic end-to-end CLI integration test now covers init, text indexing, FTS search, and database verification.
-- The complete local gate passed from a fresh local clone at `cf3d1ee7ef44d499039cc17afbb7a5ab27ed6aa9`; test suites use synthetic fixtures only.
+- The complete local gate passed from fresh local clone `clean-checkout-r1d` at `817bef32204d273520d9433ece77e67c8dc6cb7b`; test suites use synthetic fixtures only.
 - The source library backup was hash-verified locally for the 80 active non-audit source files. Production deployment, migration, reorganization, quarantine, and cleanup remain blocked until the E: destinations are writable.
 - crates.io and GitHub remain unreachable in the current environment. No parser dependencies were added, and no remote push was made.
