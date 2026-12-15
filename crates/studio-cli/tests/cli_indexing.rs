@@ -1,0 +1,118 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+struct Sandbox(PathBuf);
+
+impl Sandbox {
+    fn new() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("specweave-cli-test-{nonce}"));
+        fs::create_dir_all(&path).expect("create test sandbox");
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn cli() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_specweave"))
+}
+
+#[test]
+fn clean_cli_initializes_indexes_searches_and_verifies_synthetic_library() {
+    let sandbox = Sandbox::new();
+    let library = sandbox.path().join("library");
+    fs::create_dir_all(&library).expect("create synthetic library");
+    fs::write(
+        library.join("fixture.md"),
+        "# Synthetic fixture\nINVLPGB and x2APIC reference text.\n",
+    )
+    .expect("write synthetic document");
+    let database = sandbox.path().join("studio.sqlite3");
+    let cache = sandbox.path().join("cache.json");
+
+    let init = cli()
+        .args(["--database"])
+        .arg(&database)
+        .arg("init")
+        .output()
+        .expect("run init");
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    let index = cli()
+        .arg("--database")
+        .arg(&database)
+        .arg("index")
+        .arg(&library)
+        .arg("--library")
+        .arg("synthetic-library")
+        .arg("--cache")
+        .arg(&cache)
+        .output()
+        .expect("run index");
+    assert!(
+        index.status.success(),
+        "{}",
+        String::from_utf8_lossy(&index.stderr)
+    );
+    let index_json = String::from_utf8(index.stdout).expect("index JSON is UTF-8");
+    assert!(
+        index_json.contains("\"indexed_text_documents\": 1"),
+        "{index_json}"
+    );
+
+    let search = cli()
+        .arg("--database")
+        .arg(&database)
+        .args(["studio-search", "INVLPGB", "--json"])
+        .output()
+        .expect("run search");
+    assert!(
+        search.status.success(),
+        "{}",
+        String::from_utf8_lossy(&search.stderr)
+    );
+    let search_json = String::from_utf8(search.stdout).expect("search JSON is UTF-8");
+    assert!(search_json.contains("fixture.md"), "{search_json}");
+    assert!(search_json.contains("INVLPGB"), "{search_json}");
+
+    let verify = cli()
+        .arg("--database")
+        .arg(&database)
+        .args(["studio-verify", "--json"])
+        .output()
+        .expect("run verification");
+    assert!(
+        verify.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+    let verify_json = String::from_utf8(verify.stdout).expect("verification JSON is UTF-8");
+    assert!(
+        verify_json.contains("\"integrity_check\": \"ok\""),
+        "{verify_json}"
+    );
+    assert!(
+        verify_json.contains("\"foreign_key_violations\": 0"),
+        "{verify_json}"
+    );
+}
