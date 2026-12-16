@@ -10,8 +10,17 @@ path = "src/main.rs"
 
 [dependencies]
 eframe.workspace = true
-egui_dock.workspace = true
+egui_dock = { version = "=0.23.0", features = ["serde"] }
+pdfium-render = { version = "=0.9.7", default-features = false, features = ["pdfium_8179", "image_latest", "thread_safe"] }
+rfd = "=0.18.0"
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 studio-app.workspace = true
 studio-editor.workspace = true
+studio-terminal.workspace = true
+studio-workspace.workspace = true
+syntect = { version = "=5.3.0", default-features = false, features = ["default-fancy"] }
+
+[dev-dependencies]
+lopdf.workspace = true

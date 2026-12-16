@@ -30,6 +30,20 @@ $binaries = @(
     [pscustomobject]@{ Name = 'specweave.exe'; Source = (Join-Path $root 'target/release/specweave.exe'); Smoke = @('--help') },
     [pscustomobject]@{ Name = 'specweave-studio.exe'; Source = (Join-Path $root 'target/release/specweave-studio.exe'); Smoke = @('--version') }
 )
+$pdfiumSourceRoot = Join-Path $root '.dependency-bootstrap/pdfium-8179-runtime'
+$pdfiumSource = Join-Path $pdfiumSourceRoot 'bin/pdfium.dll'
+if (!(Test-Path -LiteralPath $pdfiumSource -PathType Leaf)) { throw "Verified PDFium runtime is missing: $pdfiumSource" }
+$pdfiumHash = (Get-FileHash -LiteralPath $pdfiumSource -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($pdfiumHash -ne 'b9324fe77556753e24443b8ff1d03b39a3aa01ccd6e56e7debb82922438e8965') { throw 'PDFium runtime SHA256 does not match the locally verified release artifact.' }
+$pdfiumTargetRoot = Join-Path $destination 'resources/pdfium'
+$pdfiumTarget = Join-Path $pdfiumTargetRoot 'pdfium.dll'
+$pdfiumStage = Join-Path $destination ('pdfium.dll.new-' + [Guid]::NewGuid().ToString('N'))
+Copy-Item -LiteralPath $pdfiumSource -Destination $pdfiumStage
+if ((Get-FileHash -LiteralPath $pdfiumStage -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pdfiumHash) { Remove-Item -LiteralPath $pdfiumStage; throw 'Staged PDFium runtime SHA256 mismatch.' }
+$pdfiumLicense = Join-Path $pdfiumSourceRoot 'LICENSE'
+$pdfiumVersion = Join-Path $pdfiumSourceRoot 'VERSION'
+$pdfiumLicenses = Join-Path $pdfiumSourceRoot 'licenses'
+foreach ($required in @($pdfiumLicense, $pdfiumVersion, $pdfiumLicenses)) { if (!(Test-Path -LiteralPath $required)) { Remove-Item -LiteralPath $pdfiumStage -ErrorAction SilentlyContinue; throw "PDFium notice/runtime component missing: $required" } }
 foreach ($binary in $binaries) {
     if (!(Test-Path -LiteralPath $binary.Source -PathType Leaf)) {
         throw "Release artifact missing: $($binary.Source)"
@@ -42,6 +56,8 @@ $hadCurrent = @{}
 $stagedPaths = @{}
 $records = @()
 $installedNames = @()
+$pdfiumBackup = $null
+$pdfiumInstalled = $false
 try {
 foreach ($binary in $binaries) {
     $current = Join-Path $destination $binary.Name
@@ -76,6 +92,23 @@ foreach ($binary in $binaries) {
         $records += [pscustomobject]@{ binary = $binary.Name; sha256 = $hash }
     }
 
+    New-Item -ItemType Directory -Force -Path $pdfiumTargetRoot | Out-Null
+    if (Test-Path -LiteralPath $pdfiumTarget) {
+        New-Item -ItemType Directory -Force -Path $rollback | Out-Null
+        $pdfiumBackup = Join-Path $rollback ((Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ') + '-pdfium.dll')
+        Copy-Item -LiteralPath $pdfiumTarget -Destination $pdfiumBackup
+        if ((Get-FileHash -LiteralPath $pdfiumBackup -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $pdfiumTarget -Algorithm SHA256).Hash) { throw 'Existing PDFium rollback copy verification failed.' }
+        $stream = $null
+        try { $stream = [IO.File]::Open($pdfiumTarget, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
+        catch { throw 'PDFium is in use; deployment stopped.' }
+        finally { if ($stream) { $stream.Dispose() } }
+    }
+    Move-Item -LiteralPath $pdfiumStage -Destination $pdfiumTarget -Force
+    $pdfiumInstalled = $true
+    Copy-Item -LiteralPath $pdfiumLicense -Destination (Join-Path $pdfiumTargetRoot 'LICENSE') -Force
+    Copy-Item -LiteralPath $pdfiumVersion -Destination (Join-Path $pdfiumTargetRoot 'VERSION') -Force
+    Copy-Item -LiteralPath $pdfiumLicenses -Destination $pdfiumTargetRoot -Recurse -Force
+
     foreach ($binary in $binaries) {
         $installed = Join-Path $destination $binary.Name
         & $installed @($binary.Smoke)
@@ -92,6 +125,13 @@ $manifest = [pscustomobject]@{
     installed_utc = (Get-Date).ToUniversalTime().ToString('o')
     commit = $commit
     binaries = $records
+    pdfium = [pscustomobject]@{
+        version = '160.0.8179.0'
+        release = 'https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium/8179'
+        sha256 = $pdfiumHash
+        components = @('pdfium.dll', 'LICENSE', 'VERSION', 'licenses/')
+        license = 'BSD-3-Clause and bundled third-party notices; see resources/pdfium/LICENSE and resources/pdfium/licenses/'
+    }
     gui_available = $true
 }
 $manifestTemporary = Join-Path $destination 'install-manifest.json.new'
@@ -106,11 +146,16 @@ Move-Item -LiteralPath $manifestTemporary -Destination (Join-Path $destination '
             Remove-Item -LiteralPath $current
         }
     }
+    if ($pdfiumInstalled) {
+        if ($pdfiumBackup) { Copy-Item -LiteralPath $pdfiumBackup -Destination $pdfiumTarget -Force }
+        elseif (Test-Path -LiteralPath $pdfiumTarget) { Remove-Item -LiteralPath $pdfiumTarget }
+    }
     throw
 } finally {
     foreach ($temporary in $stagedPaths.Values) {
         if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }
     }
+    if (Test-Path -LiteralPath $pdfiumStage) { Remove-Item -LiteralPath $pdfiumStage }
     $manifestTemporary = Join-Path $destination 'install-manifest.json.new'
     if (Test-Path -LiteralPath $manifestTemporary) { Remove-Item -LiteralPath $manifestTemporary }
 }

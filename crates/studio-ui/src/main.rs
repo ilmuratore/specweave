@@ -2,12 +2,14 @@ use eframe::egui;
 use egui_dock::{DockArea, DockState, TabViewer};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::{BTreeMap, VecDeque},
     fs::OpenOptions,
-    io::Write,
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Arc,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
+    time::Duration,
 };
 use studio_app::{
     CancellationToken, DEFAULT_MAX_TEXT_BYTES, IndexOperationReport, IndexProgress,
@@ -15,9 +17,21 @@ use studio_app::{
     StudioApplication, WorkspaceStatus,
 };
 use studio_editor::{DEFAULT_MAX_EDITOR_BYTES, EditorDocument, LineEnding};
+use studio_terminal::{
+    ShellProfile, TerminalColor, TerminalManager, TerminalSessionId, TerminalSize, discover_shells,
+};
+use syntect::{
+    easy::HighlightLines,
+    highlighting::ThemeSet,
+    parsing::{SyntaxDefinition, SyntaxSet},
+    util::LinesWithEndings,
+};
 mod menu_bar;
+mod pdf_reader;
 mod workspace_tree;
 use menu_bar::MenuAction;
+use pdf_reader::{MAX_PAGE_WIDTH, PdfOutlineEntry, PdfRenderService, RenderEvent};
+use studio_workspace::{GitRemoteAction, GitRemoteTask, GitTaskEvent};
 use workspace_tree::{TreeAction, WorkspaceTree};
 
 fn main() -> eframe::Result {
@@ -62,10 +76,11 @@ enum Pane {
     Tasks,
     Settings,
     Sources,
+    VersionControl,
 }
 
 impl Pane {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Dashboard,
         Self::Library,
         Self::Search,
@@ -76,6 +91,7 @@ impl Pane {
         Self::Tasks,
         Self::Settings,
         Self::Sources,
+        Self::VersionControl,
     ];
     const DEFAULT_LAYOUT: [Self; 1] = [Self::Editor];
 
@@ -91,6 +107,7 @@ impl Pane {
             (Self::Tasks, false) => "Attivita",
             (Self::Settings, false) => "Impostazioni",
             (Self::Sources, false) => "Fonti ufficiali",
+            (Self::VersionControl, false) => "Controllo versione",
             (Self::Dashboard, true) => "Dashboard",
             (Self::Library, true) => "Library",
             (Self::Search, true) => "Search",
@@ -101,6 +118,7 @@ impl Pane {
             (Self::Tasks, true) => "Tasks",
             (Self::Settings, true) => "Settings",
             (Self::Sources, true) => "Sources",
+            (Self::VersionControl, true) => "Version Control",
         }
     }
 
@@ -116,6 +134,7 @@ impl Pane {
             "Tasks" => Self::Tasks,
             "Settings" => Self::Settings,
             "Sources" => Self::Sources,
+            "VersionControl" => Self::VersionControl,
             _ => return None,
         })
     }
@@ -157,6 +176,18 @@ struct UserSettings {
     reader_font_size: u16,
     #[serde(default)]
     high_contrast: bool,
+    #[serde(default = "default_pdfium_path")]
+    pdfium_path: String,
+    #[serde(default = "default_pdf_zoom")]
+    pdf_zoom: f32,
+    #[serde(default)]
+    pdf_last_pages: BTreeMap<String, u32>,
+    #[serde(default)]
+    dock_state: Option<serde_json::Value>,
+    #[serde(default = "default_terminal_font_size")]
+    terminal_font_size: u16,
+    #[serde(default = "default_terminal_scrollback")]
+    terminal_scrollback_rows: u32,
 }
 
 fn default_ui_scale() -> u16 {
@@ -170,6 +201,35 @@ fn default_editor_font_size() -> u16 {
 }
 fn default_reader_font_size() -> u16 {
     17
+}
+fn default_pdf_zoom() -> f32 {
+    1.0
+}
+fn default_terminal_font_size() -> u16 {
+    14
+}
+fn default_terminal_scrollback() -> u32 {
+    5000
+}
+const PDF_ZOOM_PRESETS: [u16; 8] = [50, 75, 100, 125, 150, 200, 300, 400];
+
+fn pdf_render_width(logical_width: f32, pixels_per_point: f32) -> u16 {
+    (logical_width * pixels_per_point.max(1.0))
+        .round()
+        .clamp(320.0, f32::from(MAX_PAGE_WIDTH)) as u16
+}
+fn default_pdfium_path() -> String {
+    std::env::var_os("SPECWEAVE_PDFIUM")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|path| path.parent().map(Path::to_path_buf))
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("resources/pdfium/pdfium.dll")
+        })
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn default_max_text_bytes() -> u64 {
@@ -216,6 +276,12 @@ impl Default for UserSettings {
             editor_font_size: default_editor_font_size(),
             reader_font_size: default_reader_font_size(),
             high_contrast: false,
+            pdfium_path: default_pdfium_path(),
+            pdf_zoom: default_pdf_zoom(),
+            pdf_last_pages: BTreeMap::new(),
+            dock_state: None,
+            terminal_font_size: default_terminal_font_size(),
+            terminal_scrollback_rows: default_terminal_scrollback(),
         }
     }
 }
@@ -279,6 +345,74 @@ struct StudioState {
     about_dialog: bool,
     editor_focus: Option<EditorCommand>,
     font_size_applied: u16,
+    pdf_renderer: Option<PdfRenderService>,
+    pdf_cache: VecDeque<PdfTexture>,
+    pdf_request_id: u64,
+    pdf_active_request: Option<u64>,
+    pdf_pending_key: Option<PdfCacheKey>,
+    pdf_outline: Vec<PdfOutlineEntry>,
+    pdf_outline_key: Option<(PathBuf, String)>,
+    pdf_outline_pending: Option<(u64, PathBuf, String)>,
+    pdf_outline_error: Option<String>,
+    pdf_outline_request_id: u64,
+    pdf_page_aspect_ratio: f32,
+    pdf_fit_page: bool,
+    pdf_fullscreen: bool,
+    pdf_page: u32,
+    pdf_page_count: Option<u32>,
+    pdf_zoom: f32,
+    pdf_fit_width: bool,
+    pdf_show_indexed_text: bool,
+    pdf_error: Option<String>,
+    vc_changes: Vec<studio_workspace::GitChange>,
+    vc_branches: Vec<studio_workspace::GitBranch>,
+    vc_selected_path: Option<String>,
+    vc_diff: String,
+    vc_commit_message: String,
+    vc_new_branch: String,
+    vc_remote_name: String,
+    vc_remote_url: String,
+    vc_clone_url: String,
+    vc_clone_destination: String,
+    vc_error: Option<String>,
+    vc_message: Option<String>,
+    vc_remote_task: Option<GitRemoteTask>,
+    vc_clone_pending_destination: Option<String>,
+    pending_main_close: bool,
+    large_log_view: Option<LargeLogView>,
+    terminal_manager: TerminalManager,
+    terminal_shells: Vec<ShellProfile>,
+    terminal_shell_index: usize,
+    terminal_visible: bool,
+    terminal_selected: Option<TerminalSessionId>,
+    terminal_input: String,
+    terminal_history: Vec<String>,
+    terminal_history_index: Option<usize>,
+    terminal_status: BTreeMap<TerminalSessionId, String>,
+    terminal_error: Option<String>,
+    terminal_scrollback_offset: usize,
+    terminal_last_sizes: BTreeMap<TerminalSessionId, TerminalSize>,
+}
+
+struct PdfCacheKey {
+    path: PathBuf,
+    sha256: String,
+    page: u32,
+    width: u16,
+}
+
+struct PdfTexture {
+    key: PdfCacheKey,
+    page_count: u32,
+    texture: egui::TextureHandle,
+}
+
+#[derive(Clone)]
+struct LargeLogView {
+    path: PathBuf,
+    text: String,
+    size_bytes: u64,
+    truncated: bool,
 }
 
 impl StudioApp {
@@ -334,10 +468,59 @@ impl StudioApp {
                 about_dialog: false,
                 editor_focus: None,
                 font_size_applied: default_font_size(),
+                pdf_renderer: None,
+                pdf_cache: VecDeque::new(),
+                pdf_request_id: 0,
+                pdf_active_request: None,
+                pdf_pending_key: None,
+                pdf_outline: Vec::new(),
+                pdf_outline_key: None,
+                pdf_outline_pending: None,
+                pdf_outline_error: None,
+                pdf_outline_request_id: 0,
+                pdf_page_aspect_ratio: 0.707,
+                pdf_fit_page: false,
+                pdf_fullscreen: false,
+                pdf_page: 1,
+                pdf_page_count: None,
+                pdf_zoom: 1.0,
+                pdf_fit_width: true,
+                pdf_show_indexed_text: false,
+                pdf_error: None,
+                vc_changes: Vec::new(),
+                vc_branches: Vec::new(),
+                vc_selected_path: None,
+                vc_diff: String::new(),
+                vc_commit_message: String::new(),
+                vc_new_branch: String::new(),
+                vc_remote_name: String::new(),
+                vc_remote_url: String::new(),
+                vc_clone_url: String::new(),
+                vc_clone_destination: String::new(),
+                vc_error: None,
+                vc_message: None,
+                vc_remote_task: None,
+                vc_clone_pending_destination: None,
+                pending_main_close: false,
+                large_log_view: None,
+                terminal_manager: TerminalManager::default(),
+                terminal_shells: discover_shells(),
+                terminal_shell_index: 0,
+                terminal_visible: false,
+                terminal_selected: None,
+                terminal_input: String::new(),
+                terminal_history: Vec::new(),
+                terminal_history_index: None,
+                terminal_status: BTreeMap::new(),
+                terminal_error: None,
+                terminal_scrollback_offset: 0,
+                terminal_last_sizes: BTreeMap::new(),
             },
             dock: DockState::new(Pane::DEFAULT_LAYOUT.to_vec()),
         };
         app.state.load_settings();
+        app.state.terminal_manager =
+            TerminalManager::new(app.state.settings.terminal_scrollback_rows as usize);
         if !app.state.settings.workspace_path.trim().is_empty() {
             app.state
                 .workspace_tree
@@ -357,6 +540,13 @@ impl StudioApp {
     }
 
     fn restore_layout(&mut self) {
+        if let Some(serialized) = self.state.settings.dock_state.clone()
+            && let Ok(dock) =
+                serde_json::from_value::<DockState<Pane>>(normalize_dock_state(serialized))
+        {
+            self.dock = dock;
+            return;
+        }
         if let Some(layout) = &self.state.settings.dock_layout {
             if layout == &Pane::ALL {
                 self.dock = DockState::new(Pane::DEFAULT_LAYOUT.to_vec());
@@ -379,6 +569,7 @@ impl StudioApp {
     fn reset_layout(&mut self) {
         self.dock = DockState::new(Pane::DEFAULT_LAYOUT.to_vec());
         self.state.settings.dock_layout = Some(Pane::DEFAULT_LAYOUT.to_vec());
+        self.state.settings.dock_state = serde_json::to_value(&self.dock).ok();
         self.state.save_settings();
     }
 
@@ -434,6 +625,10 @@ impl StudioApp {
             }
             MenuAction::RefreshExplorer => self.state.refresh_tree(),
             MenuAction::IndexWorkspace => self.state.start_workspace_index(),
+            MenuAction::TerminalNew => self.state.start_terminal(),
+            MenuAction::TerminalToggle => {
+                self.state.terminal_visible = !self.state.terminal_visible
+            }
             MenuAction::About => self.state.about_dialog = true,
             MenuAction::Pane(id) => {
                 if let Some(pane) = Pane::from_id(id) {
@@ -470,6 +665,30 @@ fn persisted_panes(dock: &DockState<Pane>) -> Vec<Pane> {
         }
     }
     panes
+}
+
+fn normalize_dock_state(mut value: serde_json::Value) -> serde_json::Value {
+    fn visit(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(object) => {
+                for (key, child) in object.iter_mut() {
+                    if matches!(key.as_str(), "x" | "y") && child.is_null() {
+                        *child = serde_json::json!(0.0);
+                    } else {
+                        visit(child);
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for child in items {
+                    visit(child);
+                }
+            }
+            _ => {}
+        }
+    }
+    visit(&mut value);
+    value
 }
 
 fn configured_exclusions(value: &str) -> Vec<String> {
@@ -524,7 +743,94 @@ fn configured_extensions(value: &str) -> Vec<String> {
 }
 
 impl StudioState {
+    fn start_terminal(&mut self) {
+        let Some(shell) = self.terminal_shells.get(self.terminal_shell_index).cloned() else {
+            self.terminal_error = Some("No supported shell was found on PATH.".into());
+            return;
+        };
+        let root = PathBuf::from(&self.settings.workspace_path);
+        if self.settings.workspace_path.trim().is_empty() {
+            self.terminal_error = Some("Select a workspace before opening a terminal.".into());
+            return;
+        }
+        match self.terminal_manager.start_session(
+            &shell,
+            &root,
+            None,
+            TerminalSize {
+                columns: 100,
+                rows: 30,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+        ) {
+            Ok(id) => {
+                self.terminal_selected = Some(id);
+                self.terminal_status.insert(id, "Running".into());
+                self.terminal_last_sizes.remove(&id);
+                self.terminal_scrollback_offset = 0;
+                self.terminal_error = None;
+                self.terminal_visible = true;
+            }
+            Err(error) => self.terminal_error = Some(error),
+        }
+    }
+
+    fn poll_terminal(&mut self, context: &egui::Context) {
+        let ids = self.terminal_manager.session_ids();
+        let mut events = Vec::new();
+        for id in &ids {
+            while let Ok(event) = self.terminal_manager.try_event(*id) {
+                events.push((*id, event));
+            }
+        }
+        for (id, event) in events {
+            match event {
+                studio_terminal::TerminalEvent::Exited {
+                    exit_code,
+                    success,
+                    signal,
+                } => {
+                    let state = if success {
+                        format!("Exited ({exit_code})")
+                    } else if let Some(signal) = signal {
+                        format!("Terminated by {signal}")
+                    } else {
+                        format!("Failed ({exit_code})")
+                    };
+                    self.terminal_status.insert(id, state);
+                }
+                studio_terminal::TerminalEvent::Error(error) => {
+                    self.terminal_status.insert(id, format!("Error: {error}"));
+                }
+                studio_terminal::TerminalEvent::Closed => {
+                    self.terminal_status
+                        .entry(id)
+                        .or_insert_with(|| "Closed".into());
+                }
+            }
+            context.request_repaint();
+        }
+        if !ids.is_empty() {
+            context.request_repaint_after(Duration::from_millis(33));
+        }
+    }
+
     fn open_editor_file(&mut self, relative: &Path) {
+        if relative.is_absolute()
+            || relative.components().any(|component| {
+                matches!(
+                    component,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            self.editor_error =
+                Some("File path must be relative to the selected workspace.".into());
+            return;
+        }
         if let Some(index) = self
             .editor_documents
             .iter()
@@ -534,6 +840,40 @@ impl StudioState {
             self.requested_pane = Some(Pane::Editor);
             return;
         }
+        let candidate = PathBuf::from(&self.settings.workspace_path).join(relative);
+        let generic_text = candidate
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_none_or(|ext| matches!(ext.to_ascii_lowercase().as_str(), "log" | "txt"))
+            || candidate.extension().is_none();
+        if generic_text
+            && let Ok(path) = candidate.canonicalize()
+            && let Ok(root) = PathBuf::from(&self.settings.workspace_path).canonicalize()
+            && path.starts_with(root)
+            && let Ok(metadata) = path.metadata()
+            && metadata.is_file()
+            && metadata.len() > DEFAULT_MAX_EDITOR_BYTES
+        {
+            const TAIL_BYTES: u64 = 1_048_576;
+            let (text, truncated) = match read_log_tail(&path, TAIL_BYTES) {
+                Ok(result) => result,
+                Err(error) => {
+                    self.editor_error = Some(error);
+                    return;
+                }
+            };
+            self.large_log_view = Some(LargeLogView {
+                path: relative.to_path_buf(),
+                text,
+                size_bytes: metadata.len(),
+                truncated,
+            });
+            self.active_editor = None;
+            self.editor_error = None;
+            self.requested_pane = Some(Pane::Editor);
+            return;
+        }
+        self.large_log_view = None;
         match StudioApplication::default().open_workspace_file(
             &self.settings.workspace_path,
             relative,
@@ -568,6 +908,26 @@ impl StudioState {
             }
             self.open_editor_file(Path::new(&hit.path));
         } else {
+            self.pdf_page = hit
+                .locator
+                .split("page:")
+                .last()
+                .and_then(|value| value.split([':', '#']).next())
+                .and_then(|value| value.parse::<u32>().ok())
+                .filter(|page| *page > 0)
+                .unwrap_or_else(|| {
+                    self.settings
+                        .pdf_last_pages
+                        .get(&hit.document_id)
+                        .copied()
+                        .unwrap_or(1)
+                });
+            self.pdf_error = None;
+            self.pdf_pending_key = None;
+            self.pdf_outline_key = None;
+            self.pdf_outline_pending = None;
+            self.pdf_outline.clear();
+            self.pdf_outline_error = None;
             self.requested_pane = Some(Pane::Reader);
         }
         if hit.source_type == "SOURCE_CODE"
@@ -637,6 +997,16 @@ impl StudioState {
                     self.settings.editor_font_size = settings.editor_font_size.clamp(10, 32);
                     self.settings.reader_font_size = settings.reader_font_size.clamp(10, 36);
                     self.settings.high_contrast = settings.high_contrast;
+                    self.settings.pdf_zoom = if settings.pdf_zoom.is_finite() {
+                        settings.pdf_zoom.clamp(0.5, 4.0)
+                    } else {
+                        default_pdf_zoom()
+                    };
+                    self.settings.pdf_last_pages = settings.pdf_last_pages;
+                    self.pdf_zoom = self.settings.pdf_zoom;
+                    self.settings.terminal_font_size = settings.terminal_font_size.clamp(10, 30);
+                    self.settings.terminal_scrollback_rows =
+                        settings.terminal_scrollback_rows.clamp(100, 50_000);
                 }
                 Err(error) => {
                     self.settings_message = Some(format!("Settings file is invalid: {error}"))
@@ -922,6 +1292,12 @@ impl StudioState {
 impl eframe::App for StudioApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let context = ui.ctx().clone();
+        if context.input(|input| input.viewport().close_requested())
+            && main_close_requires_confirmation(&self.state.editor_documents)
+        {
+            context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.state.pending_main_close = true;
+        }
         let zoom_in =
             context.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Plus));
         let zoom_out =
@@ -960,6 +1336,7 @@ impl eframe::App for StudioApp {
         };
         context.set_style_of(theme, style);
         self.state.poll_scan(&context);
+        self.state.poll_terminal(&context);
         let actions = self.state.top_bar(ui);
         for action in actions {
             self.handle_menu_action(action);
@@ -1035,6 +1412,17 @@ impl eframe::App for StudioApp {
                     }
                 });
             });
+        if self.state.terminal_visible {
+            egui::Panel::bottom("integrated-terminal")
+                .resizable(true)
+                .default_size(220.0)
+                .show(ui, |ui| {
+                    let mut viewer = StudioTabViewer {
+                        state: &mut self.state,
+                    };
+                    viewer.terminal_panel(ui);
+                });
+        }
         egui::Panel::left("navigation")
             .default_size(52.0)
             .resizable(false)
@@ -1042,7 +1430,7 @@ impl eframe::App for StudioApp {
                 ui.add_space(6.0);
                 for (pane, icon) in Pane::ALL
                     .into_iter()
-                    .zip(["⌂", "▤", "⌕", "▧", "▣", "W", "</>", "◷", "⚙", "↗"])
+                    .zip(["⌂", "▤", "⌕", "▧", "▣", "W", "</>", "◷", "⚙", "↗", "Git"])
                 {
                     if ui
                         .add_sized([34.0, 34.0], egui::Button::new(icon))
@@ -1127,6 +1515,13 @@ impl eframe::App for StudioApp {
             self.state.settings.dock_layout = Some(layout);
             self.state.save_settings();
         }
+        if let Ok(serialized) = serde_json::to_value(&self.dock)
+            && self.state.settings.dock_state.as_ref()
+                != Some(&normalize_dock_state(serialized.clone()))
+        {
+            self.state.settings.dock_state = Some(normalize_dock_state(serialized));
+            self.state.save_settings();
+        }
         if self.state.open_file_dialog {
             let mut open = true;
             let mut close_requested = false;
@@ -1144,6 +1539,35 @@ impl eframe::App for StudioApp {
                     "Inserisci un percorso relativo al workspace selezionato."
                 });
                 ui.text_edit_singleline(&mut self.state.open_file_path);
+                if ui
+                    .button(if self.state.english {
+                        "Browse…"
+                    } else {
+                        "Sfoglia…"
+                    })
+                    .clicked()
+                    && let Some(file) = rfd::FileDialog::new().pick_file()
+                {
+                    match (
+                        PathBuf::from(&self.state.settings.workspace_path).canonicalize(),
+                        file.canonicalize(),
+                    ) {
+                        (Ok(root), Ok(file)) => match file.strip_prefix(root) {
+                            Ok(relative) => {
+                                self.state.open_file_path = relative.to_string_lossy().into_owned()
+                            }
+                            Err(_) => {
+                                self.state.editor_error = Some(
+                                    "Selected file must be inside the current workspace.".into(),
+                                )
+                            }
+                        },
+                        _ => {
+                            self.state.editor_error =
+                                Some("Selected file or workspace path is invalid.".into())
+                        }
+                    }
+                }
                 if ui
                     .button(if self.state.english { "Open" } else { "Apri" })
                     .clicked()
@@ -1164,6 +1588,80 @@ impl eframe::App for StudioApp {
                     ui.label("Native Rust local-first engineering workspace");
                     ui.label(env!("CARGO_PKG_VERSION"));
                 });
+        }
+        if self.state.pending_main_close {
+            let mut action = None;
+            egui::Window::new(if self.state.english {
+                "Unsaved editor documents"
+            } else {
+                "File non salvati"
+            })
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                ui.label(if self.state.english {
+                    "Save changes before closing the application?"
+                } else {
+                    "Salvare le modifiche prima di chiudere l'applicazione?"
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(if self.state.english {
+                            "Save all and close"
+                        } else {
+                            "Salva tutto e chiudi"
+                        })
+                        .clicked()
+                    {
+                        action = Some(true);
+                    }
+                    if ui
+                        .button(if self.state.english {
+                            "Discard and close"
+                        } else {
+                            "Scarta e chiudi"
+                        })
+                        .clicked()
+                    {
+                        action = Some(false);
+                    }
+                    if ui
+                        .button(if self.state.english {
+                            "Cancel"
+                        } else {
+                            "Annulla"
+                        })
+                        .clicked()
+                    {
+                        action = Some(false);
+                        self.state.pending_main_close = false;
+                    }
+                });
+            });
+            if let Some(save) = action {
+                if save {
+                    let mut failure = None;
+                    for document in self
+                        .state
+                        .editor_documents
+                        .iter_mut()
+                        .filter(|document| document.is_dirty())
+                    {
+                        if let Err(error) = document.save() {
+                            failure = Some(error.to_string());
+                            break;
+                        }
+                    }
+                    if let Some(error) = failure {
+                        self.state.editor_error = Some(error);
+                        self.state.pending_main_close = false;
+                    } else {
+                        context.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                } else if self.state.pending_main_close {
+                    context.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
         }
     }
 }
@@ -1195,6 +1693,7 @@ impl TabViewer for StudioTabViewer<'_> {
             Pane::Tasks => self.tasks(ui),
             Pane::Settings => self.settings(ui),
             Pane::Sources => self.sources(ui),
+            Pane::VersionControl => self.version_control(ui),
         }
     }
 
@@ -1401,6 +1900,88 @@ impl StudioTabViewer<'_> {
             });
             return;
         };
+        if hit.path.to_ascii_lowercase().ends_with(".pdf") && ui.ui_contains_pointer() {
+            let (control, scroll) =
+                ui.input(|input| (input.modifiers.ctrl, input.smooth_scroll_delta.y));
+            if control && scroll.abs() > f32::EPSILON {
+                self.state.pdf_zoom =
+                    (self.state.pdf_zoom * if scroll > 0.0 { 1.1 } else { 0.9 }).clamp(0.5, 4.0);
+                self.state.pdf_fit_width = false;
+                self.state.pdf_fit_page = false;
+                self.state.settings.pdf_zoom = self.state.pdf_zoom;
+                self.state.save_settings();
+            }
+        }
+        if let Some(renderer) = &self.state.pdf_renderer {
+            loop {
+                match renderer.try_recv() {
+                    Ok(RenderEvent::Page(page))
+                        if self.state.pdf_active_request == Some(page.request_id) =>
+                    {
+                        if page.height > 0 {
+                            self.state.pdf_page_aspect_ratio =
+                                page.width as f32 / page.height as f32;
+                        }
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [page.width, page.height],
+                            &page.rgba,
+                        );
+                        let texture =
+                            ui.ctx()
+                                .load_texture("pdf-page", image, egui::TextureOptions::LINEAR);
+                        self.state.pdf_page_count = Some(page.page_count);
+                        if let Some(key) = self.state.pdf_pending_key.take().filter(|key| {
+                            key.path == page.path
+                                && key.sha256 == page.expected_sha256
+                                && key.page == page.page
+                        }) {
+                            self.state.pdf_cache.push_front(PdfTexture {
+                                key,
+                                page_count: page.page_count,
+                                texture,
+                            });
+                            self.state.pdf_cache.truncate(2);
+                        }
+                        self.state.pdf_active_request = None;
+                        self.state.pdf_error = None;
+                    }
+                    Ok(RenderEvent::Outline(outline))
+                        if self.state.pdf_outline_pending.as_ref().is_some_and(
+                            |(id, path, sha)| {
+                                *id == outline.request_id
+                                    && *path == outline.path
+                                    && *sha == outline.sha256
+                            },
+                        ) =>
+                    {
+                        self.state.pdf_page_count = Some(outline.page_count);
+                        self.state.pdf_outline = outline.entries;
+                        self.state.pdf_outline_key = Some((outline.path, outline.sha256));
+                        self.state.pdf_outline_pending = None;
+                        self.state.pdf_outline_error = None;
+                    }
+                    Ok(RenderEvent::Error(error))
+                        if self.state.pdf_active_request == Some(error.request_id) =>
+                    {
+                        self.state.pdf_error = Some(error.message);
+                        self.state.pdf_active_request = None;
+                        self.state.pdf_pending_key = None;
+                    }
+                    Ok(RenderEvent::Error(error))
+                        if self
+                            .state
+                            .pdf_outline_pending
+                            .as_ref()
+                            .is_some_and(|(id, _, _)| *id == error.request_id) =>
+                    {
+                        self.state.pdf_outline_error = Some(error.message);
+                        self.state.pdf_outline_pending = None;
+                    }
+                    Ok(_) => {}
+                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+                }
+            }
+        }
         ui.label(format!(
             "{} - {}",
             hit.title,
@@ -1423,26 +2004,296 @@ impl StudioTabViewer<'_> {
         {
             self.state.open_search_hit(&hit);
         }
-        if let Some(application) = &self.state.application {
-            match application.resolve_label(&hit.stable_label) {
+        let resolved = self.state.application.as_ref().map(|application| {
+            let result = application.resolve_label(&hit.stable_label);
+            let path = result
+                .as_ref()
+                .ok()
+                .and_then(|document| document.as_ref())
+                .and_then(|document| {
+                    application
+                        .resolve_source_path(
+                            &document.metadata.id,
+                            Path::new(&self.state.settings.library_root),
+                        )
+                        .ok()
+                        .flatten()
+                });
+            (result, path)
+        });
+        if let Some((result, source_path)) = resolved {
+            match result {
                 Ok(Some(document)) => {
                     ui.label(format!("{} - {:?}", document.locator, document.pages));
-                    egui::ScrollArea::both().show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(document.excerpt)
-                                .size(f32::from(self.state.settings.reader_font_size)),
-                        );
-                    });
-                    let _ = match application.resolve_source_path(
-                        &document.metadata.id,
-                        Path::new(&self.state.settings.library_root),
-                    ) {
-                        Ok(Some(path)) => ui.monospace(format!("Source: {}", path.display())),
-                        Ok(None) => {
-                            ui.weak("Source file is not present in the selected library root.")
+                    if hit.path.to_ascii_lowercase().ends_with(".pdf") {
+                        if let Some(path) = source_path
+                            .as_ref()
+                            .and_then(|path| path.canonicalize().ok())
+                        {
+                            let sha = hit.sha256.clone().unwrap_or_default();
+                            let outline_key = (path.clone(), sha.clone());
+                            if self.state.pdf_outline_key.as_ref() != Some(&outline_key)
+                                && self.state.pdf_outline_pending.as_ref().is_none_or(
+                                    |(_, pending_path, pending_sha)| {
+                                        pending_path != &path || pending_sha != &sha
+                                    },
+                                )
+                            {
+                                if self.state.pdf_renderer.is_none() {
+                                    self.state.pdf_renderer = Some(PdfRenderService::start(
+                                        PathBuf::from(&self.state.settings.pdfium_path),
+                                    ));
+                                }
+                                self.state.pdf_request_id =
+                                    self.state.pdf_request_id.wrapping_add(1);
+                                let request_id = self.state.pdf_request_id;
+                                self.state.pdf_outline_request_id = request_id;
+                                if let Some(renderer) = &self.state.pdf_renderer {
+                                    match renderer.request_outline(
+                                        request_id,
+                                        path.clone(),
+                                        sha.clone(),
+                                    ) {
+                                        Ok(()) => {
+                                            self.state.pdf_outline_pending =
+                                                Some((request_id, path.clone(), sha.clone()));
+                                            self.state.pdf_outline_error = None;
+                                        }
+                                        Err(error) => self.state.pdf_outline_error = Some(error),
+                                    }
+                                }
+                            }
+                            if self.state.pdf_outline_key.as_ref() == Some(&outline_key) {
+                                ui.collapsing("Document outline", |ui| {
+                                    if self.state.pdf_outline.is_empty() {
+                                        ui.weak("This PDF has no navigable native bookmarks.");
+                                    }
+                                    for entry in self.state.pdf_outline.clone() {
+                                        ui.horizontal(|ui| {
+                                            ui.add_space((entry.depth.min(12) * 14) as f32);
+                                            let label = entry.title;
+                                            if let Some(page) = entry.page {
+                                                if ui
+                                                    .button(format!("{label}  ·  p. {page}"))
+                                                    .clicked()
+                                                {
+                                                    self.state.pdf_page = page;
+                                                    self.state
+                                                        .settings
+                                                        .pdf_last_pages
+                                                        .insert(hit.document_id.clone(), page);
+                                                    self.state.save_settings();
+                                                }
+                                            } else {
+                                                ui.label(label);
+                                            }
+                                        });
+                                    }
+                                });
+                            } else if let Some(error) = &self.state.pdf_outline_error {
+                                ui.colored_label(egui::Color32::LIGHT_RED, error);
+                            } else {
+                                ui.weak("Loading PDF bookmarks…");
+                            }
                         }
-                        Err(error) => ui.colored_label(egui::Color32::LIGHT_RED, error.to_string()),
-                    };
+                        let mut page_changed = false;
+                        let initial_zoom = self.state.pdf_zoom;
+                        ui.horizontal(|ui| {
+                            if ui.button("◀").clicked() {
+                                self.state.pdf_page = self.state.pdf_page.saturating_sub(1).max(1);
+                                page_changed = true;
+                            }
+                            let mut page = self.state.pdf_page;
+                            ui.add(
+                                egui::DragValue::new(&mut page)
+                                    .range(1..=self.state.pdf_page_count.unwrap_or(u32::MAX)),
+                            );
+                            if page != self.state.pdf_page {
+                                self.state.pdf_page = page
+                                    .max(1)
+                                    .min(self.state.pdf_page_count.unwrap_or(u32::MAX));
+                                page_changed = true;
+                            }
+                            ui.label(format!(
+                                "Page {} / {}",
+                                self.state.pdf_page,
+                                self.state
+                                    .pdf_page_count
+                                    .map_or_else(|| "—".to_owned(), |count| count.to_string())
+                            ));
+                            if ui.button("▶").clicked() {
+                                self.state.pdf_page = self
+                                    .state
+                                    .pdf_page
+                                    .saturating_add(1)
+                                    .min(self.state.pdf_page_count.unwrap_or(u32::MAX));
+                                page_changed = true;
+                            }
+                            if ui.button("−").clicked() {
+                                self.state.pdf_zoom = (self.state.pdf_zoom / 1.15).clamp(0.5, 4.0);
+                                self.state.pdf_fit_width = false;
+                                self.state.pdf_fit_page = false;
+                            }
+                            if ui.button("+").clicked() {
+                                self.state.pdf_zoom = (self.state.pdf_zoom * 1.15).clamp(0.5, 4.0);
+                                self.state.pdf_fit_width = false;
+                                self.state.pdf_fit_page = false;
+                            }
+                            let mut zoom_percent = (self.state.pdf_zoom * 100.0).round() as u16;
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut zoom_percent)
+                                        .range(50..=400)
+                                        .suffix("%"),
+                                )
+                                .changed()
+                            {
+                                self.state.pdf_zoom = f32::from(zoom_percent) / 100.0;
+                                self.state.pdf_fit_width = false;
+                                self.state.pdf_fit_page = false;
+                            }
+                            egui::ComboBox::from_id_salt("pdf-zoom-presets")
+                                .selected_text("Preset")
+                                .show_ui(ui, |ui| {
+                                    for percent in PDF_ZOOM_PRESETS {
+                                        if ui.button(format!("{percent}%")).clicked() {
+                                            self.state.pdf_zoom = f32::from(percent) / 100.0;
+                                            self.state.pdf_fit_width = false;
+                                            self.state.pdf_fit_page = false;
+                                        }
+                                    }
+                                });
+                            if ui
+                                .button(if self.state.english {
+                                    "Fit width"
+                                } else {
+                                    "Adatta larghezza"
+                                })
+                                .clicked()
+                            {
+                                self.state.pdf_fit_width = true;
+                                self.state.pdf_fit_page = false;
+                            }
+                            if ui.button("Fit page").clicked() {
+                                self.state.pdf_fit_page = true;
+                                self.state.pdf_fit_width = false;
+                            }
+                            if ui.button("Fullscreen").clicked() {
+                                self.state.pdf_fullscreen = !self.state.pdf_fullscreen;
+                                ui.ctx()
+                                    .send_viewport_cmd(egui::ViewportCommand::Fullscreen(
+                                        self.state.pdf_fullscreen,
+                                    ));
+                            }
+                            ui.checkbox(
+                                &mut self.state.pdf_show_indexed_text,
+                                if self.state.english {
+                                    "Indexed text"
+                                } else {
+                                    "Testo indicizzato"
+                                },
+                            );
+                        });
+                        if page_changed {
+                            self.state
+                                .settings
+                                .pdf_last_pages
+                                .insert(hit.document_id.clone(), self.state.pdf_page);
+                            self.state.save_settings();
+                        }
+                        self.state.settings.pdf_zoom = self.state.pdf_zoom;
+                        if (self.state.pdf_zoom - initial_zoom).abs() > f32::EPSILON {
+                            self.state.save_settings();
+                        }
+                        if !self.state.pdf_show_indexed_text {
+                            let absolute = source_path
+                                .as_ref()
+                                .and_then(|path| path.canonicalize().ok());
+                            if let Some(path) = absolute {
+                                let pixels_per_point = ui.ctx().pixels_per_point().max(1.0);
+                                let logical_width = if self.state.pdf_fit_width {
+                                    ui.available_width().max(320.0)
+                                } else if self.state.pdf_fit_page {
+                                    (ui.available_height().max(320.0)
+                                        * self.state.pdf_page_aspect_ratio)
+                                        .min(ui.available_width().max(320.0))
+                                } else {
+                                    900.0 * self.state.pdf_zoom
+                                };
+                                let width = pdf_render_width(logical_width, pixels_per_point);
+                                let key = PdfCacheKey {
+                                    path: path.clone(),
+                                    sha256: hit.sha256.clone().unwrap_or_default(),
+                                    page: self.state.pdf_page,
+                                    width,
+                                };
+                                let cached = self.state.pdf_cache.iter().position(|item| {
+                                    item.key.path == key.path
+                                        && item.key.sha256 == key.sha256
+                                        && item.key.page == key.page
+                                        && item.key.width == key.width
+                                });
+                                if cached.is_none()
+                                    && self.state.pdf_pending_key.as_ref().is_none_or(|pending| {
+                                        pending.path != key.path
+                                            || pending.page != key.page
+                                            || pending.width != key.width
+                                            || pending.sha256 != key.sha256
+                                    })
+                                {
+                                    if self.state.pdf_renderer.is_none() {
+                                        self.state.pdf_renderer = Some(PdfRenderService::start(
+                                            PathBuf::from(&self.state.settings.pdfium_path),
+                                        ));
+                                    }
+                                    self.state.pdf_request_id =
+                                        self.state.pdf_request_id.wrapping_add(1);
+                                    if let Some(renderer) = &self.state.pdf_renderer {
+                                        match renderer.request_page(
+                                            self.state.pdf_request_id,
+                                            path,
+                                            key.sha256.clone(),
+                                            key.page,
+                                            key.width,
+                                        ) {
+                                            Ok(()) => {
+                                                self.state.pdf_active_request =
+                                                    Some(self.state.pdf_request_id);
+                                                self.state.pdf_pending_key = Some(key);
+                                                self.state.pdf_error = None;
+                                            }
+                                            Err(error) => self.state.pdf_error = Some(error),
+                                        }
+                                    }
+                                }
+                                if let Some(index) = cached {
+                                    let item = &self.state.pdf_cache[index];
+                                    self.state.pdf_page_count = Some(item.page_count);
+                                    ui.image(&item.texture);
+                                } else if let Some(error) = &self.state.pdf_error {
+                                    ui.colored_label(egui::Color32::LIGHT_RED, error);
+                                } else {
+                                    ui.spinner();
+                                }
+                            } else {
+                                ui.weak(if self.state.english {
+                                    "PDF source is unavailable in this library root."
+                                } else {
+                                    "PDF non presente nella biblioteca selezionata."
+                                });
+                            }
+                        }
+                    }
+                    if !hit.path.to_ascii_lowercase().ends_with(".pdf")
+                        || self.state.pdf_show_indexed_text
+                    {
+                        egui::ScrollArea::both().show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(document.excerpt)
+                                    .size(f32::from(self.state.settings.reader_font_size)),
+                            );
+                        });
+                    }
                 }
                 Ok(None) => {
                     ui.label("Riferimento persistente non risolto nel database.");
@@ -1451,9 +2302,6 @@ impl StudioTabViewer<'_> {
                     ui.colored_label(egui::Color32::LIGHT_RED, error.to_string());
                 }
             }
-        }
-        if hit.path.to_ascii_lowercase().ends_with(".pdf") {
-            ui.weak(if self.state.english { "PDF page text is shown when indexed. Graphical PDF rendering is not connected in this build." } else { "Mostra il testo PDF indicizzato. Il rendering grafico PDF non e collegato in questa build." });
         }
         if ui
             .button(if self.state.english {
@@ -1575,6 +2423,626 @@ impl StudioTabViewer<'_> {
             }
         }
     }
+
+    fn terminal_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong(if self.state.english {
+                "TERMINAL"
+            } else {
+                "TERMINALE"
+            });
+            egui::ComboBox::from_id_salt("terminal-shell")
+                .selected_text(
+                    self.state
+                        .terminal_shells
+                        .get(self.state.terminal_shell_index)
+                        .map_or("No shell found", |shell| shell.name.as_str()),
+                )
+                .show_ui(ui, |ui| {
+                    for (index, shell) in self.state.terminal_shells.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut self.state.terminal_shell_index,
+                            index,
+                            &shell.name,
+                        )
+                        .on_hover_text(shell.executable.display().to_string());
+                    }
+                });
+            if ui
+                .add_enabled(
+                    !self.state.terminal_shells.is_empty(),
+                    egui::Button::new(if self.state.english {
+                        "New session"
+                    } else {
+                        "Nuova sessione"
+                    }),
+                )
+                .clicked()
+            {
+                self.state.start_terminal();
+            }
+            if ui
+                .button(if self.state.english {
+                    "Hide"
+                } else {
+                    "Nascondi"
+                })
+                .clicked()
+            {
+                self.state.terminal_visible = false;
+            }
+        });
+        if let Some(error) = &self.state.terminal_error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
+        let session_ids = self.state.terminal_manager.session_ids();
+        if !session_ids.is_empty() {
+            ui.horizontal(|ui| {
+                for id in session_ids.iter().copied() {
+                    let status = self
+                        .state
+                        .terminal_status
+                        .get(&id)
+                        .map_or("Running", String::as_str);
+                    if ui
+                        .selectable_label(
+                            self.state.terminal_selected == Some(id),
+                            format!("Session {id} · {status}"),
+                        )
+                        .clicked()
+                    {
+                        self.state.terminal_selected = Some(id);
+                        self.state.terminal_scrollback_offset = 0;
+                    }
+                    if ui
+                        .small_button("×")
+                        .on_hover_text("Close session")
+                        .clicked()
+                    {
+                        self.state.terminal_manager.close_session(id);
+                        self.state.terminal_status.remove(&id);
+                        self.state.terminal_last_sizes.remove(&id);
+                        if self.state.terminal_selected == Some(id) {
+                            self.state.terminal_selected =
+                                self.state.terminal_manager.session_ids().last().copied();
+                        }
+                    }
+                }
+            });
+        }
+        let Some(id) = self.state.terminal_selected else {
+            ui.weak(if self.state.english {
+                "Select a shell and start an interactive PTY session."
+            } else {
+                "Scegli una shell e avvia una sessione PTY interattiva."
+            });
+            return;
+        };
+        let Some(mut snapshot) = self.state.terminal_manager.snapshot(id) else {
+            ui.weak("Terminal session is no longer available.");
+            return;
+        };
+        ui.horizontal(|ui| {
+            if ui.small_button("↑ Scrollback").clicked() {
+                self.state.terminal_scrollback_offset = self
+                    .state
+                    .terminal_scrollback_offset
+                    .saturating_add(1)
+                    .min(snapshot.scrollback_rows);
+                let _ = self
+                    .state
+                    .terminal_manager
+                    .set_scrollback(id, self.state.terminal_scrollback_offset);
+            }
+            if ui.small_button("Live").clicked() {
+                self.state.terminal_scrollback_offset = 0;
+                let _ = self.state.terminal_manager.set_scrollback(id, 0);
+            }
+            if ui
+                .small_button(if self.state.english {
+                    "Copy output"
+                } else {
+                    "Copia output"
+                })
+                .clicked()
+            {
+                ui.ctx().copy_text(snapshot.plain_text());
+            }
+            ui.label(format!(
+                "{}×{} · scrollback {}/{}",
+                snapshot.columns,
+                snapshot.rows,
+                snapshot.scrollback_offset,
+                snapshot.scrollback_rows
+            ));
+            if ui
+                .add(
+                    egui::Slider::new(&mut self.state.settings.terminal_font_size, 10..=30).text(
+                        if self.state.english {
+                            "Font"
+                        } else {
+                            "Carattere"
+                        },
+                    ),
+                )
+                .changed()
+            {
+                self.state.save_settings();
+            }
+            if ui
+                .small_button("Ctrl+C")
+                .on_hover_text("Send interrupt (ETX)")
+                .clicked()
+            {
+                let _ = self.state.terminal_manager.send_input(id, vec![3]);
+            }
+        });
+        let offset = self
+            .state
+            .terminal_scrollback_offset
+            .min(snapshot.scrollback_rows);
+        if offset != snapshot.scrollback_offset {
+            self.state.terminal_scrollback_offset = offset;
+            let _ = self.state.terminal_manager.set_scrollback(id, offset);
+            if let Some(updated) = self.state.terminal_manager.snapshot(id) {
+                snapshot = updated;
+            }
+        }
+        let font_size = f32::from(self.state.settings.terminal_font_size.clamp(10, 30));
+        let available = ui.available_size();
+        let scale = ui.ctx().pixels_per_point().max(1.0);
+        let size = TerminalSize {
+            columns: (available.x / (font_size * 0.62))
+                .floor()
+                .clamp(20.0, 500.0) as u16,
+            rows: (available.y / (font_size * 1.35)).floor().clamp(5.0, 200.0) as u16,
+            pixel_width: (font_size * 0.62 * scale).round() as u16,
+            pixel_height: (font_size * 1.35 * scale).round() as u16,
+        };
+        if self.state.terminal_last_sizes.get(&id) != Some(&size) {
+            match self.state.terminal_manager.resize(id, size) {
+                Ok(()) => {
+                    self.state.terminal_last_sizes.insert(id, size);
+                }
+                Err(error) => self.state.terminal_error = Some(error),
+            }
+        }
+        egui::ScrollArea::both()
+            .auto_shrink([false, false])
+            .max_height(ui.available_height().max(40.0))
+            .show(ui, |ui| {
+                for (row_index, row) in snapshot.cells.iter().enumerate() {
+                    let mut job = egui::text::LayoutJob::default();
+                    for (column_index, cell) in row.iter().enumerate() {
+                        let cursor = self.state.terminal_scrollback_offset == 0
+                            && row_index == usize::from(snapshot.cursor_row)
+                            && column_index == usize::from(snapshot.cursor_column);
+                        let mut foreground =
+                            terminal_egui_color(cell.foreground, ui.visuals().text_color());
+                        let mut background =
+                            terminal_egui_color(cell.background, egui::Color32::TRANSPARENT);
+                        if cell.inverse ^ cursor {
+                            std::mem::swap(&mut foreground, &mut background);
+                        }
+                        if cell.dim {
+                            foreground = foreground.gamma_multiply(0.65);
+                        }
+                        let format = egui::TextFormat {
+                            font_id: egui::FontId::monospace(font_size),
+                            color: foreground,
+                            background,
+                            italics: cell.italic,
+                            underline: if cell.underline {
+                                egui::Stroke::new(1.0, foreground)
+                            } else {
+                                egui::Stroke::NONE
+                            },
+                            ..Default::default()
+                        };
+                        job.append(&cell.text, 0.0, format);
+                    }
+                    ui.label(job);
+                }
+            });
+        ui.horizontal(|ui| {
+            let input = ui.add(
+                egui::TextEdit::singleline(&mut self.state.terminal_input)
+                    .font(egui::FontId::monospace(font_size))
+                    .desired_width(ui.available_width() - 150.0)
+                    .hint_text(if self.state.english {
+                        "Type input; Enter sends it to the shell"
+                    } else {
+                        "Scrivi e premi Invio per inviare alla shell"
+                    }),
+            );
+            let submit =
+                input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if ui
+                .button(if self.state.english { "Send" } else { "Invia" })
+                .clicked()
+                || submit
+            {
+                let command = std::mem::take(&mut self.state.terminal_input);
+                if !command.is_empty() {
+                    self.state.terminal_history.push(command.clone());
+                    if self.state.terminal_history.len() > 200 {
+                        self.state.terminal_history.remove(0);
+                    }
+                }
+                let mut bytes = command.into_bytes();
+                bytes.push(b'\r');
+                if let Err(error) = self.state.terminal_manager.send_input(id, bytes) {
+                    self.state.terminal_error = Some(error);
+                }
+                self.state.terminal_history_index = None;
+            }
+            if ui.small_button("↑ history").clicked() && !self.state.terminal_history.is_empty() {
+                let index = self
+                    .state
+                    .terminal_history_index
+                    .unwrap_or(self.state.terminal_history.len())
+                    .saturating_sub(1);
+                self.state.terminal_history_index = Some(index);
+                self.state.terminal_input = self.state.terminal_history[index].clone();
+            }
+        });
+    }
+
+    fn version_control(&mut self, ui: &mut egui::Ui) {
+        let task_event = self
+            .state
+            .vc_remote_task
+            .as_ref()
+            .and_then(|task| task.try_recv().ok());
+        let mut refresh_after_task = false;
+        match task_event {
+            Some(GitTaskEvent::Started { message }) => {
+                self.state.vc_message = Some(message);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            Some(GitTaskEvent::Completed(result)) => {
+                self.state.vc_remote_task = None;
+                match result {
+                    Ok(message) => {
+                        self.state.vc_message = Some(if message.trim().is_empty() {
+                            "Git operation completed.".into()
+                        } else {
+                            message
+                        });
+                        if let Some(destination) = self.state.vc_clone_pending_destination.take() {
+                            self.state.settings.workspace_path = destination;
+                            self.state.choose_workspace_root();
+                            self.state.inspect_workspace();
+                            self.state.save_settings();
+                        }
+                        refresh_after_task = true;
+                    }
+                    Err(error) => {
+                        self.state.vc_error = Some(error);
+                        self.state.vc_clone_pending_destination = None;
+                    }
+                }
+            }
+            Some(GitTaskEvent::Cancelled) => {
+                self.state.vc_remote_task = None;
+                self.state.vc_clone_pending_destination = None;
+                self.state.vc_message = Some("Git operation cancelled.".into());
+            }
+            Some(GitTaskEvent::TimedOut) => {
+                self.state.vc_remote_task = None;
+                self.state.vc_clone_pending_destination = None;
+                self.state.vc_error = Some("Git operation timed out.".into());
+            }
+            None if self.state.vc_remote_task.is_some() => {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            None => {}
+        }
+        ui.heading(if self.state.english {
+            "Version control"
+        } else {
+            "Controllo versione"
+        });
+        ui.collapsing(
+            if self.state.english {
+                "Clone repository"
+            } else {
+                "Clona repository"
+            },
+            |ui| {
+                ui.text_edit_singleline(&mut self.state.vc_clone_url);
+                ui.text_edit_singleline(&mut self.state.vc_clone_destination);
+                if ui
+                    .button(if self.state.english { "Clone" } else { "Clona" })
+                    .clicked()
+                    && self.state.vc_remote_task.is_none()
+                {
+                    match GitRemoteTask::start_clone(
+                        self.state.vc_clone_url.clone(),
+                        PathBuf::from(&self.state.vc_clone_destination),
+                        std::time::Duration::from_secs(600),
+                    ) {
+                        Ok(task) => {
+                            self.state.vc_clone_pending_destination =
+                                Some(self.state.vc_clone_destination.clone());
+                            self.state.vc_remote_task = Some(task);
+                            self.state.vc_error = None;
+                        }
+                        Err(error) => self.state.vc_error = Some(error.to_string()),
+                    }
+                }
+            },
+        );
+        let root = PathBuf::from(&self.state.settings.workspace_path);
+        if self.state.settings.workspace_path.trim().is_empty() {
+            ui.label(if self.state.english {
+                "Select a local workspace first."
+            } else {
+                "Seleziona prima un workspace locale."
+            });
+            return;
+        }
+        ui.monospace(root.display().to_string());
+        if let Ok(repo) = StudioApplication::open_git_repository(&root)
+            && let Ok(remotes) = repo.remotes()
+        {
+            ui.label("Remotes");
+            for remote in remotes {
+                ui.monospace(format!(
+                    "{}  fetch {}  push {}",
+                    remote.name, remote.fetch_url, remote.push_url
+                ));
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.text_edit_singleline(&mut self.state.vc_remote_name);
+            ui.text_edit_singleline(&mut self.state.vc_remote_url);
+            if ui
+                .button(if self.state.english {
+                    "Add remote"
+                } else {
+                    "Aggiungi remote"
+                })
+                .clicked()
+                && let Ok(repo) = StudioApplication::open_git_repository(&root)
+            {
+                match repo.add_remote(&self.state.vc_remote_name, &self.state.vc_remote_url) {
+                    Ok(_) => self.state.vc_message = Some("Remote added.".into()),
+                    Err(error) => self.state.vc_error = Some(error.to_string()),
+                }
+            }
+        });
+        let mut refresh = false;
+        ui.horizontal(|ui| {
+            if ui
+                .button(if self.state.english {
+                    "Refresh"
+                } else {
+                    "Aggiorna"
+                })
+                .clicked()
+            {
+                refresh = true;
+            }
+            if ui.button("Fetch origin").clicked() && self.state.vc_remote_task.is_none() {
+                refresh = true;
+                self.start_git_remote_task(
+                    &root,
+                    GitRemoteAction::Fetch {
+                        remote: "origin".into(),
+                    },
+                );
+            }
+            if ui.button("Pull origin").clicked() && self.state.vc_remote_task.is_none() {
+                refresh = true;
+                let branch = self
+                    .state
+                    .workspace
+                    .as_ref()
+                    .map(|w| w.branch.clone())
+                    .unwrap_or_default();
+                self.start_git_remote_task(
+                    &root,
+                    GitRemoteAction::Pull {
+                        remote: "origin".into(),
+                        branch,
+                    },
+                );
+            }
+            if ui.button("Push origin").clicked() && self.state.vc_remote_task.is_none() {
+                refresh = true;
+                let branch = self
+                    .state
+                    .workspace
+                    .as_ref()
+                    .map(|w| w.branch.clone())
+                    .unwrap_or_default();
+                self.start_git_remote_task(
+                    &root,
+                    GitRemoteAction::Push {
+                        remote: "origin".into(),
+                        branch,
+                    },
+                );
+            }
+        });
+        if refresh || refresh_after_task {
+            match StudioApplication::open_git_repository(&root) {
+                Ok(repo) => {
+                    self.state.vc_branches = repo.branches().unwrap_or_default();
+                    self.state.vc_changes = repo.changes().unwrap_or_default();
+                    self.state.vc_error = None;
+                    self.state.inspect_workspace();
+                }
+                Err(error) => self.state.vc_error = Some(error.to_string()),
+            }
+        }
+        if let Some(error) = &self.state.vc_error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
+        if let Some(message) = &self.state.vc_message {
+            ui.label(message);
+        }
+        if self.state.vc_remote_task.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Remote Git operation in progress…");
+                if ui.button("Cancel").clicked()
+                    && let Some(task) = &self.state.vc_remote_task
+                {
+                    task.cancel();
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            let current = self
+                .state
+                .workspace
+                .as_ref()
+                .map(|w| w.branch.as_str())
+                .unwrap_or("(unknown)");
+            ui.label(format!("Branch: {current}"));
+            egui::ComboBox::from_id_salt("git-branches")
+                .selected_text("Switch branch")
+                .show_ui(ui, |ui| {
+                    for branch in self.state.vc_branches.clone() {
+                        if ui.selectable_label(branch.current, &branch.name).clicked()
+                            && let Ok(repo) = StudioApplication::open_git_repository(&root)
+                        {
+                            match repo.switch_branch(&branch.name) {
+                                Ok(_) => {
+                                    self.state.inspect_workspace();
+                                    self.state.vc_changes = repo.changes().unwrap_or_default();
+                                }
+                                Err(error) => self.state.vc_error = Some(error.to_string()),
+                            }
+                        }
+                    }
+                });
+        });
+        ui.horizontal(|ui| {
+            ui.text_edit_singleline(&mut self.state.vc_new_branch);
+            if ui
+                .button(if self.state.english {
+                    "Create branch"
+                } else {
+                    "Crea branch"
+                })
+                .clicked()
+                && let Ok(repo) = StudioApplication::open_git_repository(&root)
+            {
+                match repo.create_branch(&self.state.vc_new_branch) {
+                    Ok(_) => {
+                        self.state.inspect_workspace();
+                        self.state.vc_branches = repo.branches().unwrap_or_default();
+                    }
+                    Err(error) => self.state.vc_error = Some(error.to_string()),
+                }
+            }
+        });
+        ui.separator();
+        ui.label("Changes (select a path, then stage/unstage or inspect its diff)");
+        for change in self.state.vc_changes.clone() {
+            let selected = self.state.vc_selected_path.as_deref() == Some(&change.path);
+            if ui
+                .selectable_label(
+                    selected,
+                    format!(
+                        "{}{} {}{}",
+                        change.index_status,
+                        change.worktree_status,
+                        change.path,
+                        if change.conflicted { "  CONFLICT" } else { "" }
+                    ),
+                )
+                .clicked()
+            {
+                self.state.vc_selected_path = Some(change.path.clone());
+                if let Ok(repo) = StudioApplication::open_git_repository(&root) {
+                    self.state.vc_diff = repo
+                        .diff(Path::new(&change.path), false)
+                        .unwrap_or_default();
+                }
+            }
+        }
+        ui.horizontal(|ui| {
+            let selected = self.state.vc_selected_path.clone();
+            if ui.button("Stage selected").clicked()
+                && let Some(path) = &selected
+                && let Ok(repo) = StudioApplication::open_git_repository(&root)
+            {
+                if let Err(error) = repo.stage(&[PathBuf::from(path)]) {
+                    self.state.vc_error = Some(error.to_string());
+                } else {
+                    self.state.vc_changes = repo.changes().unwrap_or_default();
+                }
+            }
+            if ui.button("Unstage selected").clicked()
+                && let Some(path) = &selected
+                && let Ok(repo) = StudioApplication::open_git_repository(&root)
+            {
+                if let Err(error) = repo.unstage(&[PathBuf::from(path)]) {
+                    self.state.vc_error = Some(error.to_string());
+                } else {
+                    self.state.vc_changes = repo.changes().unwrap_or_default();
+                }
+            }
+        });
+        ui.text_edit_singleline(&mut self.state.vc_commit_message);
+        if ui.button("Commit staged changes").clicked()
+            && let Ok(repo) = StudioApplication::open_git_repository(&root)
+        {
+            match repo.commit(&self.state.vc_commit_message) {
+                Ok(result) => {
+                    self.state.vc_message = Some(result);
+                    self.state.vc_changes = repo.changes().unwrap_or_default();
+                    self.state.inspect_workspace();
+                }
+                Err(error) => self.state.vc_error = Some(error.to_string()),
+            }
+        }
+        egui::ScrollArea::vertical()
+            .max_height(240.0)
+            .show(ui, |ui| {
+                ui.code(&self.state.vc_diff);
+            });
+        if let Ok(repo) = StudioApplication::open_git_repository(&root)
+            && let Ok(history) = repo.history(20)
+        {
+            ui.separator();
+            ui.label("Recent commits");
+            for commit in history {
+                ui.monospace(format!(
+                    "{}  {}  {}",
+                    &commit.sha[..commit.sha.len().min(10)],
+                    commit.authored_at,
+                    commit.subject
+                ));
+            }
+        }
+    }
+
+    fn start_git_remote_task(&mut self, root: &Path, action: GitRemoteAction) {
+        let Ok(repo) = StudioApplication::open_git_repository(root) else {
+            self.state.vc_error = Some("The selected folder is not a Git repository.".into());
+            return;
+        };
+        match GitRemoteTask::start(
+            repo.root().to_path_buf(),
+            action,
+            std::time::Duration::from_secs(600),
+        ) {
+            Ok(task) => {
+                self.state.vc_remote_task = Some(task);
+                self.state.vc_error = None;
+                self.state.vc_message = Some("Remote operation queued…".into());
+            }
+            Err(error) => self.state.vc_error = Some(error.to_string()),
+        }
+    }
+
     fn editor(&mut self, ui: &mut egui::Ui) {
         ui.heading(if self.state.english {
             "Code editor"
@@ -1583,6 +3051,32 @@ impl StudioTabViewer<'_> {
         });
         if let Some(error) = &self.state.editor_error {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
+        if let Some(view) = self.state.large_log_view.clone() {
+            ui.label(format!(
+                "{} · {} bytes{}",
+                view.path.display(),
+                view.size_bytes,
+                if view.truncated { " · tail view" } else { "" }
+            ));
+            if ui
+                .button(if self.state.english {
+                    "Close log view"
+                } else {
+                    "Chiudi log"
+                })
+                .clicked()
+            {
+                self.state.large_log_view = None;
+            }
+            egui::ScrollArea::both().show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(&view.text)
+                        .monospace()
+                        .size(f32::from(self.state.settings.editor_font_size)),
+                );
+            });
+            return;
         }
         if self.state.editor_documents.is_empty() {
             ui.label(if self.state.english {
@@ -1707,12 +3201,29 @@ impl StudioTabViewer<'_> {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         for line in 1..=line_count {
-                            ui.monospace(
-                                egui::RichText::new(line.to_string()).color(egui::Color32::GRAY),
-                            );
+                            let mut label = egui::RichText::new(line.to_string())
+                                .size(editor_font_size)
+                                .monospace()
+                                .color(egui::Color32::GRAY);
+                            if self
+                                .state
+                                .editor_position
+                                .is_some_and(|(current, _)| current == line)
+                            {
+                                label = label.background_color(if ui.visuals().dark_mode {
+                                    egui::Color32::from_gray(52)
+                                } else {
+                                    egui::Color32::from_gray(225)
+                                });
+                            }
+                            ui.label(label);
                         }
                     });
-                    let mut layouter = syntax_layouter(document.language.clone(), editor_font_size);
+                    let mut layouter = syntax_layouter(
+                        document.language.clone(),
+                        editor_font_size,
+                        self.state.editor_position.map(|(line, _)| line),
+                    );
                     let editor_id =
                         ui.make_persistent_id(("source-editor", &document.relative_path));
                     let mut output = egui::TextEdit::multiline(&mut document.text)
@@ -2136,17 +3647,95 @@ impl StudioTabViewer<'_> {
         } else {
             "I percorsi sono locali e modificabili; non e imposta una cartella di sistema."
         });
-        path_setting(
-            ui,
-            if self.state.english {
-                "Library"
+        ui.horizontal(|ui| {
+            path_setting(
+                ui,
+                if self.state.english {
+                    "Library"
+                } else {
+                    "Biblioteca"
+                },
+                &mut self.state.settings.library_root,
+            );
+            if ui
+                .button(if self.state.english {
+                    "Browse…"
+                } else {
+                    "Sfoglia…"
+                })
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new().pick_folder()
+            {
+                self.state.settings.library_root = path.to_string_lossy().into_owned();
+            }
+        });
+        ui.horizontal(|ui| {
+            path_setting(ui, "Database", &mut self.state.settings.database_path);
+            if ui
+                .button(if self.state.english {
+                    "Browse…"
+                } else {
+                    "Sfoglia…"
+                })
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("SQLite", &["sqlite3", "db"])
+                    .pick_file()
+            {
+                self.state.settings.database_path = path.to_string_lossy().into_owned();
+            }
+        });
+        ui.horizontal(|ui| {
+            path_setting(ui, "Workspace", &mut self.state.settings.workspace_path);
+            if ui
+                .button(if self.state.english {
+                    "Browse…"
+                } else {
+                    "Sfoglia…"
+                })
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new().pick_folder()
+            {
+                self.state.settings.workspace_path = path.to_string_lossy().into_owned();
+                self.state.choose_workspace_root();
+                self.state.refresh_tree();
+                self.state.inspect_workspace();
+            }
+        });
+        ui.horizontal(|ui| {
+            path_setting(ui, "PDFium DLL", &mut self.state.settings.pdfium_path);
+            if ui
+                .button(if self.state.english {
+                    "Browse…"
+                } else {
+                    "Sfoglia…"
+                })
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("PDFium runtime", &["dll"])
+                    .pick_file()
+            {
+                self.state.settings.pdfium_path = path.to_string_lossy().into_owned();
+                self.state.pdf_renderer = None;
+            }
+        });
+        if ui
+            .button(if self.state.english {
+                "Choose backup destination"
             } else {
-                "Biblioteca"
-            },
-            &mut self.state.settings.library_root,
-        );
-        path_setting(ui, "Database", &mut self.state.settings.database_path);
-        path_setting(ui, "Workspace", &mut self.state.settings.workspace_path);
+                "Scegli destinazione backup"
+            })
+            .clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .set_file_name("specweave-backup.sqlite3")
+                .save_file()
+            && let Some(application) = &self.state.application
+        {
+            self.state.settings_message = Some(match application.backup(&path) {
+                Ok(()) => format!("Backup verified: {}", path.display()),
+                Err(error) => error.to_string(),
+            });
+        }
         ui.horizontal(|ui| {
             if ui
                 .button(if self.state.english {
@@ -2211,6 +3800,24 @@ impl StudioTabViewer<'_> {
                 egui::DragValue::new(&mut self.state.settings.max_text_bytes)
                     .range(1..=1_073_741_824),
             );
+        });
+        ui.horizontal(|ui| {
+            ui.label(if self.state.english {
+                "Terminal scrollback rows"
+            } else {
+                "Righe scrollback terminale"
+            });
+            if ui
+                .add(egui::Slider::new(
+                    &mut self.state.settings.terminal_scrollback_rows,
+                    100..=50_000,
+                ))
+                .changed()
+            {
+                self.state
+                    .terminal_manager
+                    .set_max_scrollback_rows(self.state.settings.terminal_scrollback_rows as usize);
+            }
         });
         if ui
             .button(if self.state.english {
@@ -2315,9 +3922,31 @@ fn metric(ui: &mut egui::Ui, label: &str, value: String) {
     });
 }
 
+fn read_log_tail(path: &Path, max_bytes: u64) -> Result<(String, bool), String> {
+    let mut file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let size = file.metadata().map_err(|error| error.to_string())?.len();
+    let offset = size.saturating_sub(max_bytes.max(1));
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if offset > 0
+        && let Some(newline) = bytes.iter().position(|byte| *byte == b'\n')
+    {
+        bytes.drain(..=newline);
+    }
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), offset > 0))
+}
+
+fn main_close_requires_confirmation(documents: &[EditorDocument]) -> bool {
+    documents.iter().any(EditorDocument::is_dirty)
+}
+
 fn syntax_layouter(
     language: String,
     font_size: f32,
+    current_line: Option<usize>,
 ) -> impl FnMut(&egui::Ui, &dyn egui::TextBuffer, f32) -> Arc<egui::Galley> {
     move |ui, buffer, wrap_width| {
         let text = buffer.as_str();
@@ -2327,108 +3956,126 @@ fn syntax_layouter(
             color: ui.visuals().text_color(),
             ..Default::default()
         };
-        for line in text.split_inclusive('\n') {
-            let trimmed = line.trim_start();
-            let markdown = matches!(language.as_str(), "md" | "markdown")
-                && (trimmed.starts_with('#') || trimmed.starts_with("```"));
-            let comment = (matches!(
-                language.as_str(),
-                "rs" | "c" | "h" | "cpp" | "js" | "ts" | "java" | "go" | "cs"
-            ) && trimmed.starts_with("//"))
-                || (matches!(language.as_str(), "toml" | "py" | "sh" | "yaml" | "yml")
-                    && trimmed.starts_with('#'))
-                || (matches!(language.as_str(), "html" | "xml") && trimmed.starts_with("<!--"));
-            if markdown || comment {
-                let mut format = normal.clone();
-                format.color = if markdown {
-                    egui::Color32::from_rgb(90, 170, 245)
-                } else {
-                    egui::Color32::from_rgb(120, 180, 125)
-                };
-                format.italics = comment;
-                job.append(line, 0.0, format);
-                continue;
-            }
-            let chars: Vec<(usize, char)> = line.char_indices().collect();
-            let mut cursor = 0;
-            while cursor < chars.len() {
-                let start = chars[cursor].0;
-                let ch = chars[cursor].1;
-                let mut end_index = cursor + 1;
-                let color = if ch == '"' || ch == '\'' {
-                    while end_index < chars.len() {
-                        if chars[end_index].1 == ch && chars[end_index - 1].1 != '\\' {
-                            end_index += 1;
-                            break;
+        const MAX_HIGHLIGHT_BYTES: usize = 1_048_576;
+        if text.len() <= MAX_HIGHLIGHT_BYTES {
+            let syntaxes = editor_syntaxes();
+            let themes = editor_themes();
+            let syntax = syntaxes
+                .find_syntax_by_extension(language.trim_start_matches('.'))
+                .unwrap_or_else(|| syntaxes.find_syntax_plain_text());
+            let theme_name = if ui.visuals().dark_mode {
+                "base16-ocean.dark"
+            } else {
+                "base16-ocean.light"
+            };
+            if let Some(theme) = themes.themes.get(theme_name) {
+                let mut highlighter = HighlightLines::new(syntax, theme);
+                for (line_index, line) in LinesWithEndings::from(text).enumerate() {
+                    match highlighter.highlight_line(line, syntaxes) {
+                        Ok(spans) => {
+                            for (style, fragment) in spans {
+                                let mut format = normal.clone();
+                                format.color = egui::Color32::from_rgba_unmultiplied(
+                                    style.foreground.r,
+                                    style.foreground.g,
+                                    style.foreground.b,
+                                    style.foreground.a,
+                                );
+                                format.background = if ui.visuals().dark_mode {
+                                    egui::Color32::from_rgb(25, 27, 31)
+                                } else {
+                                    egui::Color32::from_rgb(250, 250, 250)
+                                };
+                                if current_line == Some(line_index + 1) {
+                                    format.background = if ui.visuals().dark_mode {
+                                        egui::Color32::from_gray(45)
+                                    } else {
+                                        egui::Color32::from_gray(238)
+                                    };
+                                }
+                                format.italics = style
+                                    .font_style
+                                    .contains(syntect::highlighting::FontStyle::ITALIC);
+                                format.underline = if style
+                                    .font_style
+                                    .contains(syntect::highlighting::FontStyle::UNDERLINE)
+                                {
+                                    egui::Stroke::new(1.0, format.color)
+                                } else {
+                                    egui::Stroke::NONE
+                                };
+                                format.font_id = if style
+                                    .font_style
+                                    .contains(syntect::highlighting::FontStyle::BOLD)
+                                {
+                                    egui::FontId::new(font_size, egui::FontFamily::Monospace)
+                                } else {
+                                    normal.font_id.clone()
+                                };
+                                job.append(fragment, 0.0, format);
+                            }
                         }
-                        end_index += 1;
+                        Err(_) => job.append(line, 0.0, normal.clone()),
                     }
-                    egui::Color32::from_rgb(225, 175, 105)
-                } else if ch.is_alphanumeric() || ch == '_' {
-                    while end_index < chars.len()
-                        && (chars[end_index].1.is_alphanumeric() || chars[end_index].1 == '_')
-                    {
-                        end_index += 1;
-                    }
-                    let token_end = chars
-                        .get(end_index)
-                        .map(|(index, _)| *index)
-                        .unwrap_or(line.len());
-                    let token = &line[start..token_end];
-                    if matches!(
-                        token,
-                        "fn" | "pub"
-                            | "let"
-                            | "mut"
-                            | "struct"
-                            | "enum"
-                            | "impl"
-                            | "trait"
-                            | "use"
-                            | "mod"
-                            | "const"
-                            | "static"
-                            | "async"
-                            | "await"
-                            | "return"
-                            | "true"
-                            | "false"
-                            | "self"
-                            | "Self"
-                            | "if"
-                            | "else"
-                            | "match"
-                            | "for"
-                            | "while"
-                            | "loop"
-                            | "where"
-                            | "type"
-                            | "ref"
-                            | "move"
-                            | "as"
-                    ) {
-                        egui::Color32::from_rgb(195, 145, 245)
-                    } else if token.chars().all(|c| c.is_ascii_digit()) {
-                        egui::Color32::from_rgb(125, 185, 225)
-                    } else {
-                        normal.color
-                    }
-                } else {
-                    normal.color
-                };
-                let end = chars
-                    .get(end_index)
-                    .map(|(index, _)| *index)
-                    .unwrap_or(line.len());
-                let mut format = normal.clone();
-                format.color = color;
-                job.append(&line[start..end], 0.0, format);
-                cursor = end_index;
+                }
+            } else {
+                job.append(text, 0.0, normal.clone());
             }
+        } else {
+            job.append(text, 0.0, normal.clone());
         }
         job.wrap.max_width = wrap_width;
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     }
+}
+
+fn editor_syntaxes() -> &'static SyntaxSet {
+    static SYNTAXES: std::sync::OnceLock<SyntaxSet> = std::sync::OnceLock::new();
+    SYNTAXES.get_or_init(|| {
+        let mut builder = SyntaxSet::load_defaults_newlines().into_builder();
+        let toml = r#"
+name: TOML
+file_extensions: [toml]
+scope: source.toml
+contexts:
+  main:
+    - match: '#.*$'
+      scope: comment.line.number-sign
+    - match: '"([^"\\]|\\.)*"|''[^'']*'''
+      scope: string.quoted
+    - match: '^[A-Za-z0-9_.-]+(?=\s*=)'
+      scope: entity.name.tag
+    - match: '\b(true|false|[0-9]+([._][0-9]+)*)\b'
+      scope: constant.numeric
+"#;
+        let powershell = r#"
+name: PowerShell
+file_extensions: [ps1, psm1, psd1]
+scope: source.powershell
+contexts:
+  main:
+    - match: '#.*$'
+      scope: comment.line.number-sign
+    - match: '"([^"`]|``.)*"|''[^'']*'''
+      scope: string.quoted
+    - match: '\$[A-Za-z_][A-Za-z0-9_:]*'
+      scope: variable.other
+    - match: '\b(if|else|elseif|foreach|for|while|function|param|return|class|enum|try|catch|finally|throw|switch|begin|process|end)\b'
+      scope: keyword.control
+    - match: '\b[0-9]+\b'
+      scope: constant.numeric
+"#;
+        for definition in [toml, powershell] {
+            let syntax = SyntaxDefinition::load_from_str(definition, true, None).expect("bundled syntax definition is valid");
+            builder.add(syntax);
+        }
+        builder.build()
+    })
+}
+
+fn editor_themes() -> &'static ThemeSet {
+    static THEMES: std::sync::OnceLock<ThemeSet> = std::sync::OnceLock::new();
+    THEMES.get_or_init(ThemeSet::load_defaults)
 }
 
 fn path_setting(ui: &mut egui::Ui, label: &str, value: &mut String) {
@@ -2438,9 +4085,81 @@ fn path_setting(ui: &mut egui::Ui, label: &str, value: &mut String) {
     });
 }
 
+fn terminal_egui_color(color: TerminalColor, default: egui::Color32) -> egui::Color32 {
+    match color {
+        TerminalColor::Default => default,
+        TerminalColor::Rgb(red, green, blue) => egui::Color32::from_rgb(red, green, blue),
+        TerminalColor::Indexed(index) => {
+            const BASIC: [egui::Color32; 16] = [
+                egui::Color32::from_rgb(0, 0, 0),
+                egui::Color32::from_rgb(205, 49, 49),
+                egui::Color32::from_rgb(13, 188, 121),
+                egui::Color32::from_rgb(229, 229, 16),
+                egui::Color32::from_rgb(36, 114, 200),
+                egui::Color32::from_rgb(188, 63, 188),
+                egui::Color32::from_rgb(17, 168, 205),
+                egui::Color32::from_rgb(229, 229, 229),
+                egui::Color32::from_rgb(102, 102, 102),
+                egui::Color32::from_rgb(241, 76, 76),
+                egui::Color32::from_rgb(35, 209, 139),
+                egui::Color32::from_rgb(245, 245, 67),
+                egui::Color32::from_rgb(59, 142, 234),
+                egui::Color32::from_rgb(214, 112, 214),
+                egui::Color32::from_rgb(41, 184, 219),
+                egui::Color32::from_rgb(255, 255, 255),
+            ];
+            match index {
+                0..=15 => BASIC[usize::from(index)],
+                16..=231 => {
+                    let value = index - 16;
+                    let component = |digit: u8| if digit == 0 { 0 } else { 55 + digit * 40 };
+                    egui::Color32::from_rgb(
+                        component(value / 36),
+                        component((value / 6) % 6),
+                        component(value % 6),
+                    )
+                }
+                _ => {
+                    let gray = 8 + (index.saturating_sub(232)) * 10;
+                    egui::Color32::from_gray(gray)
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod docking_tests {
     use super::*;
+
+    #[test]
+    fn main_window_close_prompts_only_for_dirty_editor_documents() {
+        let root =
+            std::env::temp_dir().join(format!("specweave-close-policy-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("sample.rs");
+        std::fs::write(&path, "fn main() {}\n").unwrap();
+        let mut document = EditorDocument::open(path, PathBuf::from("sample.rs"), 1024).unwrap();
+        assert!(!main_close_requires_confirmation(std::slice::from_ref(
+            &document
+        )));
+        document.text.push_str("// unsaved\n");
+        assert!(main_close_requires_confirmation(std::slice::from_ref(
+            &document
+        )));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn large_log_tail_is_bounded_and_starts_at_a_line_boundary() {
+        let root = std::env::temp_dir().join(format!("specweave-log-tail-{}", std::process::id()));
+        std::fs::write(&root, format!("{}\nlast line\n", "x".repeat(4096))).unwrap();
+        let (tail, truncated) = read_log_tail(&root, 32).unwrap();
+        assert!(truncated);
+        assert!(tail.ends_with("last line\n"));
+        assert!(tail.len() <= 32);
+        let _ = std::fs::remove_file(root);
+    }
 
     #[test]
     fn every_functional_tab_can_close_reopen_and_never_duplicate() {
@@ -2477,12 +4196,37 @@ mod docking_tests {
     }
 
     #[test]
+    fn dock_tree_round_trips_through_serde_json() {
+        let dock = DockState::new(vec![Pane::Editor, Pane::Reader, Pane::Workspace]);
+        let encoded = serde_json::to_value(&dock).expect("dock state serializes");
+        let restored: DockState<Pane> =
+            serde_json::from_value(normalize_dock_state(encoded)).expect("dock state restores");
+        assert_eq!(
+            persisted_panes(&restored),
+            vec![Pane::Editor, Pane::Reader, Pane::Workspace]
+        );
+    }
+
+    #[test]
+    fn syntect_recognizes_supported_editor_languages() {
+        let syntaxes = editor_syntaxes();
+        for extension in [
+            "rs", "c", "cpp", "s", "py", "json", "toml", "ps1", "xml", "md",
+        ] {
+            assert!(
+                syntaxes.find_syntax_by_extension(extension).is_some(),
+                "missing syntax for {extension}"
+            );
+        }
+    }
+
+    #[test]
     fn functional_tab_registry_has_no_duplicate_ids() {
         let mut sorted = Pane::ALL.to_vec();
         sorted.sort_by_key(|pane| format!("{pane:?}"));
         sorted.dedup();
         assert_eq!(sorted.len(), Pane::ALL.len());
-        assert_eq!(Pane::ALL.len(), 10);
+        assert_eq!(Pane::ALL.len(), 11);
     }
 
     #[test]
@@ -2493,6 +4237,8 @@ mod docking_tests {
             editor_font_size: 19,
             reader_font_size: 22,
             high_contrast: true,
+            pdf_zoom: 2.0,
+            pdf_last_pages: BTreeMap::from([("doc-1".into(), 17)]),
             ..UserSettings::default()
         };
         let encoded = serde_json::to_vec(&settings).unwrap();
@@ -2502,6 +4248,8 @@ mod docking_tests {
         assert_eq!(decoded.editor_font_size, 19);
         assert_eq!(decoded.reader_font_size, 22);
         assert!(decoded.high_contrast);
+        assert_eq!(decoded.pdf_zoom, 2.0);
+        assert_eq!(decoded.pdf_last_pages.get("doc-1"), Some(&17));
 
         let old_settings = serde_json::json!({
             "database_path": "db.sqlite3",
@@ -2517,5 +4265,15 @@ mod docking_tests {
         assert_eq!(decoded.editor_font_size, 15);
         assert_eq!(decoded.reader_font_size, 17);
         assert!(!decoded.high_contrast);
+        assert_eq!(decoded.pdf_zoom, 1.0);
+        assert!(decoded.pdf_last_pages.is_empty());
+    }
+
+    #[test]
+    fn pdf_zoom_presets_and_physical_pixel_render_width_are_bounded() {
+        assert_eq!(PDF_ZOOM_PRESETS, [50, 75, 100, 125, 150, 200, 300, 400]);
+        assert_eq!(pdf_render_width(800.0, 1.0), 800);
+        assert_eq!(pdf_render_width(800.0, 2.0), 1600);
+        assert_eq!(pdf_render_width(4000.0, 2.0), MAX_PAGE_WIDTH);
     }
 }

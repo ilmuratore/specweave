@@ -18,4 +18,16 @@
 ### A4-R2
 - Library documents and document-search results now activate the Reader using a current-revision label; source results activate the editor at their indexed line.
 - Added persisted appearance controls for UI scale, interface/editor/reader text sizes, high contrast, and menu/keyboard zoom actions.
-- PDF graphical rendering, advanced syntax highlighting, full dock-geometry serialization, native dialogs, and real rust-analyzer integration remain unavailable pending the maintainer's offline-vendor bootstrap and interaction review.
+- Added asynchronous PDFium page rendering with source SHA256 validation, page controls, bounded texture cache, indexed-text fallback, native file dialogs, syntect highlighting, and serialized egui_dock state.
+- Real rust-analyzer operation remains blocked by a rustup shim on the development host; TOML and PowerShell syntaxes are not present in the selected syntect bundle and use plain-text fallback. Interactive acceptance and production deployment remain pending.
+
+### A5 (partial)
+- Added a Git workspace service and Version Control pane for explicit clone, branch, status/diff, selective staging, commit, history, remotes, and remote synchronization actions.
+- Stabilized main-window dirty-document close handling; added explicit UTF-8 log/text/extensionless opening and bounded read-only large-log views.
+- Unified syntax-highlighting backgrounds and added minimal in-memory TOML and PowerShell grammars.
+- Native terminal remains blocked pending the PTY dependency bootstrap. At the A5 baseline, remote Git actions were synchronous; A5-R1 below moves them into a cancellable timed background task. Full GUI acceptance is pending.
+
+### A5-R1 (partial)
+- Added asynchronous, cancellable, timed Git clone/fetch/pull/push tasks and native PDF bookmark outline navigation with a bounded DPI-aware page renderer.
+- Added a reviewed manual vendor bootstrap for the real PTY backend. The backend remains unavailable until the maintainer runs the bootstrap; no shell-command executor is used as a substitute.
+- Workspace fmt, Clippy, tests, Debug/Release builds, PDFium fixture rendering, and diff whitespace check passed on Windows. Interactive GUI review and Linux validation remain pending.

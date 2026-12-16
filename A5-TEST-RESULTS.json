@@ -1,0 +1,101 @@
+{
+  "phase": "A5",
+  "status": "PARTIAL",
+  "maintainer_acceptance": "PENDING",
+  "environment": {
+    "repository": "E:\\specweawe",
+    "branch": "a2/native-knowledge-engine",
+    "starting_head": "0e4b46284cc20411ff95c3bc42348cb960685ba4",
+    "os_tested": "Windows",
+    "linux_tested": false,
+    "production_installation_modified": false,
+    "production_library_or_database_modified": false,
+    "torven_repository_modified": false
+  },
+  "commands": [
+    {
+      "command": "cargo +stable fmt --all",
+      "status": "PASS",
+      "exit_code": 0
+    },
+    {
+      "command": "cargo +stable fmt --all -- --check",
+      "status": "PASS",
+      "exit_code": 0
+    },
+    {
+      "command": "cargo +stable clippy --offline --locked --workspace --all-targets -- -D warnings",
+      "status": "PASS",
+      "exit_code": 0,
+      "note": "An initial run found eight lint warnings in the new UI code; they were corrected and this command was rerun successfully."
+    },
+    {
+      "command": "cargo +stable test --offline --locked --workspace",
+      "status": "PASS",
+      "exit_code": 0,
+      "passed": 45,
+      "failed": 0,
+      "ignored": 2,
+      "ignored_reasons": [
+        "Real rust-analyzer server binary unavailable; PATH resolves a rustup shim.",
+        "PDFium runtime test requires SPECWEAVE_TEST_PDFIUM configuration."
+      ]
+    },
+    {
+      "command": "cargo +stable build --offline --locked --workspace",
+      "status": "PASS",
+      "exit_code": 0
+    },
+    {
+      "command": "cargo +stable build --offline --locked --workspace --release",
+      "status": "PASS",
+      "exit_code": 0
+    },
+    {
+      "command": "git diff --check",
+      "status": "PASS",
+      "exit_code": 0,
+      "note": "Git emitted line-ending conversion warnings for files already modified in the working tree; no whitespace errors were reported."
+    }
+  ],
+  "regressions": {
+    "synthetic_git_repository": {
+      "status": "PASS",
+      "covered": [
+        "diff",
+        "selective stage and unstage",
+        "branch creation",
+        "commit and history",
+        "path traversal rejection",
+        "embedded HTTP credential rejection",
+        "local clone"
+      ]
+    },
+    "editor_and_window_policy": {
+      "status": "PASS",
+      "covered": [
+        "explicit opening of Git-ignored .log file",
+        "explicit opening of extensionless UTF-8 text",
+        "bounded read-only large-log tail",
+        "dirty-document main-window close prompt policy",
+        "functional pane close and reopen without duplicates",
+        "TOML and PowerShell highlighter grammar recognition"
+      ],
+      "interactive_window_close_test": "NOT RUN"
+    },
+    "terminal_pty": {
+      "status": "BLOCKED",
+      "reason": "No PTY backend is available in the local vendor. No shell command runner was substituted."
+    }
+  },
+  "limitations": [
+    "No native terminal sessions, ANSI handling, resize, clipboard integration, or scrollback implementation.",
+    "Git fetch, pull, and push run synchronously in the GUI.",
+    "GUI exposes remote addition but not remote editing/removal.",
+    "No separate editor native window implementation.",
+    "Linux behavior is not verified.",
+    "Interactive maintainer GUI acceptance is pending.",
+    "No commit or push was created; .git is read-only in this environment and no issue number was supplied for the required commit trailer."
+  ],
+  "a6_started": false
+}

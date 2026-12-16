@@ -1,0 +1,94 @@
+{
+  "task": "A4-R2",
+  "completion_run": {
+    "date": "2026-12-16",
+    "branch": "a2/native-knowledge-engine",
+    "head_before_changes": "0e4b46284cc20411ff95c3bc42348cb960685ba4",
+    "toolchain": "stable 1.99.1",
+    "maintainer_bootstrap_preserved": true,
+    "pdfium_runtime": {
+      "version": "160.0.8179.0",
+      "archive_sha256": "836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6",
+      "dll_sha256": "b9324fe77556753e24443b8ff1d03b39a3aa01ccd6e56e7debb82922438e8965",
+      "release_metadata_digest_match": true,
+      "selected_components_extracted": ["bin/pdfium.dll", "VERSION", "LICENSE", "licenses/"],
+      "production_deployed": false
+    },
+    "commands": [
+      { "command": "cargo +stable fmt --all -- --check", "status": "PASS", "exit_code": 0 },
+      { "command": "cargo +stable clippy --offline --locked --workspace --all-targets -- -D warnings", "status": "PASS", "exit_code": 0 },
+      { "command": "cargo +stable test --offline --locked --workspace", "status": "PASS", "exit_code": 0, "passed": 39, "failed": 0, "ignored": 2 },
+      { "command": "cargo +stable test --offline --locked -p studio-ui renders_a_synthetic_pdf_page -- --ignored --nocapture", "status": "PASS", "exit_code": 0, "passed": 1 },
+      { "command": "cargo +stable test --offline --locked -p studio-editor rust_analyzer_lsp_initialize_diagnostics_hover_and_definition_when_configured -- --ignored --nocapture", "status": "BLOCKED", "exit_code": 1, "reason": "Configured rust-analyzer is a rustup shim; toolchain reports unknown binary and test fails with server output closed." },
+      { "command": "cargo +stable build --offline --locked --workspace", "status": "PASS", "exit_code": 0 },
+      { "command": "cargo +stable build --offline --locked --workspace --release", "status": "PASS", "exit_code": 0 },
+      { "command": "git diff --check", "status": "PASS", "exit_code": 0 }
+    ],
+    "limitations": [
+      "MSRV 1.96 not independently verified because that toolchain is unavailable; current stable 1.99.1 passed.",
+      "Syntect default syntaxes do not include TOML or PowerShell; these extensions use plain-text fallback.",
+      "PDF search highlighting from geometric text coordinates is unsupported.",
+      "GUI interactive acceptance and production deployment are pending maintainer verification.",
+      "LSP UI integration and real server features remain blocked/unverified."
+    ],
+    "production_data_modified": false,
+    "kernel_repository_modified": false,
+    "a5_started": false,
+    "verdict": "PARTIAL — PENDING MAINTAINER ACCEPTANCE"
+  },
+  "baseline": {
+    "branch": "a2/native-knowledge-engine",
+    "head_before_changes": "542993daeb24692366db177f239e80846d386ab1",
+    "operating_system_tested": "Windows",
+    "toolchain": "stable 1.99.1"
+  },
+  "commands": [
+    { "command": "cargo +stable fmt --all -- --check", "status": "PASS", "exit_code": 0 },
+    { "command": "cargo +stable clippy --offline --locked --workspace --all-targets -- -D warnings", "status": "PASS", "exit_code": 0 },
+    { "command": "cargo +stable test --offline --locked --workspace", "status": "PASS", "exit_code": 0, "passed": 39, "failed": 0, "ignored": 1 },
+    { "command": "cargo +stable build --offline --locked --workspace", "status": "PASS", "exit_code": 0 },
+    { "command": "cargo +stable build --offline --locked --workspace --release", "status": "PASS", "exit_code": 0 },
+    { "command": "git diff --check", "status": "PASS", "exit_code": 0 }
+  ],
+  "targeted_regression": {
+    "test": "application_services_cover_index_search_reference_revisions_and_archives",
+    "status": "PASS",
+    "assertions": ["library reference resolves", "stable label matches search hit", "revision matches", "SHA256 matches"]
+  },
+  "appearance_preferences": {
+    "test": "appearance_preferences_round_trip_and_old_settings_get_defaults",
+    "status": "PASS",
+    "checks": ["new settings serialize and deserialize", "previous settings files load with defaults"]
+  },
+  "production_installation_manifest": {
+    "status": "PASS",
+    "manifest_commit": "542993daeb24692366db177f239e80846d386ab1",
+    "binaries_match_manifest_sha256": true,
+    "deployment_performed": false
+  },
+  "ignored_test": {
+    "test": "rust_analyzer_lsp_initialize_diagnostics_hover_and_definition_when_configured",
+    "status": "NOT RUN",
+    "reason": "A real rust-analyzer binary is unavailable; the installed command is a rustup shim."
+  },
+  "dependency_bootstrap": {
+    "status": "NOT RUN",
+    "reason": "No candidate dependencies were installed or added. Sandbox network is not used for dependency bootstrap; exact maintainer commands and candidate review are in A4-R2-REPORT.md."
+  },
+  "dock_serde_feature_probe": {
+    "status": "BLOCKED",
+    "command": "cargo +stable check --offline --locked -p studio-ui --features egui_dock/serde",
+    "reason": "Offline resolution failed because the configured vendor has no package named enumn, required transitively by accesskit 0.25.2."
+  },
+  "interactive_gui_acceptance": {
+    "status": "NOT RUN",
+    "reason": "Automated compilation/tests do not verify interactive reader, scale, menu, or layout usability. Maintainer visual verification is pending."
+  },
+  "local_git_commit": {
+    "status": "BLOCKED",
+    "reason": "git add could not create E:/specweawe/.git/index.lock: Permission denied. No staging, commit, or push was performed."
+  },
+  "production_data_modified": false,
+  "a5_started": false,
+  "verdict": "PARTIAL"
+}

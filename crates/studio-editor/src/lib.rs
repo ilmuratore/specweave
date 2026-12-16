@@ -309,6 +309,7 @@ impl EditorDocument {
                 | "toml"
                 | "md"
                 | "markdown"
+                | "log"
                 | "json"
                 | "yaml"
                 | "yml"
@@ -630,7 +631,8 @@ impl LspClient {
         let root_uri = file_uri(workspace)?;
         client.request("initialize", serde_json::json!({
             "processId": std::process::id(), "rootUri": root_uri, "rootPath": workspace,
-            "capabilities": {"textDocument": {"hover": {"contentFormat": ["markdown", "plaintext"]}, "definition": {}, "publishDiagnostics": {}}},
+            "capabilities": {"textDocument": {"hover": {"contentFormat": ["markdown", "plaintext"]}, "definition": {}, "completion": {"completionItem": {"snippetSupport": false}}, "publishDiagnostics": {}}},
+            "initializationOptions": {"cargo": {"buildScripts": {"enable": false}}, "procMacro": {"enable": false}},
             "clientInfo": {"name": "SpecWeave Studio", "version": env!("CARGO_PKG_VERSION")},
             "workspaceFolders": [{"uri": root_uri, "name": workspace.file_name().unwrap_or_default().to_string_lossy()}]
         }))?;
@@ -646,6 +648,24 @@ impl LspClient {
         text: &str,
     ) -> Result<(), LspError> {
         self.notify("textDocument/didOpen", serde_json::json!({"textDocument": {"uri": file_uri(path)?, "languageId": language, "version": version, "text": text}}))
+    }
+
+    pub fn change_document(
+        &mut self,
+        path: &Path,
+        version: i64,
+        text: &str,
+    ) -> Result<(), LspError> {
+        self.notify("textDocument/didChange", serde_json::json!({"textDocument": {"uri": file_uri(path)?, "version": version}, "contentChanges": [{"text": text}]}))
+    }
+
+    pub fn completion(
+        &mut self,
+        uri: &str,
+        line: u32,
+        character: u32,
+    ) -> Result<serde_json::Value, LspError> {
+        self.request("textDocument/completion", serde_json::json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}}))
     }
 
     pub fn hover(
@@ -986,6 +1006,30 @@ mod tests {
             );
         }
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn explicitly_opened_git_ignored_log_and_extensionless_file_remain_readable() {
+        let root = temp_dir();
+        fs::write(root.join(".gitignore"), "ignored.log\n").unwrap();
+        fs::write(root.join("ignored.log"), "log data\n").unwrap();
+        fs::write(root.join("READMELESS"), "plain UTF-8\n").unwrap();
+        let explorer = WorkspaceExplorer::new(&root, [".git".into()]).unwrap();
+        assert_eq!(
+            explorer
+                .open_file(Path::new("ignored.log"), 1024)
+                .unwrap()
+                .text,
+            "log data\n"
+        );
+        assert_eq!(
+            explorer
+                .open_file(Path::new("READMELESS"), 1024)
+                .unwrap()
+                .text,
+            "plain UTF-8\n"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

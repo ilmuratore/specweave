@@ -25,7 +25,7 @@ Shared native application services now back both CLI and GUI, with synthetic app
 ## A4: native code editor and workspace — PARTIAL
 - Implemented safe lazy workspace browsing, Git status display, code indexing/search namespace, source references with line ranges and workspace identity, multi-file UTF-8 editing, line number and lightweight syntax coloring, find/replace, go-to-line, explicit save, external-change protection, unsaved close prompts, reopenable dock panes and persisted open-pane order.
 - Added local official-source registry and integrity-checked local staging groundwork. No remote verification/download, automated discovery, activation, scheduled checks, or notifications are implemented.
-- Remaining: real rust-analyzer integration (component unavailable), full docking geometry persistence, interactive editor acceptance by the maintainer, advanced syntax support, and full remote source acquisition pipeline.
+- A4-R2 adds PDFium rendering, native dialogs, syntect highlighting, and serialized egui_dock state. Real rust-analyzer integration remains blocked by the missing toolchain executable; TOML and PowerShell syntax grammars are absent from this syntect bundle; interactive acceptance is pending.
 
 ## A6 groundwork (partial; not started as a full phase)
 - Persistent source metadata and explicit unsupported network status are available through `studio-app`.
@@ -39,5 +39,15 @@ Shared native application services now back both CLI and GUI, with synthetic app
 ### A4-R2 consolidation and accessibility
 - Library and document Search selection now share a current-revision label/reference route to the Reader; code search opens the editor at the indexed line.
 - Configurable UI scale, interface/editor/reader font sizes, contrast setting and zoom actions are implemented.
-- Graphical PDF pages, advanced syntax highlighting, full dock-geometry persistence, native file dialogs and live rust-analyzer remain PARTIAL pending dependency bootstrap and maintainer acceptance. The text Reader is the explicit PDF fallback.
+- PDFium worker renders a requested page after SHA256 verification and retains a bounded cache; indexed text remains available. Dock state and native file dialogs are implemented.
+- Latest automated checks: fmt, offline Clippy, workspace tests, Debug/Release builds and synthetic PDF rendering PASS. Live LSP is BLOCKED by the rustup shim; TOML/PowerShell highlighting is PARTIAL; maintainer interactive acceptance remains pending.
+- PDFium page rendering, bundled syntect grammars, serialized dock state, and native dialogs are implemented locally. Remaining limitations: no geometry-based PDF match highlight, plain-text fallback for TOML/PowerShell, and real rust-analyzer binary unavailable. Reader text fallback remains available.
 - Do not begin A5 before the maintainer completes interactive acceptance of document navigation and appearance controls.
+
+## A5: Git workspace and terminal foundation — PARTIAL
+- `studio-workspace` provides explicit local Git operations: clone/open, branch listing and switching/creation, status, diff, selective stage/unstage, commit, history, remotes, and user-triggered fetch/pull/push. The GUI has a Version Control pane; remote URL add is exposed, while editing/removing remotes remains API-only.
+- A4-R3 stabilization adds dirty-document confirmation on main-window close, explicit opening for `.log`, `.txt`, and extensionless UTF-8 files, bounded read-only tails for large logs, and uniform editor backgrounds. Small TOML and PowerShell grammars supplement the bundled syntect grammars.
+- Integrated terminal is BLOCKED pending maintainer execution of `scripts/Bootstrap-Terminal-Vendor.ps1`; no command-runner substitute is used. Editor auxiliary windows are not implemented, and interactive maintainer acceptance remains pending.
+- A5-R1 moves clone/fetch/pull/push into a cancellable, timed worker. UI progress is indeterminate; direct Git-child cancellation is implemented, but descendant credential-helper cancellation is not guaranteed.
+- PDFium now reads native bookmark outlines and follows physical page destinations. The synthetic runtime test passed. Rendering accounts for zoom/DPI, with bounded output and texture cache; thumbnails, continuous mode, internal links, selectable text, geometry search highlights, and active-render cancellation remain unimplemented.
+- Windows offline locked fmt, Clippy, workspace tests, Debug/Release builds, `git diff --check`, and the targeted PDFium test pass on the current checkout. Two runtime-dependent tests remain ignored by default; real rust-analyzer is blocked by a rustup shim. Linux and interactive GUI review are unverified. A6 has not started.

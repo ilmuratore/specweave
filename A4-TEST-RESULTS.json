@@ -1,0 +1,36 @@
+{
+  "task": "A4 Native Code Editor & Workspace",
+  "repository": "E:\\specweawe",
+  "branch": "a2/native-knowledge-engine",
+  "baseline_head": "4796aa08060898c213ad3923178dae860d7d84f9",
+  "toolchain": "Rust stable 1.99.1",
+  "offline_locked": true,
+  "checks": [
+    { "command": "cargo +stable fmt --all -- --check", "status": "PASS", "exit_code": 0 },
+    { "command": "cargo +stable clippy --offline --locked --workspace --all-targets -- -D warnings", "status": "PASS", "exit_code": 0 },
+    { "command": "cargo +stable test --offline --locked --workspace", "status": "PASS_WITH_IGNORED_TEST", "exit_code": 0, "passed": 35, "failed": 0, "ignored": 1 },
+    { "command": "cargo +stable build --offline --locked --workspace", "status": "PASS", "exit_code": 0 },
+    { "command": "cargo +stable build --offline --locked --workspace --release", "status": "PASS", "exit_code": 0 },
+    { "command": "git diff --check", "status": "PASS", "exit_code": 0 },
+    { "command": "Debug GUI process/window smoke test", "status": "PASS", "stayed_running": true, "native_window_handle": 461242, "interactive_widget_test": "NOT RUN" },
+    { "command": "rust-analyzer real-server integration", "status": "NOT VERIFIED", "test_status": "IGNORED", "reason": "PATH resolves to rustup shim; rust-analyzer component unavailable" }
+  ],
+  "functional_test_groups": {
+    "app_unit": { "passed": 2, "failed": 0 },
+    "application_e2e": { "passed": 5, "failed": 0 },
+    "cli_integration": { "passed": 1, "failed": 0 },
+    "core": { "passed": 1, "failed": 0 },
+    "database": { "passed": 5, "failed": 0 },
+    "editor": { "passed": 4, "failed": 0, "ignored": 1 },
+    "indexer": { "passed": 11, "failed": 0 },
+    "search": { "passed": 2, "failed": 0 },
+    "ui": { "passed": 3, "failed": 0 },
+    "workspace": { "passed": 1, "failed": 0 }
+  },
+  "limitations": [
+    "Full egui_dock split geometry persistence unavailable; only open functional pane IDs/order persist.",
+    "Remote official-source checking, download, activation, scheduling, and notification are not implemented; A6 is not complete.",
+    "No interactive GUI widget automation or maintainer usability acceptance was performed.",
+    "Linux and macOS remain unverified."
+  ]
+}

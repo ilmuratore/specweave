@@ -35,6 +35,11 @@ pub struct StudioApplication {
 }
 
 impl StudioApplication {
+    pub fn open_git_repository(
+        root: impl AsRef<Path>,
+    ) -> std::result::Result<studio_workspace::GitRepository, studio_core::StudioError> {
+        studio_workspace::GitRepository::open(root)
+    }
     pub fn official_sources(
         path: impl Into<PathBuf>,
     ) -> std::result::Result<Vec<OfficialSource>, SourceError> {

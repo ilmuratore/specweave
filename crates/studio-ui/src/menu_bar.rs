@@ -13,6 +13,8 @@ pub enum MenuAction {
     ZoomReset,
     RefreshExplorer,
     IndexWorkspace,
+    TerminalNew,
+    TerminalToggle,
     About,
     Pane(&'static str),
 }
@@ -172,6 +174,30 @@ pub fn show(ui: &mut eframe::egui::Ui, english: bool) -> Vec<MenuAction> {
                 ui.close();
             }
         });
+        ui.menu_button(if english { "Terminal" } else { "Terminale" }, |ui| {
+            if ui
+                .button(if english {
+                    "New terminal"
+                } else {
+                    "Nuovo terminale"
+                })
+                .clicked()
+            {
+                actions.push(MenuAction::TerminalNew);
+                ui.close();
+            }
+            if ui
+                .button(if english {
+                    "Show / hide panel"
+                } else {
+                    "Mostra / nascondi pannello"
+                })
+                .clicked()
+            {
+                actions.push(MenuAction::TerminalToggle);
+                ui.close();
+            }
+        });
         ui.menu_button(if english { "Windows" } else { "Finestre" }, |ui| {
             for (id, title) in [
                 (
@@ -190,6 +216,14 @@ pub fn show(ui: &mut eframe::egui::Ui, english: bool) -> Vec<MenuAction> {
                     if english { "Settings" } else { "Impostazioni" },
                 ),
                 ("Sources", if english { "Sources" } else { "Fonti" }),
+                (
+                    "VersionControl",
+                    if english {
+                        "Version control"
+                    } else {
+                        "Controllo versione"
+                    },
+                ),
             ] {
                 if ui.button(title).clicked() {
                     actions.push(MenuAction::Pane(id));
