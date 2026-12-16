@@ -14,3 +14,8 @@
 
 ### A4-R1
 - Added traditional IDE menus, a persistent lazy project tree, compact pane navigation, an editor-only default dock layout, and read-only viewing plus explicit LF/CRLF conversion for mixed-line-ending UTF-8 files.
+
+### A4-R2
+- Library documents and document-search results now activate the Reader using a current-revision label; source results activate the editor at their indexed line.
+- Added persisted appearance controls for UI scale, interface/editor/reader text sizes, high contrast, and menu/keyboard zoom actions.
+- PDF graphical rendering, advanced syntax highlighting, full dock-geometry serialization, native dialogs, and real rust-analyzer integration remain unavailable pending the maintainer's offline-vendor bootstrap and interaction review.

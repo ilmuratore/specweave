@@ -417,6 +417,34 @@ impl StudioStore {
         Ok(rows.first().map(document_metadata_from_row))
     }
 
+    /// Returns the first indexed reference for a document's current revision.
+    pub fn first_document_reference(&self, document_id: &str) -> Result<Option<SearchHit>> {
+        let rows = self.database.query(
+            "SELECT l.label,d.id,coalesce(r.title,d.name),coalesce(p.name,d.producer_raw,'UNKNOWN'),r.revision,d.source_path,c.locator,substr(coalesce(c.text,''),1,600),r.sha256,d.source_type,d.library_id FROM documents d JOIN document_revisions r ON r.id=d.current_revision_id JOIN document_chunks c ON c.document_id=d.id AND c.revision_id=r.id JOIN labels l ON l.chunk_id=c.id LEFT JOIN producers p ON p.id=coalesce(r.producer_id,d.producer_id) WHERE d.id=?1 ORDER BY c.ordinal,l.label LIMIT 1",
+            &[document_id],
+        )?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let id = row.text(1).unwrap_or_default().to_owned();
+        let label = row.text(0).unwrap_or_default().to_owned();
+        let locator = row.text(6).unwrap_or_default().to_owned();
+        Ok(Some(SearchHit {
+            stable_label: stable_label(&id, &locator, &label),
+            stored_label: label,
+            document_id: id,
+            title: row.text(2).unwrap_or_default().to_owned(),
+            producer: row.text(3).unwrap_or("UNKNOWN").to_owned(),
+            revision: row.text(4).map(str::to_owned),
+            path: row.text(5).unwrap_or_default().to_owned(),
+            locator,
+            snippet: row.text(7).unwrap_or_default().to_owned(),
+            sha256: row.text(8).map(str::to_owned),
+            source_type: row.text(9).unwrap_or("UNKNOWN").to_owned(),
+            library_id: row.text(10).unwrap_or_default().to_owned(),
+        }))
+    }
+
     pub fn revisions(&self, document_id: &str) -> Result<Vec<DocumentRevision>> {
         let rows = self.database.query(
             "SELECT r.id,r.revision,r.published,r.sha256,r.size_bytes,coalesce(r.title,d.name),r.status,CASE WHEN r.id=d.current_revision_id THEN 1 ELSE 0 END FROM document_revisions r JOIN documents d ON d.id=r.document_id WHERE d.id=?1 ORDER BY r.updated_at DESC,r.id DESC",
@@ -1032,6 +1060,10 @@ mod tests {
             hit[0].sha256.as_deref(),
             Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         );
+        let opened = store.first_document_reference("doc-1").unwrap().unwrap();
+        assert_eq!(opened.stored_label, hit[0].stored_label);
+        assert_eq!(opened.stable_label, hit[0].stable_label);
+        assert_eq!(opened.sha256, hit[0].sha256);
         let view = store
             .show_label("sw:fixture:doc-1:page:1")
             .unwrap()

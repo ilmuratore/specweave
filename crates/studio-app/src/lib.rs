@@ -117,6 +117,10 @@ impl StudioApplication {
         self.store()?.document(reference)
     }
 
+    pub fn first_document_reference(&self, document_id: &str) -> Result<Option<SearchHit>> {
+        self.store()?.first_document_reference(document_id)
+    }
+
     pub fn search(&self, query: &str, limit: u64) -> Result<Vec<SearchHit>> {
         search_documents(self.store()?, query, limit)
     }

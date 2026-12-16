@@ -33,3 +33,9 @@ The editor uses multiple file tabs, line numbers, monospace presentation, lightw
 The native UI is organized into `menu_bar` and `workspace_tree` modules. A traditional menu dispatches typed actions; database connection and initialization remain in Settings. Compact navigation opens dock panes. The project explorer is persistent and resizable, loads children on expansion, preserves selection and expanded paths, and refreshes explicitly. The initial/reset dock layout opens the editor only.
 
 `EditorDocument` accepts valid UTF-8 with LF, CRLF, CR, no terminators, and UTF-8 BOM. Homogeneous endings are retained on save. Mixed-ending files open as a normalized view but remain read-only; a no-op save does not write. Editing requires explicit user conversion to LF or CRLF.
+
+## A4-R2 document navigation and accessibility
+
+`StudioApplication::first_document_reference` resolves a document ID to the first label and locator on its current indexed revision. The Library and document Search views route that typed result to the same Reader pane; code search continues to route to the workspace editor and source line. The API returns no reference when a current revision has no indexed chunk, which the UI reports explicitly.
+
+User settings now persist interface scale, interface text size, editor and reader sizes, and high-contrast text. View zoom actions adjust and save the interface scale. The PDF reader remains text/reference-only until a graphical renderer and its runtime are selected and packaged. Bootstrap requirements and verified candidates are recorded in the A4-R2 report. No database or production files were changed.

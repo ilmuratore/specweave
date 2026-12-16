@@ -147,6 +147,29 @@ struct UserSettings {
     workspace_tree_expanded: Vec<String>,
     #[serde(default)]
     workspace_tree_selected: Option<String>,
+    #[serde(default = "default_ui_scale")]
+    ui_scale_percent: u16,
+    #[serde(default = "default_font_size")]
+    font_size: u16,
+    #[serde(default = "default_editor_font_size")]
+    editor_font_size: u16,
+    #[serde(default = "default_reader_font_size")]
+    reader_font_size: u16,
+    #[serde(default)]
+    high_contrast: bool,
+}
+
+fn default_ui_scale() -> u16 {
+    100
+}
+fn default_font_size() -> u16 {
+    16
+}
+fn default_editor_font_size() -> u16 {
+    15
+}
+fn default_reader_font_size() -> u16 {
+    17
 }
 
 fn default_max_text_bytes() -> u64 {
@@ -188,6 +211,11 @@ impl Default for UserSettings {
                 .into_owned(),
             workspace_tree_expanded: Vec::new(),
             workspace_tree_selected: None,
+            ui_scale_percent: default_ui_scale(),
+            font_size: default_font_size(),
+            editor_font_size: default_editor_font_size(),
+            reader_font_size: default_reader_font_size(),
+            high_contrast: false,
         }
     }
 }
@@ -250,6 +278,7 @@ struct StudioState {
     open_file_path: String,
     about_dialog: bool,
     editor_focus: Option<EditorCommand>,
+    font_size_applied: u16,
 }
 
 impl StudioApp {
@@ -304,6 +333,7 @@ impl StudioApp {
                 open_file_path: String::new(),
                 about_dialog: false,
                 editor_focus: None,
+                font_size_applied: default_font_size(),
             },
             dock: DockState::new(Pane::DEFAULT_LAYOUT.to_vec()),
         };
@@ -396,6 +426,12 @@ impl StudioApp {
                 self.state.editor_focus = Some(EditorCommand::GoToLine);
             }
             MenuAction::ResetLayout => self.reset_layout(),
+            MenuAction::ZoomIn => self.adjust_zoom(25),
+            MenuAction::ZoomOut => self.adjust_zoom(-25),
+            MenuAction::ZoomReset => {
+                self.state.settings.ui_scale_percent = default_ui_scale();
+                self.state.save_settings();
+            }
             MenuAction::RefreshExplorer => self.state.refresh_tree(),
             MenuAction::IndexWorkspace => self.state.start_workspace_index(),
             MenuAction::About => self.state.about_dialog = true,
@@ -405,6 +441,16 @@ impl StudioApp {
                 }
             }
         }
+    }
+
+    fn adjust_zoom(&mut self, delta: i16) {
+        self.state.settings.ui_scale_percent = self
+            .state
+            .settings
+            .ui_scale_percent
+            .saturating_add_signed(delta)
+            .clamp(100, 200);
+        self.state.save_settings();
     }
 }
 
@@ -506,6 +552,7 @@ impl StudioState {
     }
 
     fn open_search_hit(&mut self, hit: &SearchHit) {
+        self.selected = Some(hit.clone());
         if hit.source_type == "SOURCE_CODE" {
             match StudioApplication::workspace_identity(&self.settings.workspace_path) {
                 Ok(identity) if identity == hit.library_id => {}
@@ -519,8 +566,10 @@ impl StudioState {
                     return;
                 }
             }
+            self.open_editor_file(Path::new(&hit.path));
+        } else {
+            self.requested_pane = Some(Pane::Reader);
         }
-        self.open_editor_file(Path::new(&hit.path));
         if hit.source_type == "SOURCE_CODE"
             && let Some(line) = hit
                 .locator
@@ -583,6 +632,11 @@ impl StudioState {
                     }
                     self.settings.workspace_path = settings.workspace_path;
                     self.settings.max_text_bytes = settings.max_text_bytes.clamp(1, 1_073_741_824);
+                    self.settings.ui_scale_percent = settings.ui_scale_percent.clamp(100, 200);
+                    self.settings.font_size = settings.font_size.clamp(12, 32);
+                    self.settings.editor_font_size = settings.editor_font_size.clamp(10, 32);
+                    self.settings.reader_font_size = settings.reader_font_size.clamp(10, 36);
+                    self.settings.high_contrast = settings.high_contrast;
                 }
                 Err(error) => {
                     self.settings_message = Some(format!("Settings file is invalid: {error}"))
@@ -868,6 +922,43 @@ impl StudioState {
 impl eframe::App for StudioApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let context = ui.ctx().clone();
+        let zoom_in =
+            context.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Plus));
+        let zoom_out =
+            context.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Minus));
+        let zoom_reset =
+            context.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Num0));
+        if zoom_in {
+            self.handle_menu_action(MenuAction::ZoomIn);
+        }
+        if zoom_out {
+            self.handle_menu_action(MenuAction::ZoomOut);
+        }
+        if zoom_reset {
+            self.handle_menu_action(MenuAction::ZoomReset);
+        }
+        context.set_zoom_factor(
+            f32::from(self.state.settings.ui_scale_percent.clamp(100, 200)) / 100.0,
+        );
+        let theme = context.theme();
+        let mut style = (*context.style_of(theme)).clone();
+        let requested_font = self.state.settings.font_size.clamp(12, 32);
+        let font_factor =
+            f32::from(requested_font) / f32::from(self.state.font_size_applied.max(1));
+        for font in style.text_styles.values_mut() {
+            font.size *= font_factor;
+        }
+        self.state.font_size_applied = requested_font;
+        style.visuals.override_text_color = if self.state.settings.high_contrast {
+            Some(if self.state.dark {
+                egui::Color32::WHITE
+            } else {
+                egui::Color32::BLACK
+            })
+        } else {
+            None
+        };
+        context.set_style_of(theme, style);
         self.state.poll_scan(&context);
         let actions = self.state.top_bar(ui);
         for action in actions {
@@ -1177,8 +1268,10 @@ impl StudioTabViewer<'_> {
             ui.label("Database non connesso");
             return;
         };
-        match application.documents(500, 0) {
+        let documents_result = application.documents(500, 0);
+        match documents_result {
             Ok(documents) => {
+                let mut open_document_id = None;
                 egui::ScrollArea::both().show(ui, |ui| {
                     egui::Grid::new("library-table")
                         .striped(true)
@@ -1196,8 +1289,13 @@ impl StudioTabViewer<'_> {
                             }
                             ui.end_row();
                             for document in documents {
+                                let title = format!("{}  ·  {}", document.title, document.path);
+                                let response = ui.selectable_label(false, title);
+                                if response.clicked() {
+                                    open_document_id = Some(document.id.clone());
+                                }
+                                ui.end_row();
                                 for value in [
-                                    document.title,
                                     document.producer,
                                     document.revision.unwrap_or_else(|| "UNKNOWN".into()),
                                     document.path,
@@ -1213,6 +1311,22 @@ impl StudioTabViewer<'_> {
                             }
                         });
                 });
+                if let Some(document_id) = open_document_id {
+                    match self
+                        .state
+                        .application
+                        .as_ref()
+                        .map(|app| app.first_document_reference(&document_id))
+                    {
+                        Some(Ok(Some(hit))) => self.state.open_search_hit(&hit),
+                        Some(Ok(None)) => self.state.database_error = Some(
+                            "Il documento non ha riferimenti indicizzati nella revisione corrente."
+                                .into(),
+                        ),
+                        Some(Err(error)) => self.state.database_error = Some(error.to_string()),
+                        None => self.state.database_error = Some("Database non connesso".into()),
+                    }
+                }
             }
             Err(error) => {
                 ui.colored_label(egui::Color32::LIGHT_RED, error.to_string());
@@ -1256,9 +1370,7 @@ impl StudioTabViewer<'_> {
                     label,
                 );
                 if response.clicked() {
-                    if response.double_clicked() && hit.source_type == "SOURCE_CODE" {
-                        self.state.open_search_hit(&hit);
-                    }
+                    self.state.open_search_hit(&hit);
                     self.state.selected = Some(hit);
                 }
             }
@@ -1316,7 +1428,10 @@ impl StudioTabViewer<'_> {
                 Ok(Some(document)) => {
                     ui.label(format!("{} - {:?}", document.locator, document.pages));
                     egui::ScrollArea::both().show(ui, |ui| {
-                        ui.label(document.excerpt);
+                        ui.label(
+                            egui::RichText::new(document.excerpt)
+                                .size(f32::from(self.state.settings.reader_font_size)),
+                        );
                     });
                     let _ = match application.resolve_source_path(
                         &document.metadata.id,
@@ -1585,6 +1700,7 @@ impl StudioTabViewer<'_> {
         });
         let line_count = document.line_count();
         let editor_read_only = document.is_read_only();
+        let editor_font_size = f32::from(self.state.settings.editor_font_size.clamp(10, 32));
         egui::ScrollArea::vertical()
             .id_salt("editor-lines")
             .show(ui, |ui| {
@@ -1596,12 +1712,12 @@ impl StudioTabViewer<'_> {
                             );
                         }
                     });
-                    let mut layouter = syntax_layouter(document.language.clone());
+                    let mut layouter = syntax_layouter(document.language.clone(), editor_font_size);
                     let editor_id =
                         ui.make_persistent_id(("source-editor", &document.relative_path));
                     let mut output = egui::TextEdit::multiline(&mut document.text)
                         .id(editor_id)
-                        .font(egui::TextStyle::Monospace)
+                        .font(egui::FontId::monospace(editor_font_size))
                         .code_editor()
                         .desired_width(f32::INFINITY)
                         .desired_rows(32)
@@ -2110,6 +2226,79 @@ impl StudioTabViewer<'_> {
             ui.label(message);
         }
         ui.separator();
+        ui.heading(if self.state.english {
+            "Appearance and accessibility"
+        } else {
+            "Aspetto e accessibilità"
+        });
+        ui.horizontal(|ui| {
+            ui.label(if self.state.english {
+                "Interface scale"
+            } else {
+                "Scala interfaccia"
+            });
+            egui::ComboBox::from_id_salt("ui-scale")
+                .selected_text(format!("{}%", self.state.settings.ui_scale_percent))
+                .show_ui(ui, |ui| {
+                    for scale in [100, 125, 150, 175, 200] {
+                        ui.selectable_value(
+                            &mut self.state.settings.ui_scale_percent,
+                            scale,
+                            format!("{scale}%"),
+                        );
+                    }
+                });
+        });
+        ui.add(
+            egui::Slider::new(&mut self.state.settings.font_size, 12..=32).text(
+                if self.state.english {
+                    "Interface font"
+                } else {
+                    "Carattere interfaccia"
+                },
+            ),
+        );
+        ui.add(
+            egui::Slider::new(&mut self.state.settings.editor_font_size, 10..=32).text(
+                if self.state.english {
+                    "Editor font"
+                } else {
+                    "Carattere editor"
+                },
+            ),
+        );
+        ui.add(
+            egui::Slider::new(&mut self.state.settings.reader_font_size, 10..=36).text(
+                if self.state.english {
+                    "Reader font"
+                } else {
+                    "Carattere lettore"
+                },
+            ),
+        );
+        ui.checkbox(
+            &mut self.state.settings.high_contrast,
+            if self.state.english {
+                "High contrast text"
+            } else {
+                "Testo ad alto contrasto"
+            },
+        );
+        if ui
+            .button(if self.state.english {
+                "Reset appearance"
+            } else {
+                "Ripristina aspetto"
+            })
+            .clicked()
+        {
+            self.state.settings.ui_scale_percent = default_ui_scale();
+            self.state.settings.font_size = default_font_size();
+            self.state.settings.editor_font_size = default_editor_font_size();
+            self.state.settings.reader_font_size = default_reader_font_size();
+            self.state.settings.high_contrast = false;
+        }
+        ui.separator();
         ui.label(if self.state.english {
             "Parser states"
         } else {
@@ -2128,12 +2317,13 @@ fn metric(ui: &mut egui::Ui, label: &str, value: String) {
 
 fn syntax_layouter(
     language: String,
+    font_size: f32,
 ) -> impl FnMut(&egui::Ui, &dyn egui::TextBuffer, f32) -> Arc<egui::Galley> {
     move |ui, buffer, wrap_width| {
         let text = buffer.as_str();
         let mut job = egui::text::LayoutJob::default();
         let normal = egui::TextFormat {
-            font_id: egui::FontId::monospace(14.0),
+            font_id: egui::FontId::monospace(font_size),
             color: ui.visuals().text_color(),
             ..Default::default()
         };
@@ -2293,5 +2483,39 @@ mod docking_tests {
         sorted.dedup();
         assert_eq!(sorted.len(), Pane::ALL.len());
         assert_eq!(Pane::ALL.len(), 10);
+    }
+
+    #[test]
+    fn appearance_preferences_round_trip_and_old_settings_get_defaults() {
+        let settings = UserSettings {
+            ui_scale_percent: 175,
+            font_size: 24,
+            editor_font_size: 19,
+            reader_font_size: 22,
+            high_contrast: true,
+            ..UserSettings::default()
+        };
+        let encoded = serde_json::to_vec(&settings).unwrap();
+        let decoded: UserSettings = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded.ui_scale_percent, 175);
+        assert_eq!(decoded.font_size, 24);
+        assert_eq!(decoded.editor_font_size, 19);
+        assert_eq!(decoded.reader_font_size, 22);
+        assert!(decoded.high_contrast);
+
+        let old_settings = serde_json::json!({
+            "database_path": "db.sqlite3",
+            "library_root": "library",
+            "workspace_path": "workspace",
+            "excluded_directories": ".git",
+            "excluded_extensions": "exe",
+            "max_text_bytes": 1024
+        });
+        let decoded: UserSettings = serde_json::from_value(old_settings).unwrap();
+        assert_eq!(decoded.ui_scale_percent, 100);
+        assert_eq!(decoded.font_size, 16);
+        assert_eq!(decoded.editor_font_size, 15);
+        assert_eq!(decoded.reader_font_size, 17);
+        assert!(!decoded.high_contrast);
     }
 }

@@ -15,3 +15,5 @@ Workspace browsing canonicalizes the selected root, rejects relative paths that 
 Official-source registry entries are metadata until verified. Local candidate staging checks size, format signature, and SHA256 but does not establish authenticity, license permission, or technical validity. Remote retrieval is not implemented; no network upload or unattended download occurs.
 
 Mixed-newline UTF-8 files are displayed through a normalized in-memory view with editing disabled. A no-op save does not alter original bytes. The user must explicitly choose LF or CRLF conversion before editing; external-change hash checks continue to protect the file.
+
+A4-R2 adds only typed database access to the first indexed reference on a document's current revision; the UI still resolves the persisted label through existing APIs. Reader path resolution stays confined to the configured library root. Accessibility preferences are local UI configuration. No new network client, PDF native runtime, or third-party parser was added in this change.

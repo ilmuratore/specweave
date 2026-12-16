@@ -35,3 +35,9 @@ Shared native application services now back both CLI and GUI, with synthetic app
 - Added traditional File/Edit/View/Project/Windows/Help menus, compact navigation, persistent lazy project tree, manual refresh, and editor-only default dock layout.
 - Mixed newline files can be viewed without altering the source and converted only after explicit LF/CRLF selection. LF, CRLF, CR, BOM, empty, and missing-final-newline behavior is covered by synthetic tests.
 - Do not begin A5 until the maintainer has visually verified navigation, file opening, and menus.
+
+### A4-R2 consolidation and accessibility
+- Library and document Search selection now share a current-revision label/reference route to the Reader; code search opens the editor at the indexed line.
+- Configurable UI scale, interface/editor/reader font sizes, contrast setting and zoom actions are implemented.
+- Graphical PDF pages, advanced syntax highlighting, full dock-geometry persistence, native file dialogs and live rust-analyzer remain PARTIAL pending dependency bootstrap and maintainer acceptance. The text Reader is the explicit PDF fallback.
+- Do not begin A5 before the maintainer completes interactive acceptance of document navigation and appearance controls.

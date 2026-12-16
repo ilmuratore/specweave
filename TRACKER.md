@@ -63,3 +63,11 @@ Local reports, real-library inventory/hashes, test logs, and clean database are 
 - Mixed LF/CRLF/CR UTF-8 files open read-only; original bytes remain unchanged on open and no-op save. Explicit LF/CRLF conversion enables editing. LF, CRLF, CR, UTF-8 BOM, empty files, and missing final newline are tested.
 - Synthetic application-service test opens Rust, TOML, and Markdown. Pane close/reopen/no-duplicate tests remain passing. No test writes to Torven or production data.
 - **Pending maintainer acceptance:** visual verification of navigation, file opening, and menus is required before A5. A5 was not started.
+
+## A4-R2 IDE consolidation, accessibility and reader — PARTIAL; maintainer interaction pending
+- Verified current baseline before changes: branch `a2/native-knowledge-engine`, HEAD `542993daeb24692366db177f239e80846d386ab1`; preserved existing untracked A3/A4 reports and `docs/development/`.
+- Added `StudioApplication::first_document_reference` for current-revision label resolution. Library selection and document search now activate Reader; code search selection opens the matching workspace file and navigates to its recorded line. A synthetic E2E assertion checks stable label, revision and SHA correspondence.
+- Added persistent appearance settings for 100/125/150/175/200% UI scale, interface/editor/reader font sizes and high-contrast text, plus View zoom menu actions and keyboard shortcuts.
+- **PARTIAL:** PDF graphical rendering, advanced syntax highlighting, full `egui_dock` geometry serialization, native file/folder dialogs, and real rust-analyzer operation require bootstrap dependencies not in `.vendor`. A direct offline probe of `egui_dock/serde` failed on missing transitive package `enumn` (required by `accesskit 0.25.2`). The existing indexed-text Reader remains the explicit PDF fallback. No new dependency was installed or declared.
+- Bootstrap candidates, feature/MSRV/license checks and maintainer PowerShell commands are recorded in `A4-R2-REPORT.md`. `rust-analyzer` component is absent; the integration test remains ignored pending a real tool.
+- Automated checks on this Windows host with vendored dependencies: fmt, offline locked Clippy, tests, Debug build, Release build and `git diff --check` PASS; 39 passed, 1 ignored. GUI interaction was not exercised; maintainer visual acceptance remains pending. No A5 work started.

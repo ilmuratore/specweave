@@ -8,6 +8,9 @@ pub enum MenuAction {
     Replace,
     GoToLine,
     ResetLayout,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
     RefreshExplorer,
     IndexWorkspace,
     About,
@@ -88,6 +91,40 @@ pub fn show(ui: &mut eframe::egui::Ui, english: bool) -> Vec<MenuAction> {
             }
         });
         ui.menu_button(if english { "View" } else { "Visualizza" }, |ui| {
+            if ui
+                .button(if english {
+                    "Zoom in  Ctrl++"
+                } else {
+                    "Ingrandisci  Ctrl++"
+                })
+                .clicked()
+            {
+                actions.push(MenuAction::ZoomIn);
+                ui.close();
+            }
+            if ui
+                .button(if english {
+                    "Zoom out  Ctrl+-"
+                } else {
+                    "Riduci  Ctrl+-"
+                })
+                .clicked()
+            {
+                actions.push(MenuAction::ZoomOut);
+                ui.close();
+            }
+            if ui
+                .button(if english {
+                    "Reset zoom  Ctrl+0"
+                } else {
+                    "Ripristina zoom  Ctrl+0"
+                })
+                .clicked()
+            {
+                actions.push(MenuAction::ZoomReset);
+                ui.close();
+            }
+            ui.separator();
             if ui
                 .button(if english {
                     "Reset default layout"

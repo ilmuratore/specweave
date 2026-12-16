@@ -101,6 +101,13 @@ fn application_services_cover_index_search_reference_revisions_and_archives() {
     let hits = application.search("INVLPGB", 10).unwrap();
     assert_eq!(hits.len(), 1);
     let hit = &hits[0];
+    let library_reference = application
+        .first_document_reference(&hit.document_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(library_reference.stable_label, hit.stable_label);
+    assert_eq!(library_reference.sha256, hit.sha256);
+    assert_eq!(library_reference.revision, hit.revision);
     let view = application
         .resolve_label(&hit.stable_label)
         .unwrap()

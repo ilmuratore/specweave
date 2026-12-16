@@ -4,6 +4,7 @@
 /.cargo-home/
 /cargo-home/
 /.vendor/
+/.vendor-*/
 /.dependency-bootstrap/
 /.cargo/config.toml
 /data/
