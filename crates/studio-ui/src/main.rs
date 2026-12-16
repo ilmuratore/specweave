@@ -5,13 +5,16 @@ use std::{
     fs::OpenOptions,
     io::Write,
     path::{Path, PathBuf},
+    sync::Arc,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
 };
 use studio_app::{
     CancellationToken, DEFAULT_MAX_TEXT_BYTES, IndexOperationReport, IndexProgress,
-    InventorySummary, ScanConfig, SearchHit, StudioApplication, WorkspaceStatus,
+    InventorySummary, OfficialSource, ScanConfig, SearchHit, SourceScope, SourceStatus,
+    StudioApplication, WorkspaceStatus,
 };
+use studio_editor::{DEFAULT_MAX_EDITOR_BYTES, EditorDocument, EntryKind, WorkspaceEntry};
 
 fn main() -> eframe::Result {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
@@ -43,7 +46,7 @@ fn main() -> eframe::Result {
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 enum Pane {
     Dashboard,
     Library,
@@ -51,20 +54,24 @@ enum Pane {
     Reader,
     Archives,
     Workspace,
+    Editor,
     Tasks,
     Settings,
+    Sources,
 }
 
 impl Pane {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::Dashboard,
         Self::Library,
         Self::Search,
         Self::Reader,
         Self::Archives,
         Self::Workspace,
+        Self::Editor,
         Self::Tasks,
         Self::Settings,
+        Self::Sources,
     ];
 
     fn title(self, english: bool) -> &'static str {
@@ -75,16 +82,20 @@ impl Pane {
             (Self::Reader, false) => "Lettore",
             (Self::Archives, false) => "Archivi",
             (Self::Workspace, false) => "Workspace",
+            (Self::Editor, false) => "Editor",
             (Self::Tasks, false) => "Attivita",
             (Self::Settings, false) => "Impostazioni",
+            (Self::Sources, false) => "Fonti ufficiali",
             (Self::Dashboard, true) => "Dashboard",
             (Self::Library, true) => "Library",
             (Self::Search, true) => "Search",
             (Self::Reader, true) => "Reader",
             (Self::Archives, true) => "Archives",
             (Self::Workspace, true) => "Workspace",
+            (Self::Editor, true) => "Editor",
             (Self::Tasks, true) => "Tasks",
             (Self::Settings, true) => "Settings",
+            (Self::Sources, true) => "Sources",
         }
     }
 }
@@ -94,12 +105,27 @@ struct UserSettings {
     database_path: String,
     library_root: String,
     workspace_path: String,
+    #[serde(default = "default_exclusion_text")]
+    excluded_directories: String,
+    #[serde(default = "default_exclusion_extensions")]
+    excluded_extensions: String,
     #[serde(default = "default_max_text_bytes")]
     max_text_bytes: u64,
+    #[serde(default)]
+    dock_layout: Option<Vec<Pane>>,
+    #[serde(default)]
+    source_registry_path: String,
 }
 
 fn default_max_text_bytes() -> u64 {
     DEFAULT_MAX_TEXT_BYTES
+}
+
+fn default_exclusion_text() -> String {
+    ".git,target,node_modules,.cache,dist,build,out,bin,obj,.vendor".into()
+}
+fn default_exclusion_extensions() -> String {
+    "exe,dll,sys,so,dylib,obj,lib,pdb,class,jar,bin,elf,pe".into()
 }
 
 impl Default for UserSettings {
@@ -117,7 +143,17 @@ impl Default for UserSettings {
             library_root: std::env::var("SPECWEAVE_LIBRARY")
                 .unwrap_or_else(|_| root.join("data/library").to_string_lossy().into_owned()),
             workspace_path: String::new(),
+            excluded_directories: default_exclusion_text(),
+            excluded_extensions: default_exclusion_extensions(),
             max_text_bytes: DEFAULT_MAX_TEXT_BYTES,
+            dock_layout: None,
+            source_registry_path: std::env::current_exe()
+                .ok()
+                .and_then(|path| path.parent().map(Path::to_path_buf))
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("config/official-sources.json")
+                .to_string_lossy()
+                .into_owned(),
         }
     }
 }
@@ -150,6 +186,33 @@ struct StudioState {
     scan_report: Option<IndexOperationReport>,
     scan_error: Option<String>,
     settings_message: Option<String>,
+    workspace_entries: Vec<WorkspaceEntry>,
+    workspace_directory: PathBuf,
+    editor_documents: Vec<EditorDocument>,
+    active_editor: Option<usize>,
+    pending_close_editor: Option<usize>,
+    editor_error: Option<String>,
+    editor_find: String,
+    editor_replace: String,
+    editor_goto_line: String,
+    editor_selection_query: String,
+    goto_offset: Option<usize>,
+    requested_pane: Option<Pane>,
+    editor_position: Option<(usize, usize)>,
+    source_id: String,
+    source_producer: String,
+    source_category: String,
+    source_architecture: String,
+    source_publication_url: String,
+    source_download_url: String,
+    source_document_id: String,
+    source_revision: String,
+    source_publication_date: String,
+    source_license: String,
+    source_restrictions: String,
+    source_scope: SourceScope,
+    source_candidate_path: String,
+    source_message: Option<String>,
 }
 
 impl StudioApp {
@@ -174,22 +237,213 @@ impl StudioApp {
                 scan_report: None,
                 scan_error: None,
                 settings_message: None,
+                workspace_entries: Vec::new(),
+                workspace_directory: PathBuf::new(),
+                editor_documents: Vec::new(),
+                active_editor: None,
+                pending_close_editor: None,
+                editor_error: None,
+                editor_find: String::new(),
+                editor_replace: String::new(),
+                editor_goto_line: String::new(),
+                editor_selection_query: String::new(),
+                goto_offset: None,
+                requested_pane: None,
+                editor_position: None,
+                source_id: String::new(),
+                source_producer: String::new(),
+                source_category: String::new(),
+                source_architecture: String::new(),
+                source_publication_url: String::new(),
+                source_download_url: String::new(),
+                source_document_id: String::new(),
+                source_revision: String::new(),
+                source_publication_date: String::new(),
+                source_license: String::new(),
+                source_restrictions: String::new(),
+                source_scope: SourceScope::Library,
+                source_candidate_path: String::new(),
+                source_message: None,
             },
             dock: DockState::new(Pane::ALL.to_vec()),
         };
         app.state.load_settings();
+        app.restore_layout();
         app.state.connect_database();
         app
     }
 
     fn nav(&mut self, pane: Pane) {
-        if let Some(path) = self.dock.find_tab(&pane) {
-            let _ = self.dock.set_active_tab(path);
+        activate_or_reopen(&mut self.dock, pane);
+    }
+
+    fn restore_layout(&mut self) {
+        if let Some(layout) = &self.state.settings.dock_layout {
+            let mut unique = Vec::new();
+            for pane in layout {
+                if !unique.contains(pane) {
+                    unique.push(*pane);
+                }
+            }
+            self.dock = DockState::new(unique);
+            return;
         }
+        self.dock = DockState::new(Pane::ALL.to_vec());
+    }
+
+    fn reset_layout(&mut self) {
+        self.dock = DockState::new(Pane::ALL.to_vec());
+        self.state.settings.dock_layout = Some(Pane::ALL.to_vec());
+        self.state.save_settings();
     }
 }
 
+fn activate_or_reopen(dock: &mut DockState<Pane>, pane: Pane) {
+    if let Some(path) = dock.find_tab(&pane) {
+        let _ = dock.set_active_tab(path);
+    } else {
+        dock.push_to_focused_leaf(pane);
+    }
+}
+
+fn persisted_panes(dock: &DockState<Pane>) -> Vec<Pane> {
+    let mut panes = Vec::new();
+    for (_, pane) in dock.iter_all_tabs() {
+        if !panes.contains(pane) {
+            panes.push(*pane);
+        }
+    }
+    panes
+}
+
+fn configured_exclusions(value: &str) -> Vec<String> {
+    let mut names: Vec<String> = [
+        ".git",
+        "target",
+        ".specweave",
+        "node_modules",
+        "__pycache__",
+        "_audit",
+        "audit",
+        "reports",
+        "logs",
+        "cache",
+        "backups",
+        "downloads",
+        "quarantine",
+        ".vendor",
+        ".dependency-bootstrap",
+        "dist",
+        "build",
+        "bin",
+        "obj",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    names.extend(
+        value
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned),
+    );
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn nonempty_option(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn configured_extensions(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|extension| !extension.is_empty())
+        .map(|extension| extension.trim_start_matches('.').to_ascii_lowercase())
+        .collect()
+}
+
 impl StudioState {
+    fn open_editor_file(&mut self, relative: &Path) {
+        if let Some(index) = self
+            .editor_documents
+            .iter()
+            .position(|document| document.relative_path == relative)
+        {
+            self.active_editor = Some(index);
+            self.requested_pane = Some(Pane::Editor);
+            return;
+        }
+        match StudioApplication::default().open_workspace_file(
+            &self.settings.workspace_path,
+            relative,
+            configured_exclusions(&self.settings.excluded_directories),
+            configured_extensions(&self.settings.excluded_extensions),
+            DEFAULT_MAX_EDITOR_BYTES,
+        ) {
+            Ok(document) => {
+                self.editor_documents.push(document);
+                self.active_editor = Some(self.editor_documents.len() - 1);
+                self.editor_error = None;
+                self.requested_pane = Some(Pane::Editor);
+            }
+            Err(error) => self.editor_error = Some(error.to_string()),
+        }
+    }
+
+    fn open_search_hit(&mut self, hit: &SearchHit) {
+        if hit.source_type == "SOURCE_CODE" {
+            match StudioApplication::workspace_identity(&self.settings.workspace_path) {
+                Ok(identity) if identity == hit.library_id => {}
+                Ok(_) => {
+                    self.editor_error =
+                        Some("Il risultato appartiene a un altro workspace.".into());
+                    return;
+                }
+                Err(error) => {
+                    self.editor_error = Some(error.to_string());
+                    return;
+                }
+            }
+        }
+        self.open_editor_file(Path::new(&hit.path));
+        if hit.source_type == "SOURCE_CODE"
+            && let Some(line) = hit
+                .locator
+                .split("#lines:")
+                .nth(1)
+                .and_then(|value| value.split(['-', '#']).next())
+                .and_then(|value| value.parse::<usize>().ok())
+            && let Some(document) = self
+                .active_editor
+                .and_then(|index| self.editor_documents.get(index))
+        {
+            self.goto_offset = document.offset_of_line(line).ok();
+        }
+    }
+
+    fn reload_workspace_entries(&mut self) {
+        match StudioApplication::default().explore_workspace(
+            &self.settings.workspace_path,
+            &self.workspace_directory,
+            configured_exclusions(&self.settings.excluded_directories),
+            configured_extensions(&self.settings.excluded_extensions),
+        ) {
+            Ok(entries) => {
+                self.workspace_entries = entries;
+                self.workspace_error = None;
+            }
+            Err(error) => {
+                self.workspace_entries.clear();
+                self.workspace_error = Some(error.to_string());
+            }
+        }
+    }
+
     fn settings_path(&self) -> PathBuf {
         std::env::current_exe()
             .ok()
@@ -297,7 +551,7 @@ impl StudioState {
             self.database_error = Some("Nessun database Studio connesso".into());
             return;
         };
-        match application.search(&self.query, 100) {
+        match application.search_all(&self.query, 100) {
             Ok(results) => {
                 self.results = results;
                 self.database_error = None;
@@ -317,6 +571,35 @@ impl StudioState {
     }
 
     fn start_scan(&mut self) {
+        let root = PathBuf::from(&self.settings.library_root);
+        let cache = std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("data/cache/library-scan.json");
+        self.start_index(root, "local-library".into(), cache, false);
+    }
+
+    fn start_workspace_index(&mut self) {
+        match StudioApplication::workspace_identity(&self.settings.workspace_path) {
+            Ok(identity) => {
+                let cache = std::env::current_exe()
+                    .ok()
+                    .and_then(|path| path.parent().map(Path::to_path_buf))
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join(format!("data/cache/{identity}-scan.json"));
+                self.start_index(
+                    PathBuf::from(&self.settings.workspace_path),
+                    identity,
+                    cache,
+                    true,
+                );
+            }
+            Err(error) => self.scan_error = Some(error.to_string()),
+        }
+    }
+
+    fn start_index(&mut self, root: PathBuf, namespace: String, cache: PathBuf, workspace: bool) {
         if self.scan_receiver.is_some() {
             return;
         }
@@ -325,16 +608,16 @@ impl StudioState {
                 Some("Connect a valid native Studio database before indexing.".into());
             return;
         }
-        let root = PathBuf::from(&self.settings.library_root);
-        let cache = std::env::current_exe()
-            .ok()
-            .and_then(|path| path.parent().map(Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("data/cache/library-scan.json");
         let mut config = ScanConfig::new(root, cache);
         config.max_text_bytes = self.settings.max_text_bytes;
+        config
+            .excluded_directories
+            .extend(configured_exclusions(&self.settings.excluded_directories));
+        config
+            .excluded_extensions
+            .extend(configured_extensions(&self.settings.excluded_extensions));
         let database_path = PathBuf::from(&self.settings.database_path);
-        let library_id = "local-library".to_owned();
+        let library_id = namespace;
         let cancellation = CancellationToken::default();
         let worker_token = cancellation.clone();
         let (sender, receiver) = mpsc::channel();
@@ -343,7 +626,7 @@ impl StudioState {
             .spawn(move || {
                 let report = StudioApplication::connect(&database_path)
                     .and_then(|application| {
-                        application.index_library(&config, &library_id, &worker_token, |progress| {
+                        let run_index = |progress| {
                             if sender
                                 .send(ScanMessage {
                                     progress: Some(progress),
@@ -353,7 +636,22 @@ impl StudioState {
                             {
                                 worker_token.cancel();
                             }
-                        })
+                        };
+                        if workspace {
+                            application.index_workspace(
+                                &library_id,
+                                &config,
+                                &worker_token,
+                                run_index,
+                            )
+                        } else {
+                            application.index_library(
+                                &config,
+                                &library_id,
+                                &worker_token,
+                                run_index,
+                            )
+                        }
                     })
                     .map_err(|error| error.to_string());
                 let _ = sender.send(ScanMessage {
@@ -463,6 +761,34 @@ impl eframe::App for StudioApp {
         let context = ui.ctx().clone();
         self.state.poll_scan(&context);
         self.state.top_bar(ui);
+        egui::Panel::bottom("studio-status").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.small(format!("Workspace: {}", self.state.settings.workspace_path));
+                if let Some(workspace) = &self.state.workspace {
+                    ui.separator();
+                    ui.small(format!("{} · {}", workspace.branch, workspace.head_sha));
+                }
+                if let Some(index) = self
+                    .state
+                    .active_editor
+                    .and_then(|index| self.state.editor_documents.get(index))
+                {
+                    ui.separator();
+                    ui.small(&index.language);
+                }
+                if let Some((line, column)) = self.state.editor_position {
+                    ui.separator();
+                    ui.small(format!("Ln {line}, Col {column}"));
+                }
+                if let Some(active) = self.state.scan_progress.as_ref() {
+                    ui.separator();
+                    ui.small(format!(
+                        "Indexing {:?}: {}/{}",
+                        active.phase, active.completed, active.total
+                    ));
+                }
+            });
+        });
         egui::Panel::left("navigation")
             .resizable(true)
             .default_size(190.0)
@@ -477,6 +803,16 @@ impl eframe::App for StudioApp {
                         self.nav(pane);
                     }
                 }
+                if ui
+                    .button(if self.state.english {
+                        "Reset layout"
+                    } else {
+                        "Ripristina layout predefinito"
+                    })
+                    .clicked()
+                {
+                    self.reset_layout();
+                }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.label("0.1.0-alpha - local-first");
                 });
@@ -486,6 +822,14 @@ impl eframe::App for StudioApp {
             let mut viewer = StudioTabViewer { state };
             DockArea::new(dock).show_inside(ui, &mut viewer);
         });
+        if let Some(pane) = self.state.requested_pane.take() {
+            self.nav(pane);
+        }
+        let layout = persisted_panes(&self.dock);
+        if self.state.settings.dock_layout.as_ref() != Some(&layout) {
+            self.state.settings.dock_layout = Some(layout);
+            self.state.save_settings();
+        }
     }
 }
 
@@ -497,7 +841,7 @@ impl TabViewer for StudioTabViewer<'_> {
     type Tab = Pane;
 
     fn id(&mut self, tab: &mut Self::Tab) -> egui::Id {
-        egui::Id::unique(tab)
+        egui::Id::unique(("functional-pane", *tab))
     }
 
     fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
@@ -512,9 +856,15 @@ impl TabViewer for StudioTabViewer<'_> {
             Pane::Reader => self.reader(ui),
             Pane::Archives => self.archives(ui),
             Pane::Workspace => self.workspace(ui),
+            Pane::Editor => self.editor(ui),
             Pane::Tasks => self.tasks(ui),
             Pane::Settings => self.settings(ui),
+            Pane::Sources => self.sources(ui),
         }
+    }
+
+    fn is_closeable(&self, _tab: &Self::Tab) -> bool {
+        true
     }
 }
 
@@ -650,17 +1000,21 @@ impl StudioTabViewer<'_> {
         });
         egui::ScrollArea::vertical().show(ui, |ui| {
             for hit in self.state.results.clone() {
-                let label = format!("{}  |  {}  |  {}", hit.title, hit.locator, hit.stable_label);
-                if ui
-                    .selectable_label(
-                        self.state
-                            .selected
-                            .as_ref()
-                            .is_some_and(|item| item.stable_label == hit.stable_label),
-                        label,
-                    )
-                    .clicked()
-                {
+                let label = format!(
+                    "[{}] {}  |  {}  |  {}",
+                    hit.source_type, hit.title, hit.locator, hit.stable_label
+                );
+                let response = ui.selectable_label(
+                    self.state
+                        .selected
+                        .as_ref()
+                        .is_some_and(|item| item.stable_label == hit.stable_label),
+                    label,
+                );
+                if response.clicked() {
+                    if response.double_clicked() && hit.source_type == "SOURCE_CODE" {
+                        self.state.open_search_hit(&hit);
+                    }
                     self.state.selected = Some(hit);
                 }
             }
@@ -683,7 +1037,7 @@ impl StudioTabViewer<'_> {
         } else {
             "Lettore dei riferimenti"
         });
-        let Some(hit) = &self.state.selected else {
+        let Some(hit) = self.state.selected.clone() else {
             ui.label(if self.state.english {
                 "Select a search result to inspect its source reference."
             } else {
@@ -702,6 +1056,17 @@ impl StudioTabViewer<'_> {
             hit.sha256.as_deref().unwrap_or("UNKNOWN")
         ));
         ui.monospace(format!("Label: {}", hit.stable_label));
+        if hit.source_type == "SOURCE_CODE"
+            && ui
+                .button(if self.state.english {
+                    "Open source in editor"
+                } else {
+                    "Apri sorgente nell'editor"
+                })
+                .clicked()
+        {
+            self.state.open_search_hit(&hit);
+        }
         if let Some(application) = &self.state.application {
             match application.resolve_label(&hit.stable_label) {
                 Ok(Some(document)) => {
@@ -789,7 +1154,79 @@ impl StudioTabViewer<'_> {
             {
                 self.state.inspect_workspace();
             }
+            if ui
+                .button(if self.state.english {
+                    "Load workspace"
+                } else {
+                    "Carica workspace"
+                })
+                .clicked()
+            {
+                self.state.workspace_directory.clear();
+                self.state.reload_workspace_entries();
+                self.state.inspect_workspace();
+                self.state.save_settings();
+            }
+            if ui
+                .button(if self.state.english {
+                    "Index sources"
+                } else {
+                    "Indicizza sorgenti"
+                })
+                .clicked()
+            {
+                self.state.start_workspace_index();
+            }
         });
+        ui.label(if self.state.english {
+            "Local path"
+        } else {
+            "Percorso locale"
+        });
+        ui.weak(if self.state.english {
+            "Remote URL is separate Git metadata; it is not used as a local path."
+        } else {
+            "L'URL remoto e metadato Git separato; non viene usato come percorso locale."
+        });
+        ui.horizontal(|ui| {
+            if !self.state.workspace_directory.as_os_str().is_empty() && ui.button("⬆").clicked()
+            {
+                self.state.workspace_directory.pop();
+                self.state.reload_workspace_entries();
+            }
+            ui.monospace(if self.state.workspace_directory.as_os_str().is_empty() {
+                ".".into()
+            } else {
+                self.state.workspace_directory.display().to_string()
+            });
+        });
+        for entry in self.state.workspace_entries.clone() {
+            match entry.kind {
+                EntryKind::Directory => {
+                    if ui.button(format!("📁 {}", entry.name)).clicked() {
+                        self.state.workspace_directory = entry.relative_path;
+                        self.state.reload_workspace_entries();
+                    }
+                }
+                EntryKind::File => {
+                    let response = ui.selectable_label(
+                        false,
+                        format!(
+                            "{}  {}",
+                            if entry.name.ends_with(".rs") {
+                                "🦀"
+                            } else {
+                                "📄"
+                            },
+                            entry.name
+                        ),
+                    );
+                    if response.double_clicked() {
+                        self.state.open_editor_file(&entry.relative_path);
+                    }
+                }
+            }
+        }
         if let Some(error) = &self.state.workspace_error {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
@@ -810,6 +1247,259 @@ impl StudioTabViewer<'_> {
             for path in &workspace.untracked {
                 ui.label(format!("Untracked: {path}"));
             }
+        }
+    }
+
+    fn editor(&mut self, ui: &mut egui::Ui) {
+        ui.heading(if self.state.english {
+            "Code editor"
+        } else {
+            "Editor di codice"
+        });
+        if let Some(error) = &self.state.editor_error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
+        if self.state.editor_documents.is_empty() {
+            ui.label(if self.state.english {
+                "Open a file from the workspace explorer."
+            } else {
+                "Apri un file dall'esploratore del workspace."
+            });
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            for index in 0..self.state.editor_documents.len() {
+                let document = &self.state.editor_documents[index];
+                let mut title = document
+                    .relative_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                if document.is_dirty() {
+                    title.push('●');
+                }
+                if ui
+                    .selectable_label(self.state.active_editor == Some(index), title)
+                    .clicked()
+                {
+                    self.state.active_editor = Some(index);
+                }
+                if ui.small_button("×").on_hover_text("Close tab").clicked() {
+                    if document.is_dirty() {
+                        self.state.pending_close_editor = Some(index);
+                    } else {
+                        self.close_editor_tab(index);
+                    }
+                }
+            }
+        });
+        let Some(index) = self
+            .state
+            .active_editor
+            .filter(|index| *index < self.state.editor_documents.len())
+        else {
+            return;
+        };
+        let mut save_requested =
+            ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::S));
+        let document = &mut self.state.editor_documents[index];
+        if document.has_external_change() {
+            ui.colored_label(egui::Color32::YELLOW, if self.state.english { "File changed outside the editor. Saving is disabled until you reopen it." } else { "File modificato esternamente. Salvataggio rifiutato; riapri il file per acquisire le modifiche." });
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .button(if self.state.english {
+                    "Save (Ctrl+S)"
+                } else {
+                    "Salva (Ctrl+S)"
+                })
+                .clicked()
+            {
+                save_requested = true;
+            }
+            ui.label(format!(
+                "{} · {} lines",
+                document.language,
+                document.line_count()
+            ));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Find");
+            ui.add_sized(
+                [150.0, 24.0],
+                egui::TextEdit::singleline(&mut self.state.editor_find),
+            );
+            if ui.button("Next").clicked() {
+                self.state.editor_selection_query = self.state.editor_find.clone();
+                let from = self.state.goto_offset.unwrap_or(0);
+                self.state.goto_offset = document
+                    .find(&self.state.editor_find, from.saturating_add(1))
+                    .or_else(|| document.find(&self.state.editor_find, 0));
+            }
+            ui.label("Replace");
+            ui.add_sized(
+                [150.0, 24.0],
+                egui::TextEdit::singleline(&mut self.state.editor_replace),
+            );
+            if ui.button("Replace all").clicked() {
+                document.replace_all(&self.state.editor_find, &self.state.editor_replace);
+            }
+            ui.label("Go to line");
+            ui.add_sized(
+                [60.0, 24.0],
+                egui::TextEdit::singleline(&mut self.state.editor_goto_line),
+            );
+            if ui.button("Go").clicked()
+                && let Ok(line) = self.state.editor_goto_line.parse::<usize>()
+            {
+                match document.offset_of_line(line) {
+                    Ok(offset) => self.state.goto_offset = Some(offset),
+                    Err(error) => self.state.editor_error = Some(error.to_string()),
+                }
+            }
+        });
+        let line_count = document.line_count();
+        egui::ScrollArea::vertical()
+            .id_salt("editor-lines")
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        for line in 1..=line_count {
+                            ui.monospace(
+                                egui::RichText::new(line.to_string()).color(egui::Color32::GRAY),
+                            );
+                        }
+                    });
+                    let mut layouter = syntax_layouter(document.language.clone());
+                    let editor_id =
+                        ui.make_persistent_id(("source-editor", &document.relative_path));
+                    let mut output = egui::TextEdit::multiline(&mut document.text)
+                        .id(editor_id)
+                        .font(egui::TextStyle::Monospace)
+                        .code_editor()
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(32)
+                        .layouter(&mut layouter)
+                        .show(ui);
+                    if let Some(byte_offset) = self.state.goto_offset.take() {
+                        let char_offset = document
+                            .text
+                            .get(..byte_offset)
+                            .unwrap_or("")
+                            .chars()
+                            .count();
+                        let cursor = egui::text::CCursor::new(char_offset);
+                        output
+                            .state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::one(cursor)));
+                        output.state.store(ui.ctx(), editor_id);
+                        output.response.request_focus();
+                    }
+                    if let Some(range) = output.cursor_range {
+                        let cursor: usize = range.primary.index.into();
+                        let before: String = document.text.chars().take(cursor).collect();
+                        self.state.editor_position = Some((
+                            before.matches('\n').count() + 1,
+                            before
+                                .rsplit('\n')
+                                .next()
+                                .unwrap_or_default()
+                                .chars()
+                                .count()
+                                + 1,
+                        ));
+                        let range = range.as_sorted_char_range();
+                        let start: usize = range.start.into();
+                        let end: usize = range.end.into();
+                        let selected: String = document
+                            .text
+                            .chars()
+                            .skip(start)
+                            .take(end.saturating_sub(start))
+                            .collect();
+                        if !selected.trim().is_empty() {
+                            self.state.editor_selection_query = selected;
+                        }
+                    }
+                });
+            });
+        if save_requested {
+            match document.save() {
+                Ok(()) => self.state.editor_error = None,
+                Err(error) => self.state.editor_error = Some(error.to_string()),
+            }
+        }
+        if !self.state.editor_selection_query.is_empty() {
+            ui.label(format!(
+                "Selected-text documentation query: {}",
+                self.state.editor_selection_query
+            ));
+            if ui
+                .button(if self.state.english {
+                    "Search technical references"
+                } else {
+                    "Cerca riferimenti tecnici"
+                })
+                .clicked()
+            {
+                self.state.query = self.state.editor_selection_query.clone();
+                self.state.run_search();
+                self.state.requested_pane = Some(Pane::Search);
+            }
+        }
+        if let Some(close_index) = self.state.pending_close_editor {
+            let mut choice: Option<Option<bool>> = None;
+            egui::Window::new(if self.state.english {
+                "Unsaved changes"
+            } else {
+                "Modifiche non salvate"
+            })
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                ui.label(if self.state.english {
+                    "Save changes before closing this tab?"
+                } else {
+                    "Salvare le modifiche prima di chiudere la scheda?"
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        choice = Some(Some(true));
+                    }
+                    if ui.button("Discard").clicked() {
+                        choice = Some(Some(false));
+                    }
+                    if ui.button("Cancel").clicked() {
+                        choice = Some(None);
+                    }
+                });
+            });
+            if let Some(choice) = choice {
+                self.state.pending_close_editor = None;
+                if choice == Some(true) {
+                    if let Some(document) = self.state.editor_documents.get_mut(close_index) {
+                        match document.save() {
+                            Ok(()) => self.close_editor_tab(close_index),
+                            Err(error) => self.state.editor_error = Some(error.to_string()),
+                        }
+                    }
+                } else if choice == Some(false) {
+                    self.close_editor_tab(close_index);
+                }
+            }
+        }
+    }
+
+    fn close_editor_tab(&mut self, index: usize) {
+        if index < self.state.editor_documents.len() {
+            self.state.editor_documents.remove(index);
+            self.state.active_editor = if self.state.editor_documents.is_empty() {
+                None
+            } else {
+                Some(index.min(self.state.editor_documents.len() - 1))
+            };
         }
     }
 
@@ -877,6 +1567,222 @@ impl StudioTabViewer<'_> {
         }
     }
 
+    fn sources(&mut self, ui: &mut egui::Ui) {
+        ui.heading(if self.state.english {
+            "Official sources and updates"
+        } else {
+            "Fonti ufficiali e aggiornamenti"
+        });
+        ui.label(if self.state.english { "HTTPS verification and downloading are UNSUPPORTED in this build because no HTTP/TLS client is available in the locked vendor set. Registered sources remain UNVERIFIED." } else { "Verifica HTTPS e download UNSUPPORTED in questa build: il vendor bloccato non contiene un client HTTP/TLS. Le fonti registrate restano UNVERIFIED." });
+        path_setting(
+            ui,
+            if self.state.english {
+                "Registry"
+            } else {
+                "Registro"
+            },
+            &mut self.state.settings.source_registry_path,
+        );
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("ID");
+            ui.text_edit_singleline(&mut self.state.source_id);
+            ui.label(if self.state.english {
+                "Producer"
+            } else {
+                "Ente"
+            });
+            ui.text_edit_singleline(&mut self.state.source_producer);
+        });
+        ui.horizontal(|ui| {
+            ui.label(if self.state.english {
+                "Category"
+            } else {
+                "Categoria"
+            });
+            ui.text_edit_singleline(&mut self.state.source_category);
+            ui.label("Architecture");
+            ui.text_edit_singleline(&mut self.state.source_architecture);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Official publication URL");
+            ui.text_edit_singleline(&mut self.state.source_publication_url);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Download URL");
+            ui.text_edit_singleline(&mut self.state.source_download_url);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Document ID");
+            ui.text_edit_singleline(&mut self.state.source_document_id);
+            ui.label("Revision");
+            ui.text_edit_singleline(&mut self.state.source_revision);
+            ui.label("Publication date");
+            ui.text_edit_singleline(&mut self.state.source_publication_date);
+        });
+        ui.horizontal(|ui| {
+            ui.label("License");
+            ui.text_edit_singleline(&mut self.state.source_license);
+            ui.label("Restrictions");
+            ui.text_edit_singleline(&mut self.state.source_restrictions);
+        });
+        ui.horizontal(|ui| {
+            ui.selectable_value(
+                &mut self.state.source_scope,
+                SourceScope::Library,
+                if self.state.english {
+                    "Library"
+                } else {
+                    "Biblioteca"
+                },
+            );
+            ui.selectable_value(
+                &mut self.state.source_scope,
+                SourceScope::Workspace,
+                "Workspace",
+            );
+        });
+        if ui
+            .button(if self.state.english {
+                "Register source"
+            } else {
+                "Registra fonte"
+            })
+            .clicked()
+        {
+            let source = OfficialSource {
+                id: self.state.source_id.trim().to_owned(),
+                producer: self.state.source_producer.trim().to_owned(),
+                category: self.state.source_category.trim().to_owned(),
+                architecture: self.state.source_architecture.trim().to_owned(),
+                publication_url: self.state.source_publication_url.trim().to_owned(),
+                download_url: if self.state.source_download_url.trim().is_empty() {
+                    None
+                } else {
+                    Some(self.state.source_download_url.trim().to_owned())
+                },
+                document_id: nonempty_option(&self.state.source_document_id),
+                revision: nonempty_option(&self.state.source_revision),
+                publication_date: nonempty_option(&self.state.source_publication_date),
+                sha256: None,
+                etag: None,
+                last_modified: None,
+                last_checked_unix: None,
+                license: nonempty_option(&self.state.source_license),
+                restrictions: nonempty_option(&self.state.source_restrictions),
+                authenticity_status: SourceStatus::Unverified,
+                update_status: SourceStatus::Unverified,
+                scope: self.state.source_scope,
+                last_error: None,
+            };
+            match StudioApplication::register_official_source(
+                &self.state.settings.source_registry_path,
+                source,
+            ) {
+                Ok(()) => {
+                    self.state.source_message = Some(
+                        if self.state.english {
+                            "Source registered as UNVERIFIED."
+                        } else {
+                            "Fonte registrata come UNVERIFIED."
+                        }
+                        .into(),
+                    );
+                    self.state.save_settings();
+                }
+                Err(error) => self.state.source_message = Some(error.to_string()),
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label(if self.state.english {
+                "Local candidate path"
+            } else {
+                "Percorso candidato locale"
+            });
+            ui.text_edit_singleline(&mut self.state.source_candidate_path);
+        });
+        if ui
+            .button(if self.state.english {
+                "Stage candidate for selected source"
+            } else {
+                "Prepara candidato per la fonte"
+            })
+            .clicked()
+        {
+            let root = std::env::current_exe()
+                .ok()
+                .and_then(|path| path.parent().map(Path::to_path_buf))
+                .unwrap_or_else(|| PathBuf::from("."));
+            match StudioApplication::stage_official_candidate(
+                &self.state.settings.source_registry_path,
+                self.state.source_id.trim(),
+                Path::new(&self.state.source_candidate_path),
+                &root.join("data/downloads/staging"),
+                512 * 1024 * 1024,
+            ) {
+                Ok(candidate) => {
+                    self.state.source_message = Some(format!(
+                        "Staged {} bytes, SHA256 {}. Integrity VERIFIED; authenticity UNVERIFIED. Not activated or indexed.",
+                        candidate.size_bytes, candidate.sha256
+                    ))
+                }
+                Err(error) => self.state.source_message = Some(error.to_string()),
+            }
+        }
+        if ui
+            .button(if self.state.english {
+                "Check selected source"
+            } else {
+                "Verifica fonte selezionata"
+            })
+            .clicked()
+        {
+            self.state.source_message = Some(
+                match StudioApplication::check_official_source(
+                    &self.state.settings.source_registry_path,
+                    self.state.source_id.trim(),
+                ) {
+                    Ok(()) => "Source check recorded.".into(),
+                    Err(error) => error.to_string(),
+                },
+            );
+        }
+        if let Some(message) = &self.state.source_message {
+            ui.label(message);
+        }
+        ui.separator();
+        match StudioApplication::official_sources(&self.state.settings.source_registry_path) {
+            Ok(sources) => {
+                for source in sources {
+                    ui.group(|ui| {
+                        ui.strong(format!("{} — {}", source.producer, source.id));
+                        ui.label(format!(
+                            "{} / {} · authenticity {:?} · updates {:?}",
+                            source.category,
+                            source.architecture,
+                            source.authenticity_status,
+                            source.update_status
+                        ));
+                        ui.hyperlink_to(&source.publication_url, &source.publication_url);
+                        if let Some(revision) = &source.revision {
+                            ui.label(format!("Revision: {revision}"));
+                        }
+                        if let Some(hash) = &source.sha256 {
+                            ui.monospace(format!("SHA256 {hash}"));
+                        }
+                        if let Some(error) = &source.last_error {
+                            ui.weak(error);
+                        }
+                    });
+                }
+            }
+            Err(error) => {
+                ui.colored_label(egui::Color32::LIGHT_RED, error.to_string());
+            }
+        }
+        ui.weak("Automatic scheduling, official portal discovery, HTTPS checks/downloads, validated revision activation, reversible DB switching, and notifications are not implemented. Local staging never asserts authenticity.");
+    }
+
     fn settings(&mut self, ui: &mut egui::Ui) {
         ui.heading(if self.state.english {
             "Portable settings"
@@ -899,6 +1805,24 @@ impl StudioTabViewer<'_> {
         );
         path_setting(ui, "Database", &mut self.state.settings.database_path);
         path_setting(ui, "Workspace", &mut self.state.settings.workspace_path);
+        path_setting(
+            ui,
+            if self.state.english {
+                "Excluded directory names (comma separated)"
+            } else {
+                "Directory escluse (separate da virgola)"
+            },
+            &mut self.state.settings.excluded_directories,
+        );
+        path_setting(
+            ui,
+            if self.state.english {
+                "Excluded binary extensions"
+            } else {
+                "Estensioni binarie escluse"
+            },
+            &mut self.state.settings.excluded_extensions,
+        );
         ui.horizontal(|ui| {
             ui.label(if self.state.english {
                 "Maximum parser input (bytes)"
@@ -964,9 +1888,172 @@ fn metric(ui: &mut egui::Ui, label: &str, value: String) {
     });
 }
 
+fn syntax_layouter(
+    language: String,
+) -> impl FnMut(&egui::Ui, &dyn egui::TextBuffer, f32) -> Arc<egui::Galley> {
+    move |ui, buffer, wrap_width| {
+        let text = buffer.as_str();
+        let mut job = egui::text::LayoutJob::default();
+        let normal = egui::TextFormat {
+            font_id: egui::FontId::monospace(14.0),
+            color: ui.visuals().text_color(),
+            ..Default::default()
+        };
+        for line in text.split_inclusive('\n') {
+            let trimmed = line.trim_start();
+            let markdown = matches!(language.as_str(), "md" | "markdown")
+                && (trimmed.starts_with('#') || trimmed.starts_with("```"));
+            let comment = (matches!(
+                language.as_str(),
+                "rs" | "c" | "h" | "cpp" | "js" | "ts" | "java" | "go" | "cs"
+            ) && trimmed.starts_with("//"))
+                || (matches!(language.as_str(), "toml" | "py" | "sh" | "yaml" | "yml")
+                    && trimmed.starts_with('#'))
+                || (matches!(language.as_str(), "html" | "xml") && trimmed.starts_with("<!--"));
+            if markdown || comment {
+                let mut format = normal.clone();
+                format.color = if markdown {
+                    egui::Color32::from_rgb(90, 170, 245)
+                } else {
+                    egui::Color32::from_rgb(120, 180, 125)
+                };
+                format.italics = comment;
+                job.append(line, 0.0, format);
+                continue;
+            }
+            let chars: Vec<(usize, char)> = line.char_indices().collect();
+            let mut cursor = 0;
+            while cursor < chars.len() {
+                let start = chars[cursor].0;
+                let ch = chars[cursor].1;
+                let mut end_index = cursor + 1;
+                let color = if ch == '"' || ch == '\'' {
+                    while end_index < chars.len() {
+                        if chars[end_index].1 == ch && chars[end_index - 1].1 != '\\' {
+                            end_index += 1;
+                            break;
+                        }
+                        end_index += 1;
+                    }
+                    egui::Color32::from_rgb(225, 175, 105)
+                } else if ch.is_alphanumeric() || ch == '_' {
+                    while end_index < chars.len()
+                        && (chars[end_index].1.is_alphanumeric() || chars[end_index].1 == '_')
+                    {
+                        end_index += 1;
+                    }
+                    let token_end = chars
+                        .get(end_index)
+                        .map(|(index, _)| *index)
+                        .unwrap_or(line.len());
+                    let token = &line[start..token_end];
+                    if matches!(
+                        token,
+                        "fn" | "pub"
+                            | "let"
+                            | "mut"
+                            | "struct"
+                            | "enum"
+                            | "impl"
+                            | "trait"
+                            | "use"
+                            | "mod"
+                            | "const"
+                            | "static"
+                            | "async"
+                            | "await"
+                            | "return"
+                            | "true"
+                            | "false"
+                            | "self"
+                            | "Self"
+                            | "if"
+                            | "else"
+                            | "match"
+                            | "for"
+                            | "while"
+                            | "loop"
+                            | "where"
+                            | "type"
+                            | "ref"
+                            | "move"
+                            | "as"
+                    ) {
+                        egui::Color32::from_rgb(195, 145, 245)
+                    } else if token.chars().all(|c| c.is_ascii_digit()) {
+                        egui::Color32::from_rgb(125, 185, 225)
+                    } else {
+                        normal.color
+                    }
+                } else {
+                    normal.color
+                };
+                let end = chars
+                    .get(end_index)
+                    .map(|(index, _)| *index)
+                    .unwrap_or(line.len());
+                let mut format = normal.clone();
+                format.color = color;
+                job.append(&line[start..end], 0.0, format);
+                cursor = end_index;
+            }
+        }
+        job.wrap.max_width = wrap_width;
+        ui.fonts_mut(|fonts| fonts.layout_job(job))
+    }
+}
+
 fn path_setting(ui: &mut egui::Ui, label: &str, value: &mut String) {
     ui.horizontal(|ui| {
         ui.label(label);
         ui.add_sized([520.0, 26.0], egui::TextEdit::singleline(value));
     });
+}
+
+#[cfg(test)]
+mod docking_tests {
+    use super::*;
+
+    #[test]
+    fn every_functional_tab_can_close_reopen_and_never_duplicate() {
+        for pane in Pane::ALL {
+            let mut dock = DockState::new(Pane::ALL.to_vec());
+            let path = dock.find_tab(&pane).expect("initial tab exists");
+            assert_eq!(dock.remove_tab(path), Some(pane));
+            assert!(dock.find_tab(&pane).is_none());
+            activate_or_reopen(&mut dock, pane);
+            activate_or_reopen(&mut dock, pane);
+            assert_eq!(
+                dock.iter_all_tabs()
+                    .filter(|(_, candidate)| **candidate == pane)
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn pane_layout_persists_open_tabs_in_order_and_reset_restores_all() {
+        let mut dock = DockState::new(vec![Pane::Editor, Pane::Workspace]);
+        let layout = persisted_panes(&dock);
+        assert_eq!(layout, vec![Pane::Editor, Pane::Workspace]);
+        assert_eq!(
+            DockState::new(layout.clone())
+                .iter_all_tabs()
+                .map(|(_, pane)| *pane)
+                .collect::<Vec<_>>(),
+            layout
+        );
+        dock = DockState::new(Pane::ALL.to_vec());
+        assert_eq!(persisted_panes(&dock), Pane::ALL);
+    }
+
+    #[test]
+    fn functional_tab_registry_has_no_duplicate_ids() {
+        let mut sorted = Pane::ALL.to_vec();
+        sorted.sort_by_key(|pane| format!("{pane:?}"));
+        sorted.dedup();
+        assert_eq!(sorted.len(), Pane::ALL.len());
+        assert_eq!(Pane::ALL.len(), 10);
+    }
 }

@@ -48,6 +48,8 @@ pub struct InventorySummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SearchHit {
+    pub library_id: String,
+    pub source_type: String,
     pub stable_label: String,
     pub stored_label: String,
     pub document_id: String,

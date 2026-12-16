@@ -181,3 +181,99 @@ fn cancelled_indexing_returns_an_error_without_partial_document_insertion() {
     );
     assert_eq!(application.statistics().unwrap().records, 0);
 }
+
+#[test]
+fn workspace_indexing_keeps_code_and_docs_namespaces_distinct_and_resolves_lines() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.path().join("project");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/lib.rs"), "pub fn memory_barrier() {}\n").unwrap();
+    fs::write(
+        root.join("README.md"),
+        "Project design uses memory_barrier.\n",
+    )
+    .unwrap();
+    let application =
+        StudioApplication::initialize(sandbox.path().join("workspace.sqlite3")).unwrap();
+    let config = ScanConfig::new(&root, sandbox.path().join("workspace-scan.json"));
+    let report = application
+        .index_workspace(
+            "workspace-fixture",
+            &config,
+            &CancellationToken::default(),
+            |_| {},
+        )
+        .unwrap();
+    assert_eq!(report.indexed, 2);
+    let results = application.search_all("memory_barrier", 10).unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(
+        application.search_code("memory_barrier", 10).unwrap().len(),
+        1
+    );
+    assert_eq!(application.search("memory_barrier", 10).unwrap().len(), 1);
+    assert!(results.iter().any(|hit| hit.source_type == "SOURCE_CODE"));
+    assert!(
+        results.iter().any(|hit| {
+            hit.source_type == "SOURCE_CODE" && hit.library_id == "workspace-fixture"
+        })
+    );
+    assert!(
+        results
+            .iter()
+            .any(|hit| hit.source_type == "SOURCE_DOCUMENT")
+    );
+    let sources = application.documents(20, 0).unwrap();
+    assert!(sources.iter().any(|document| document.path == "src/lib.rs"
+        && document.source_type.as_deref() == Some("SOURCE_CODE")));
+    assert!(sources.iter().any(|document| document.path == "README.md"
+        && document.source_type.as_deref() == Some("SOURCE_DOCUMENT")));
+    for hit in results {
+        let view = application
+            .resolve_label(&hit.stable_label)
+            .unwrap()
+            .unwrap();
+        assert_eq!(view.metadata.sha256, hit.sha256);
+        if hit.source_type == "SOURCE_CODE" {
+            assert!(view.locator.contains("#lines:"));
+        } else {
+            assert!(view.locator.contains("#text:"));
+        }
+    }
+}
+
+#[test]
+fn identical_relative_paths_in_two_workspaces_have_independent_document_ids() {
+    let sandbox = Sandbox::new();
+    let first_root = sandbox.path().join("project-a");
+    let second_root = sandbox.path().join("project-b");
+    fs::create_dir_all(first_root.join("src")).unwrap();
+    fs::create_dir_all(second_root.join("src")).unwrap();
+    fs::write(
+        first_root.join("src/lib.rs"),
+        "pub fn first_project_symbol() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        second_root.join("src/lib.rs"),
+        "pub fn second_project_symbol() {}\n",
+    )
+    .unwrap();
+    let application =
+        StudioApplication::initialize(sandbox.path().join("multi-workspace.sqlite3")).unwrap();
+    for (name, root) in [("workspace-a", &first_root), ("workspace-b", &second_root)] {
+        let config = ScanConfig::new(root, sandbox.path().join(format!("{name}.json")));
+        let report = application
+            .index_workspace(name, &config, &CancellationToken::default(), |_| {})
+            .unwrap();
+        assert_eq!(report.indexed, 1);
+    }
+    assert_eq!(application.statistics().unwrap().records, 2);
+    let first = application.search_code("first_project_symbol", 10).unwrap();
+    let second = application
+        .search_code("second_project_symbol", 10)
+        .unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(second.len(), 1);
+    assert_ne!(first[0].document_id, second[0].document_id);
+}

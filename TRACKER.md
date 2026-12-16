@@ -45,3 +45,13 @@ Local reports, real-library inventory/hashes, test logs, and clean database are 
 - Added synthetic application E2E tests for connection/reconnection, dashboard/library data, search, label/reference resolution, metadata/revisions, archive listing, indexing, cancellation, and explicit connection errors.
 - Validation on this Windows host with vendored dependencies: fmt, offline locked Clippy, Debug build, Release build, and all 24 tests PASS. No production DB/library was changed. UI visual acceptance is pending maintainer review; graphical PDF rendering remains unsupported.
 - Preserve the pre-existing untracked dependency-bootstrap documentation. Do not begin A4 before maintainer acceptance.
+
+## A4 native editor and workspace — IMPLEMENTED WITH LIMITATIONS
+- Added `studio-editor` with lazy workspace traversal that rejects paths outside the canonical root and skips symlinks/reparse points, bounded UTF-8 editing, homogeneous newline/BOM preservation, external-change checks, safe explicit saves, document search/replace and line navigation.
+- Added editor/workspace/source APIs to `studio-app`; code indexing is separated from technical documents. Code search results include workspace identity, and opening is refused when the active workspace does not match.
+- GUI includes file tabs, basic syntax coloring, line numbers, Ctrl+S, unsaved prompts, source result navigation, Git branch/HEAD/remote/status, and configurable excluded directory names/extensions. Functional panes reopen on navigation without duplicates; reset restores all panes. Saved layout contains open pane order only, not dock split geometry.
+- Official-source registry persists scope, publisher, identifiers, revision/date, URLs, hash/cache headers, license/restrictions, and verification state. Local staging validates size, format signature, and SHA256 while explicitly not claiming authenticity. Network source checks return UNSUPPORTED; no remote download, automatic activation, periodic checks, or notifications.
+- **NOT VERIFIED:** full LSP against rust-analyzer; PATH resolves a rustup shim and the Rust component is absent. The real-server integration test is ignored; synthetic JSON-RPC framing passes.
+- **GUI smoke PASS:** Debug GUI stayed alive and exposed native window handle `1249450`; no interactive widget automation or maintainer usability acceptance is claimed.
+- **Automated verification PASS:** fmt, offline locked Clippy, workspace tests (35 passed, 1 ignored), Debug/Release builds, and `git diff --check`. Tests use synthetic data; production database/library untouched.
+- A4-R1 task outputs and test evidence are in `A4-REPORT.md` and `A4-TEST-RESULTS.json`. No A5 work started.

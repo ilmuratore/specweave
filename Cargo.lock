@@ -3934,8 +3934,12 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 name = "studio-app"
 version = "0.1.0-alpha"
 dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "studio-core",
  "studio-database",
+ "studio-editor",
  "studio-indexer",
  "studio-search",
  "studio-workspace",
@@ -3967,6 +3971,14 @@ dependencies = [
  "rusqlite",
  "serde",
  "studio-core",
+]
+
+[[package]]
+name = "studio-editor"
+version = "0.1.0-alpha"
+dependencies = [
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -4002,6 +4014,7 @@ dependencies = [
  "serde",
  "serde_json",
  "studio-app",
+ "studio-editor",
 ]
 
 [[package]]

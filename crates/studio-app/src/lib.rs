@@ -1,8 +1,14 @@
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use studio_core::{DocumentMetadata, DocumentView, Result, StudioError};
 use studio_database::studio::{ArchiveSummary, MigrationCounts, StudioStore};
+use studio_editor::{EditorDocument, WorkspaceEntry, WorkspaceExplorer};
+pub mod sources;
+pub use sources::{
+    OfficialSource, OfficialSourceRegistry, SourceError, SourceScope, SourceStatus, StagedCandidate,
+};
 use studio_indexer::index_library;
-use studio_search::search_documents;
+use studio_search::{fts_query, search_documents};
 use studio_workspace::inspect_git_workspace;
 
 pub use studio_core::{CancellationToken, InventorySummary, SearchHit, WorkspaceStatus};
@@ -29,6 +35,41 @@ pub struct StudioApplication {
 }
 
 impl StudioApplication {
+    pub fn official_sources(
+        path: impl Into<PathBuf>,
+    ) -> std::result::Result<Vec<OfficialSource>, SourceError> {
+        Ok(OfficialSourceRegistry::open(path)?.records().to_vec())
+    }
+
+    pub fn register_official_source(
+        path: impl Into<PathBuf>,
+        source: OfficialSource,
+    ) -> std::result::Result<(), SourceError> {
+        OfficialSourceRegistry::open(path)?.register(source)
+    }
+
+    pub fn check_official_source(
+        path: impl Into<PathBuf>,
+        id: &str,
+    ) -> std::result::Result<(), SourceError> {
+        OfficialSourceRegistry::open(path)?.check_network(id)
+    }
+
+    pub fn stage_official_candidate(
+        path: impl Into<PathBuf>,
+        id: &str,
+        candidate: &Path,
+        staging_root: &Path,
+        max_bytes: u64,
+    ) -> std::result::Result<StagedCandidate, SourceError> {
+        OfficialSourceRegistry::open(path)?.stage_local_candidate(
+            id,
+            candidate,
+            staging_root,
+            max_bytes,
+        )
+    }
+
     pub fn connect(path: impl Into<PathBuf>) -> Result<Self> {
         let mut application = Self::default();
         application.reconnect(path)?;
@@ -80,6 +121,21 @@ impl StudioApplication {
         search_documents(self.store()?, query, limit)
     }
 
+    pub fn search_code(&self, query: &str, limit: u64) -> Result<Vec<SearchHit>> {
+        let Some(terms) = fts_query(query) else {
+            return Ok(Vec::new());
+        };
+        self.store()?.search_code(&terms, limit)
+    }
+
+    pub fn search_all(&self, query: &str, limit: u64) -> Result<Vec<SearchHit>> {
+        let per_namespace = (limit / 2).max(1);
+        let mut results = self.search(query, per_namespace)?;
+        results.extend(self.search_code(query, per_namespace)?);
+        results.truncate(limit.clamp(1, 1000) as usize);
+        Ok(results)
+    }
+
     pub fn resolve_label(&self, label: &str) -> Result<Option<DocumentView>> {
         self.store()?.show_label(label)
     }
@@ -94,6 +150,55 @@ impl StudioApplication {
 
     pub fn workspace_status(&self, path: impl AsRef<Path>) -> Result<WorkspaceStatus> {
         inspect_git_workspace(path)
+    }
+
+    pub fn workspace_identity(path: impl AsRef<Path>) -> Result<String> {
+        let canonical =
+            std::fs::canonicalize(path).map_err(|error| StudioError(error.to_string()))?;
+        let normalized = canonical
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .replace('\\', "/");
+        let hash = Sha256::digest(normalized.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        Ok(format!("workspace-{}", &hash[..24]))
+    }
+
+    pub fn explore_workspace(
+        &self,
+        root: impl AsRef<Path>,
+        relative_directory: &Path,
+        excluded_names: impl IntoIterator<Item = String>,
+        excluded_extensions: impl IntoIterator<Item = String>,
+    ) -> std::result::Result<Vec<WorkspaceEntry>, studio_editor::EditorError> {
+        WorkspaceExplorer::new(root, excluded_names)?
+            .with_excluded_extensions(excluded_extensions)
+            .list(relative_directory)
+    }
+
+    pub fn open_workspace_file(
+        &self,
+        root: impl AsRef<Path>,
+        relative_path: &Path,
+        excluded_names: impl IntoIterator<Item = String>,
+        excluded_extensions: impl IntoIterator<Item = String>,
+        max_bytes: u64,
+    ) -> std::result::Result<EditorDocument, studio_editor::EditorError> {
+        WorkspaceExplorer::new(root, excluded_names)?
+            .with_excluded_extensions(excluded_extensions)
+            .open_file(relative_path, max_bytes)
+    }
+
+    pub fn index_workspace(
+        &self,
+        workspace_id: &str,
+        config: &ScanConfig,
+        cancellation: &CancellationToken,
+        progress: impl FnMut(IndexProgress),
+    ) -> Result<IndexOperationReport> {
+        self.index_library(config, workspace_id, cancellation, progress)
     }
 
     pub fn resolve_source_path(

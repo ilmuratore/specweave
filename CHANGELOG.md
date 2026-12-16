@@ -10,3 +10,4 @@
 ## Unreleased
 - Completed offline dependency bootstrap and set the workspace MSRV to the highest declared dependency requirement verified in Cargo metadata (Rust 1.96); pinned local toolchain 1.99.1.
 - A2/A3 verification results and remaining limitations are maintained in local reports and tracker; private library manifests and reports are not part of repository content.
+- Added the initial native workspace explorer and code editor, workspace-scoped source search references, functional pane close/reopen/reset behavior, and a persistent official-source registry with local candidate staging. Remote source verification/download and real rust-analyzer integration remain unavailable; see A4 report.

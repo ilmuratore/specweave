@@ -16,6 +16,30 @@ pub const SCANNER_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_MAX_FILES: usize = 1_000_000;
 pub const DEFAULT_MAX_DEPTH: usize = 32;
 pub const DEFAULT_MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+pub const DEFAULT_EXCLUDED_DIRECTORIES: &[&str] = &[
+    ".git",
+    "target",
+    ".specweave",
+    "node_modules",
+    "__pycache__",
+    "_audit",
+    "audit",
+    "reports",
+    "logs",
+    "cache",
+    "backups",
+    "downloads",
+    "quarantine",
+    ".vendor",
+    ".dependency-bootstrap",
+    "dist",
+    "build",
+    "bin",
+    "obj",
+];
+pub const DEFAULT_EXCLUDED_EXTENSIONS: &[&str] = &[
+    "exe", "dll", "sys", "so", "dylib", "obj", "lib", "pdb", "class", "jar", "bin", "elf", "pe",
+];
 const HASH_BUFFER_BYTES: usize = 128 * 1024;
 const CHUNK_BYTES: usize = 4096;
 
@@ -26,6 +50,8 @@ pub struct ScanConfig {
     pub max_files: usize,
     pub max_depth: usize,
     pub max_text_bytes: u64,
+    pub excluded_directories: HashSet<String>,
+    pub excluded_extensions: HashSet<String>,
 }
 
 impl ScanConfig {
@@ -36,6 +62,14 @@ impl ScanConfig {
             max_files: DEFAULT_MAX_FILES,
             max_depth: DEFAULT_MAX_DEPTH,
             max_text_bytes: DEFAULT_MAX_TEXT_BYTES,
+            excluded_directories: DEFAULT_EXCLUDED_DIRECTORIES
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+            excluded_extensions: DEFAULT_EXCLUDED_EXTENSIONS
+                .iter()
+                .map(|extension| (*extension).to_owned())
+                .collect(),
         }
     }
 }
@@ -373,6 +407,7 @@ pub fn to_index_document(
     record: &FileRecord,
     max_text_bytes: u64,
 ) -> Result<Option<IndexDocument>> {
+    let indexed_id = scoped_document_id(library_id, &record.document_id);
     if !matches!(record.parser, ParserSupport::Supported { .. }) {
         return Ok(None);
     }
@@ -416,13 +451,27 @@ pub fn to_index_document(
             continue;
         }
         for (start, end) in chunks_for_page {
-            let locator = format!("{}#text:{start}-{end}", parsed_page.locator);
+            let locator = if source_language(&record.format).is_some() {
+                let line_start = parsed_page.text[..start]
+                    .bytes()
+                    .filter(|byte| *byte == b'\n')
+                    .count()
+                    + 1;
+                let line_end = (line_start
+                    + parsed_page.text[start..end]
+                        .bytes()
+                        .filter(|byte| *byte == b'\n')
+                        .count())
+                .max(line_start);
+                format!(
+                    "{}#lines:{line_start}-{line_end}#text:{start}-{end}",
+                    parsed_page.locator
+                )
+            } else {
+                format!("{}#text:{start}-{end}", parsed_page.locator)
+            };
             let excerpt = &parsed_page.text[start..end];
-            let label = format!(
-                "sw:{}:{}:{ordinal}",
-                record.document_id,
-                &record.sha256[..12]
-            );
+            let label = format!("sw:{}:{}:{ordinal}", indexed_id, &record.sha256[..12]);
             pages.push(IndexPage {
                 physical_page: parsed_page.physical_page,
                 printed_page: parsed_page.printed_page.clone(),
@@ -431,7 +480,7 @@ pub fn to_index_document(
                 text: excerpt.to_owned(),
             });
             chunks.push(IndexChunk {
-                id: format!("{}:{}:{ordinal}", record.document_id, &record.sha256[..12]),
+                id: format!("{}:{}:{ordinal}", indexed_id, &record.sha256[..12]),
                 label,
                 locator,
                 text: excerpt.to_owned(),
@@ -455,7 +504,7 @@ pub fn to_index_document(
         "technical_document"
     };
     Ok(Some(IndexDocument {
-        id: record.document_id.clone(),
+        id: indexed_id,
         library_id: library_id.into(),
         path: record.relative_path.clone(),
         name: record.original_name.clone(),
@@ -513,8 +562,8 @@ pub fn index_library(
                 "Indexing cancelled; completed document transactions are preserved and the scan checkpoint can resume.".into(),
             ));
         }
-        let revision_exists =
-            store.has_revision(&entry.record.document_id, &entry.record.sha256)?;
+        let indexed_id = scoped_document_id(library_id, &entry.record.document_id);
+        let revision_exists = store.has_revision(&indexed_id, &entry.record.sha256)?;
         let moved = matches!(entry.change, ChangeKind::Moved { .. });
         if entry.duplicate_of.is_some() || (revision_exists && !moved) {
             report.existing_or_duplicate += 1;
@@ -577,28 +626,23 @@ fn collect_files(
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if kind.is_dir() {
-            if matches!(
-                name.as_ref(),
-                ".git"
-                    | "target"
-                    | ".specweave"
-                    | "node_modules"
-                    | "__pycache__"
-                    | "_audit"
-                    | "audit"
-                    | "reports"
-                    | "logs"
-                    | "cache"
-                    | "backups"
-                    | "downloads"
-                    | "quarantine"
-                    | ".vendor"
-                    | ".dependency-bootstrap"
-            ) {
+            if config.excluded_directories.contains(name.as_ref()) {
                 continue;
             }
             collect_files(root, &entry.path(), depth + 1, config, output, cancellation)?;
         } else if kind.is_file() {
+            if entry
+                .path()
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    config
+                        .excluded_extensions
+                        .contains(&extension.to_ascii_lowercase())
+                })
+            {
+                continue;
+            }
             output.push(entry.path());
             if output.len() > config.max_files {
                 return Err(StudioError(format!(
@@ -839,6 +883,24 @@ fn document_id(relative: &str) -> String {
     format!(
         "file-{}",
         hash.iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
+}
+
+fn scoped_document_id(library_id: &str, file_id: &str) -> String {
+    if library_id == "local-library" {
+        return file_id.to_owned();
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(library_id.as_bytes());
+    hasher.update([0]);
+    hasher.update(file_id.as_bytes());
+    format!(
+        "file-{}",
+        hasher
+            .finalize()
+            .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
     )

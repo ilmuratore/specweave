@@ -487,10 +487,23 @@ impl StudioStore {
     }
 
     pub fn search(&self, terms: &str, limit: u64) -> Result<Vec<SearchHit>> {
+        self.search_source_type(terms, limit, "SOURCE_DOCUMENT")
+    }
+
+    pub fn search_code(&self, terms: &str, limit: u64) -> Result<Vec<SearchHit>> {
+        self.search_source_type(terms, limit, "SOURCE_CODE")
+    }
+
+    fn search_source_type(
+        &self,
+        terms: &str,
+        limit: u64,
+        source_type: &str,
+    ) -> Result<Vec<SearchHit>> {
         let limit = limit.clamp(1, 1000).to_string();
         let rows = self.database.query(
-            "SELECT f.label,d.id,r.title,coalesce(p.name,'UNKNOWN'),r.revision,d.source_path,f.locator,snippet(document_fts,4,'[',']',' … ',24),r.sha256 FROM document_fts f JOIN document_revisions r ON r.id=f.revision_id JOIN documents d ON d.id=r.document_id AND d.source_path=f.path LEFT JOIN producers p ON p.id=coalesce(r.producer_id,d.producer_id) WHERE document_fts MATCH ?1 AND d.source_type='SOURCE_DOCUMENT' ORDER BY bm25(document_fts) LIMIT ?2",
-            &[terms, &limit],
+            "SELECT f.label,d.id,r.title,coalesce(p.name,'UNKNOWN'),r.revision,d.source_path,f.locator,snippet(document_fts,4,'[',']',' … ',24),r.sha256,d.source_type,d.library_id FROM document_fts f JOIN document_revisions r ON r.id=f.revision_id JOIN documents d ON d.id=r.document_id AND d.source_path=f.path LEFT JOIN producers p ON p.id=coalesce(r.producer_id,d.producer_id) WHERE document_fts MATCH ?1 AND d.source_type=?3 ORDER BY bm25(document_fts) LIMIT ?2",
+            &[terms, &limit, source_type],
         )?;
         Ok(rows
             .iter()
@@ -499,6 +512,8 @@ impl StudioStore {
                 let locator = row.text(6).unwrap_or_default().to_owned();
                 let label = row.text(0).unwrap_or_default().to_owned();
                 SearchHit {
+                    library_id: row.text(10).unwrap_or_default().to_owned(),
+                    source_type: row.text(9).unwrap_or("UNKNOWN").to_owned(),
                     stable_label: stable_label(&id, &locator, &label),
                     stored_label: label,
                     document_id: id,

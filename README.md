@@ -9,8 +9,10 @@ SpecWeave Studio is a local-first, modular Rust knowledge and engineering worksp
 - Recursive scanner with streaming SHA256, incremental comparison, duplicate/move detection, limits, symlink skipping, progress, cancellation, and resumable checkpoints.
 - Bounded parser adapters for PDF text, UTF-8 text/source, Markdown, HTML, XML, JSON, CSV, workbook formats, and supported text/code members of ZIP archives.
 - Native desktop GUI using eframe/egui and dockable panels for dashboard, library, search, reader, archive status, workspace, tasks, and settings.
+- Native code editor and workspace explorer with safe lazy browsing, multiple file tabs, line navigation, find/replace, explicit conflict-aware saves, basic syntax coloring, Git status, workspace code indexing/search, and reopenable functional panes.
+- Local official-source registry and integrity-checked local candidate staging, with clear unsupported status for remote verification/download.
 
-The engine does not establish authenticity, publisher, current revision, license permission, or technical completeness. PDF graphical rendering and OCR are not available. Archive nesting and unsupported binary members are not processed. Official-source discovery, revision monitoring, semantic search, AI services, and extension hosting are not implemented. Linux/macOS builds are not verified.
+The engine does not establish authenticity, publisher, current revision, license permission, or technical completeness. PDF graphical rendering and OCR are not available. Archive nesting and unsupported binary members are not processed. Remote official-source verification/download, revision monitoring, semantic search, AI services, and extension hosting are not implemented. rust-analyzer integration is not verified. Dock persistence stores open functional panes/order, not split geometry. Linux/macOS builds are not verified.
 
 ## Local build and verification
 

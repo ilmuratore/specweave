@@ -20,4 +20,13 @@
 - Cross-platform builds must be independently tested before claiming portability. Every feature remains incomplete until exercised by its acceptance checks.
 
 ### A3-R1
-Shared native application services now back both CLI and GUI, with synthetic application E2E coverage. Maintainer visual acceptance is pending. A4 must remain unstarted until acceptance.
+Shared native application services now back both CLI and GUI, with synthetic application E2E coverage. A3-R1 is accepted within the maintainer-verified scope; retained limitations are listed in the tracker.
+
+## A4: native code editor and workspace — PARTIAL
+- Implemented safe lazy workspace browsing, Git status display, code indexing/search namespace, source references with line ranges and workspace identity, multi-file UTF-8 editing, line number and lightweight syntax coloring, find/replace, go-to-line, explicit save, external-change protection, unsaved close prompts, reopenable dock panes and persisted open-pane order.
+- Added local official-source registry and integrity-checked local staging groundwork. No remote verification/download, automated discovery, activation, scheduled checks, or notifications are implemented.
+- Remaining: real rust-analyzer integration (component unavailable), full docking geometry persistence, interactive editor acceptance by the maintainer, advanced syntax support, and full remote source acquisition pipeline.
+
+## A6 groundwork (partial; not started as a full phase)
+- Persistent source metadata and explicit unsupported network status are available through `studio-app`.
+- Source authenticity, current revision, licensing, safe HTTPS download, activation/revision history, reindex orchestration, periodic monitoring, and maintainer notifications remain unimplemented.

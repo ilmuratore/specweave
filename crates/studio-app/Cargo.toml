@@ -10,6 +10,10 @@ studio-database.workspace = true
 studio-indexer.workspace = true
 studio-search.workspace = true
 studio-workspace.workspace = true
+studio-editor.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 zip.workspace = true
