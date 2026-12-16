@@ -12,10 +12,6 @@ path = "src/main.rs"
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 studio-core.workspace = true
-studio-database.workspace = true
-studio-search.workspace = true
-studio-workspace.workspace = true
-studio-indexer.workspace = true
+studio-app.workspace = true
 

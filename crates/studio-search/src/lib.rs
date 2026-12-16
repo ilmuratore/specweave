@@ -1,5 +1,5 @@
-use studio_core::{Result, SearchHit, StudioError, stable_label};
-use studio_database::Database;
+use studio_core::{Result, SearchHit, StudioError};
+use studio_database::studio::StudioStore;
 
 const ALIASES: &[(&str, &[&str])] = &[
     ("avx512", &["avx512", "avx 512", "avx-512"]),
@@ -61,35 +61,14 @@ fn tokenize(input: &str) -> Vec<String> {
     result
 }
 
-pub fn search_documents(database: &Database, query: &str, limit: u64) -> Result<Vec<SearchHit>> {
+/// Normalizes user terms and delegates native-schema retrieval to StudioStore.
+pub fn search_documents(database: &StudioStore, query: &str, limit: u64) -> Result<Vec<SearchHit>> {
     let Some(terms) = fts_query(query) else {
         return Ok(Vec::new());
     };
-    let limit = limit.clamp(1, 1000).to_string();
-    let rows = database.query(
-        "SELECT f.label,f.path,f.locator,snippet(content_fts,3,'[',']',' … ',24),d.id,d.title,d.producer,d.revision,d.sha256 FROM content_fts f JOIN documents d ON d.path=f.path WHERE content_fts MATCH ?1 AND d.source_type='SOURCE_DOCUMENT' LIMIT ?2",
-        &[&terms, &limit],
-    ).map_err(|error| StudioError(format!("Ricerca FTS5 non riuscita: {error}")))?;
-    Ok(rows
-        .iter()
-        .map(|row| {
-            let id = row.text(4).unwrap_or_default().to_owned();
-            let locator = row.text(2).unwrap_or_default().to_owned();
-            let stored_label = row.text(0).unwrap_or_default().to_owned();
-            SearchHit {
-                stable_label: stable_label(&id, &locator, &stored_label),
-                stored_label,
-                document_id: id,
-                title: row.text(5).unwrap_or_default().to_owned(),
-                producer: row.text(6).unwrap_or_default().to_owned(),
-                revision: row.text(7).map(str::to_owned),
-                path: row.text(1).unwrap_or_default().to_owned(),
-                locator,
-                snippet: row.text(3).unwrap_or_default().to_owned(),
-                sha256: row.text(8).map(str::to_owned),
-            }
-        })
-        .collect())
+    database
+        .search(&terms, limit)
+        .map_err(|error| StudioError(format!("Ricerca FTS5 non riuscita: {error}")))
 }
 
 #[cfg(test)]

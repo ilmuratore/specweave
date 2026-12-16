@@ -37,3 +37,11 @@
 - The prior Windows system SQLite backend has been replaced in the new A2 code; portability beyond tested Windows remains unverified.
 
 Local reports, real-library inventory/hashes, test logs, and clean database are excluded from Git under `docs/reports/` and `data/`.
+
+## A3-R1 deep refactor — IMPLEMENTED; maintainer graphical acceptance pending
+- Consolidated ordinary runtime persistence on the native Studio schema and the `StudioApplication` service boundary. Legacy DB access remains isolated to explicit migration APIs/commands.
+- GUI and CLI use the same typed application APIs for statistics, document listing, search, labels, revisions, archives, source resolution, workspace status, and library indexing. Removed frontend SQL access and duplicate index orchestration.
+- Fixed native page-reference resolution, database reconnect invalidation, indexing completion progress reset, settings write replacement handling, and background worker cancellation/start errors.
+- Added synthetic application E2E tests for connection/reconnection, dashboard/library data, search, label/reference resolution, metadata/revisions, archive listing, indexing, cancellation, and explicit connection errors.
+- Validation on this Windows host with vendored dependencies: fmt, offline locked Clippy, Debug build, Release build, and all 24 tests PASS. No production DB/library was changed. UI visual acceptance is pending maintainer review; graphical PDF rendering remains unsupported.
+- Preserve the pre-existing untracked dependency-bootstrap documentation. Do not begin A4 before maintainer acceptance.

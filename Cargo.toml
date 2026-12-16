@@ -5,6 +5,7 @@ members = [
     "crates/studio-search",
     "crates/studio-workspace",
     "crates/studio-indexer",
+    "crates/studio-app",
     "crates/studio-cli",
     "crates/studio-ui",
 ]
@@ -34,3 +35,4 @@ studio-database = { path = "crates/studio-database" }
 studio-search = { path = "crates/studio-search" }
 studio-workspace = { path = "crates/studio-workspace" }
 studio-indexer = { path = "crates/studio-indexer" }
+studio-app = { path = "crates/studio-app" }

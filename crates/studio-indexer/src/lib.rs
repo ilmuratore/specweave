@@ -8,7 +8,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 use studio_core::{CancellationToken, Result, StudioError};
-use studio_database::studio::{IndexChunk, IndexDocument, IndexPage};
+use studio_database::studio::{IndexChunk, IndexDocument, IndexPage, StudioStore};
 
 pub mod parsers;
 
@@ -118,6 +118,36 @@ pub struct ScanProgress {
     pub completed: usize,
     pub total: usize,
     pub relative_path: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum IndexPhase {
+    Scanning,
+    Indexing,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IndexProgress {
+    pub phase: IndexPhase,
+    pub completed: usize,
+    pub total: usize,
+    pub relative_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentFailure {
+    pub relative_path: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IndexOperationReport {
+    pub scan: ScanReport,
+    pub indexed: usize,
+    pub relocated: usize,
+    pub existing_or_duplicate: usize,
+    pub unsupported: usize,
+    pub failures: Vec<DocumentFailure>,
 }
 
 pub fn scan(
@@ -449,6 +479,75 @@ pub fn to_index_document(
         pages,
         chunks,
     }))
+}
+
+/// Shared CLI/desktop indexing workflow. A document write is transactional; cancellation keeps
+/// successfully written revisions and the scanner checkpoint so a later run can resume.
+pub fn index_library(
+    store: &StudioStore,
+    config: &ScanConfig,
+    library_id: &str,
+    cancellation: &CancellationToken,
+    mut progress: impl FnMut(IndexProgress),
+) -> Result<IndexOperationReport> {
+    let scan_report = scan(config, cancellation, |item| {
+        progress(IndexProgress {
+            phase: IndexPhase::Scanning,
+            completed: item.completed,
+            total: item.total,
+            relative_path: item.relative_path,
+        });
+    })?;
+    let total = scan_report.files.len();
+    let mut report = IndexOperationReport {
+        scan: scan_report,
+        indexed: 0,
+        relocated: 0,
+        existing_or_duplicate: 0,
+        unsupported: 0,
+        failures: Vec::new(),
+    };
+    for (index, entry) in report.scan.files.iter().enumerate() {
+        if cancellation.is_cancelled() {
+            return Err(StudioError(
+                "Indexing cancelled; completed document transactions are preserved and the scan checkpoint can resume.".into(),
+            ));
+        }
+        let revision_exists =
+            store.has_revision(&entry.record.document_id, &entry.record.sha256)?;
+        let moved = matches!(entry.change, ChangeKind::Moved { .. });
+        if entry.duplicate_of.is_some() || (revision_exists && !moved) {
+            report.existing_or_duplicate += 1;
+        } else {
+            match to_index_document(
+                &config.root,
+                library_id,
+                &entry.record,
+                config.max_text_bytes,
+            ) {
+                Ok(Some(document)) => match store.index_document(&document) {
+                    Ok((_, true)) => report.relocated += 1,
+                    Ok((_, false)) => report.indexed += 1,
+                    Err(error) => report.failures.push(DocumentFailure {
+                        relative_path: entry.record.relative_path.clone(),
+                        error: error.to_string(),
+                    }),
+                },
+                Ok(None) => report.unsupported += 1,
+                Err(error) => report.failures.push(DocumentFailure {
+                    relative_path: entry.record.relative_path.clone(),
+                    error: error.to_string(),
+                }),
+            }
+        }
+        progress(IndexProgress {
+            phase: IndexPhase::Indexing,
+            completed: index + 1,
+            total,
+            relative_path: entry.record.relative_path.clone(),
+        });
+    }
+    Ok(report)
 }
 
 fn collect_files(
@@ -873,19 +972,16 @@ mod tests {
         .unwrap();
         assert_eq!(source_doc.source_type, "SOURCE_CODE");
         store.index_document(&source_doc).unwrap();
-        let persisted = studio_database::Database::open_read_only(&database_path).unwrap();
-        let source_types = persisted
-            .query(
-                "SELECT source_type,document_type FROM documents ORDER BY source_type",
-                &[],
-            )
-            .unwrap();
+        let source_types = store.list_documents(100, 0).unwrap();
         assert_eq!(source_types.len(), 2);
-        assert_eq!(source_types[0].text(0), Some("SOURCE_CODE"));
-        assert_eq!(source_types[0].text(1), Some("source_file"));
-        assert_eq!(source_types[1].text(0), Some("SOURCE_DOCUMENT"));
-        assert_eq!(source_types[1].text(1), Some("technical_document"));
-        drop(persisted);
+        assert!(source_types.iter().any(|document| {
+            document.source_type.as_deref() == Some("SOURCE_CODE")
+                && document.doc_type.as_deref() == Some("source_file")
+        }));
+        assert!(source_types.iter().any(|document| {
+            document.source_type.as_deref() == Some("SOURCE_DOCUMENT")
+                && document.doc_type.as_deref() == Some("technical_document")
+        }));
         let second = scan(&config, &CancellationToken::default(), |_| {}).unwrap();
         assert_eq!(second.summary.unchanged, 4);
         fs::rename(

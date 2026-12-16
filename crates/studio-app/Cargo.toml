@@ -1,0 +1,15 @@
+[package]
+name = "studio-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+studio-core.workspace = true
+studio-database.workspace = true
+studio-indexer.workspace = true
+studio-search.workspace = true
+studio-workspace.workspace = true
+
+[dev-dependencies]
+zip.workspace = true

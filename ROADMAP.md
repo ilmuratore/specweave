@@ -18,3 +18,6 @@
 ## Later
 - Official source discovery and update monitoring, extension interfaces, semantic search, AI integrations, and MCP are not implemented.
 - Cross-platform builds must be independently tested before claiming portability. Every feature remains incomplete until exercised by its acceptance checks.
+
+### A3-R1
+Shared native application services now back both CLI and GUI, with synthetic application E2E coverage. Maintainer visual acceptance is pending. A4 must remain unstarted until acceptance.

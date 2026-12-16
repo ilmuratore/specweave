@@ -1,6 +1,9 @@
 use serde::Serialize;
 use std::{fs::OpenOptions, path::Path};
-use studio_core::{CancellationToken, Result, SearchHit, StudioError, stable_label};
+use studio_core::{
+    CancellationToken, DocumentMetadata, InventorySummary, Result, SearchHit, SourceCount,
+    StudioError, stable_label,
+};
 
 use crate::{Database, backup_to};
 
@@ -22,6 +25,25 @@ pub struct MigrationCounts {
     pub indexed_chunks: u64,
     pub symbols: u64,
     pub blob_hashes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DocumentRevision {
+    pub id: String,
+    pub revision: Option<String>,
+    pub published: Option<String>,
+    pub sha256: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub title: String,
+    pub status: Option<String>,
+    pub is_current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ArchiveSummary {
+    pub format: String,
+    pub documents: u64,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,7 +187,7 @@ impl StudioStore {
                 "La snapshot legacy non supera PRAGMA quick_check".into(),
             ));
         }
-        if !source.fts5_available() {
+        if !source.legacy_fts5_available() {
             return Err(StudioError(
                 "La snapshot legacy non espone una tabella FTS5 utilizzabile".into(),
             ));
@@ -309,6 +331,10 @@ impl StudioStore {
         Ok(rows.first().and_then(|row| row.number(0)).unwrap_or(0))
     }
 
+    pub fn path(&self) -> &Path {
+        self.database.path()
+    }
+
     pub fn integrity_check(&self) -> Result<String> {
         let rows = self.database.query("PRAGMA integrity_check", &[])?;
         Ok(rows
@@ -326,27 +352,144 @@ impl StudioStore {
         counts(&self.database)
     }
 
-    pub fn transaction<T>(&self, action: impl FnOnce(&Database) -> Result<T>) -> Result<T> {
-        run(&self.database, "BEGIN IMMEDIATE")?;
-        match action(&self.database) {
-            Ok(value) => match run(&self.database, "COMMIT") {
-                Ok(()) => Ok(value),
-                Err(error) => {
-                    let _ = run(&self.database, "ROLLBACK");
-                    Err(error)
-                }
-            },
-            Err(error) => {
-                let _ = run(&self.database, "ROLLBACK");
-                Err(error)
-            }
+    /// Statistics for the native Studio schema only.
+    pub fn inventory_summary(&self) -> Result<InventorySummary> {
+        let version = self.schema_version()?.to_string();
+        let records = scalar_count(&self.database, "SELECT count(*) FROM documents")?;
+        let pages = scalar_count(&self.database, "SELECT count(*) FROM document_pages")?;
+        let chunks = scalar_count(&self.database, "SELECT count(*) FROM document_chunks")?;
+        let grouped = self.database.query(
+            "SELECT d.source_type,count(*),coalesce(sum(r.size_bytes),0) FROM documents d LEFT JOIN document_revisions r ON r.id=d.current_revision_id GROUP BY d.source_type ORDER BY d.source_type",
+            &[],
+        )?;
+        let source_types: Vec<_> = grouped
+            .iter()
+            .map(|row| SourceCount {
+                source_type: row.text(0).unwrap_or("UNKNOWN").to_owned(),
+                count: row.number(1).unwrap_or(0),
+                bytes: row.number(2).unwrap_or(0),
+            })
+            .collect();
+        let technical_sources = source_types
+            .iter()
+            .find(|row| row.source_type == "SOURCE_DOCUMENT")
+            .map_or(0, |row| row.count);
+        let bytes = source_types
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.source_type.as_str(),
+                    "SOURCE_DOCUMENT" | "SOURCE_METADATA"
+                )
+            })
+            .map(|row| row.bytes)
+            .sum();
+        Ok(InventorySummary {
+            schema_version: Some(version),
+            sqlite_version: Database::sqlite_version(),
+            database_read_only: self.database.is_read_only()? == Some(true),
+            source_types,
+            records,
+            technical_sources,
+            bytes,
+            pages,
+            chunks,
+        })
+    }
+
+    /// Lists current document revisions with a bounded page size.
+    pub fn list_documents(&self, limit: u64, offset: u64) -> Result<Vec<DocumentMetadata>> {
+        let limit = limit.clamp(1, 1000).to_string();
+        let offset = offset.to_string();
+        let rows = self.database.query(
+            "SELECT d.id,d.source_path,d.name,d.format,r.size_bytes,r.sha256,d.source_type,coalesce(r.title,d.name),coalesce(p.name,d.producer_raw,'UNKNOWN'),r.publication_id,r.revision,r.published,arch.name,dev.family,d.document_type,r.license,r.restrictions,r.status,r.metadata_json FROM documents d LEFT JOIN document_revisions r ON r.id=d.current_revision_id LEFT JOIN producers p ON p.id=coalesce(r.producer_id,d.producer_id) LEFT JOIN architectures arch ON arch.id=d.architecture_id LEFT JOIN devices dev ON dev.id=d.device_id ORDER BY coalesce(r.title,d.name),d.source_path LIMIT ?1 OFFSET ?2",
+            &[&limit, &offset],
+        )?;
+        Ok(rows.iter().map(document_metadata_from_row).collect())
+    }
+
+    /// Retrieves metadata by stable document ID or library-relative source path.
+    pub fn document(&self, reference: &str) -> Result<Option<DocumentMetadata>> {
+        let rows = self.database.query(
+            "SELECT d.id,d.source_path,d.name,d.format,r.size_bytes,r.sha256,d.source_type,coalesce(r.title,d.name),coalesce(p.name,d.producer_raw,'UNKNOWN'),r.publication_id,r.revision,r.published,arch.name,dev.family,d.document_type,r.license,r.restrictions,r.status,r.metadata_json FROM documents d LEFT JOIN document_revisions r ON r.id=d.current_revision_id LEFT JOIN producers p ON p.id=coalesce(r.producer_id,d.producer_id) LEFT JOIN architectures arch ON arch.id=d.architecture_id LEFT JOIN devices dev ON dev.id=d.device_id WHERE d.id=?1 OR d.source_path=?1 LIMIT 1",
+            &[reference],
+        )?;
+        Ok(rows.first().map(document_metadata_from_row))
+    }
+
+    pub fn revisions(&self, document_id: &str) -> Result<Vec<DocumentRevision>> {
+        let rows = self.database.query(
+            "SELECT r.id,r.revision,r.published,r.sha256,r.size_bytes,coalesce(r.title,d.name),r.status,CASE WHEN r.id=d.current_revision_id THEN 1 ELSE 0 END FROM document_revisions r JOIN documents d ON d.id=r.document_id WHERE d.id=?1 ORDER BY r.updated_at DESC,r.id DESC",
+            &[document_id],
+        )?;
+        Ok(rows
+            .iter()
+            .map(|row| DocumentRevision {
+                id: row.text(0).unwrap_or_default().to_owned(),
+                revision: row.text(1).map(str::to_owned),
+                published: row.text(2).map(str::to_owned),
+                sha256: row.text(3).map(str::to_owned),
+                size_bytes: row.number(4),
+                title: row.text(5).unwrap_or_default().to_owned(),
+                status: row.text(6).map(str::to_owned),
+                is_current: row.number(7) == Some(1),
+            })
+            .collect())
+    }
+
+    pub fn archives(&self) -> Result<Vec<ArchiveSummary>> {
+        let rows = self.database.query(
+            "SELECT lower(d.format),count(*),coalesce(sum(r.size_bytes),0) FROM documents d LEFT JOIN document_revisions r ON r.id=d.current_revision_id WHERE lower(d.format) IN ('zip','7z','rar','tar','gz','bz2','xz') GROUP BY lower(d.format) ORDER BY lower(d.format)",
+            &[],
+        )?;
+        Ok(rows
+            .iter()
+            .map(|row| ArchiveSummary {
+                format: row.text(0).unwrap_or("UNKNOWN").to_owned(),
+                documents: row.number(1).unwrap_or(0),
+                bytes: row.number(2).unwrap_or(0),
+            })
+            .collect())
+    }
+
+    /// Resolves an indexed relative path only when its canonical target stays inside the library root.
+    pub fn resolve_source_path(
+        &self,
+        reference: &str,
+        library_root: &Path,
+    ) -> Result<Option<std::path::PathBuf>> {
+        let Some(document) = self.document(reference)? else {
+            return Ok(None);
+        };
+        let root = library_root.canonicalize()?;
+        let relative = Path::new(&document.path);
+        if relative.is_absolute()
+            || relative.components().any(|component| {
+                matches!(
+                    component,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            return Err(StudioError(
+                "Percorso documento non relativo o non sicuro".into(),
+            ));
         }
+        let resolved = root.join(relative).canonicalize()?;
+        if !resolved.starts_with(&root) {
+            return Err(StudioError(
+                "Il documento risolto esce dalla radice della biblioteca".into(),
+            ));
+        }
+        Ok(Some(resolved))
     }
 
     pub fn search(&self, terms: &str, limit: u64) -> Result<Vec<SearchHit>> {
         let limit = limit.clamp(1, 1000).to_string();
         let rows = self.database.query(
-            "SELECT f.label,d.id,r.title,coalesce(p.name,'UNKNOWN'),r.revision,d.source_path,f.locator,snippet(document_fts,4,'[',']',' … ',24),r.sha256 FROM document_fts f JOIN documents d ON d.source_path=f.path JOIN document_revisions r ON r.id=f.revision_id LEFT JOIN producers p ON p.id=d.producer_id WHERE document_fts MATCH ?1 AND d.source_type='SOURCE_DOCUMENT' LIMIT ?2",
+            "SELECT f.label,d.id,r.title,coalesce(p.name,'UNKNOWN'),r.revision,d.source_path,f.locator,snippet(document_fts,4,'[',']',' … ',24),r.sha256 FROM document_fts f JOIN document_revisions r ON r.id=f.revision_id JOIN documents d ON d.id=r.document_id AND d.source_path=f.path LEFT JOIN producers p ON p.id=coalesce(r.producer_id,d.producer_id) WHERE document_fts MATCH ?1 AND d.source_type='SOURCE_DOCUMENT' ORDER BY bm25(document_fts) LIMIT ?2",
             &[terms, &limit],
         )?;
         Ok(rows
@@ -373,7 +516,7 @@ impl StudioStore {
 
     pub fn show_label(&self, label: &str) -> Result<Option<studio_core::DocumentView>> {
         let rows = self.database.query(
-            "SELECT d.id,d.source_path,d.name,d.format,r.size_bytes,r.sha256,d.source_type,r.title,coalesce(p.name,'UNKNOWN'),r.publication_id,r.revision,r.published,arch.name,dev.family,d.document_type,r.license,r.restrictions,r.status,r.metadata_json,la.alias,c.locator,c.text FROM label_aliases la JOIN labels l ON l.id=la.label_id JOIN document_chunks c ON c.id=l.chunk_id JOIN documents d ON d.id=c.document_id JOIN document_revisions r ON r.id=c.revision_id LEFT JOIN producers p ON p.id=d.producer_id LEFT JOIN architectures arch ON arch.id=d.architecture_id LEFT JOIN devices dev ON dev.id=d.device_id WHERE la.alias=?1 OR l.label=?1 LIMIT 1",
+            "SELECT d.id,d.source_path,d.name,d.format,r.size_bytes,r.sha256,d.source_type,r.title,coalesce(p.name,'UNKNOWN'),r.publication_id,r.revision,r.published,arch.name,dev.family,d.document_type,r.license,r.restrictions,r.status,r.metadata_json,la.alias,c.locator,c.text,r.id FROM label_aliases la JOIN labels l ON l.id=la.label_id JOIN document_chunks c ON c.id=l.chunk_id JOIN documents d ON d.id=c.document_id JOIN document_revisions r ON r.id=c.revision_id LEFT JOIN producers p ON p.id=coalesce(r.producer_id,d.producer_id) LEFT JOIN architectures arch ON arch.id=d.architecture_id LEFT JOIN devices dev ON dev.id=d.device_id WHERE la.alias=?1 OR l.label=?1 LIMIT 1",
             &[label],
         )?;
         let Some(row) = rows.first() else {
@@ -402,9 +545,10 @@ impl StudioStore {
             status: row.text(17).map(str::to_owned),
             metadata_json: row.text(18).map(str::to_owned),
         };
+        let revision_id = row.text(22).unwrap_or_default().to_owned();
         let pages = self.database.query(
             "SELECT page_physical,page_printed,section,locator FROM document_pages WHERE revision_id=?1 AND locator=?2 ORDER BY page_physical",
-            &[&id, &locator],
+            &[&revision_id, &locator],
         )?.iter().map(|page| studio_core::PageReference {
             physical_page: page.number(0),
             printed_page: page.text(1).map(str::to_owned),
@@ -426,6 +570,23 @@ impl StudioStore {
             &[document_id, sha256],
         )?;
         Ok(!rows.is_empty())
+    }
+
+    fn transaction<T>(&self, action: impl FnOnce(&Database) -> Result<T>) -> Result<T> {
+        run(&self.database, "BEGIN IMMEDIATE")?;
+        match action(&self.database) {
+            Ok(value) => match run(&self.database, "COMMIT") {
+                Ok(()) => Ok(value),
+                Err(error) => {
+                    let _ = run(&self.database, "ROLLBACK");
+                    Err(error)
+                }
+            },
+            Err(error) => {
+                let _ = run(&self.database, "ROLLBACK");
+                Err(error)
+            }
+        }
     }
 
     /// Insert a new revision without changing older revision identities. An identical
@@ -568,6 +729,38 @@ impl StudioStore {
             ));
         }
         Ok(())
+    }
+}
+
+fn scalar_count(database: &Database, sql: &str) -> Result<u64> {
+    Ok(database
+        .query(sql, &[])?
+        .first()
+        .and_then(|row| row.number(0))
+        .unwrap_or(0))
+}
+
+fn document_metadata_from_row(row: &crate::QueryRow) -> DocumentMetadata {
+    DocumentMetadata {
+        id: row.text(0).unwrap_or_default().to_owned(),
+        path: row.text(1).unwrap_or_default().to_owned(),
+        name: row.text(2).unwrap_or_default().to_owned(),
+        format: row.text(3).map(str::to_owned),
+        size_bytes: row.number(4),
+        sha256: row.text(5).map(str::to_owned),
+        source_type: row.text(6).map(str::to_owned),
+        title: row.text(7).unwrap_or_default().to_owned(),
+        producer: row.text(8).unwrap_or("UNKNOWN").to_owned(),
+        publication_id: row.text(9).map(str::to_owned),
+        revision: row.text(10).map(str::to_owned),
+        published: row.text(11).map(str::to_owned),
+        architecture: row.text(12).map(str::to_owned),
+        family: row.text(13).map(str::to_owned),
+        doc_type: row.text(14).map(str::to_owned),
+        license: row.text(15).map(str::to_owned),
+        restrictions: row.text(16).map(str::to_owned),
+        status: row.text(17).map(str::to_owned),
+        metadata_json: row.text(18).map(str::to_owned),
     }
 }
 

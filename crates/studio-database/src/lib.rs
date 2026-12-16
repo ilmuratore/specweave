@@ -4,10 +4,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use studio_core::{
-    DocumentMetadata, DocumentView, InventorySummary, PageReference, Result, SourceCount,
-    StudioError, stable_label,
-};
+use studio_core::{Result, StudioError};
 
 fn sqlite_error(error: rusqlite::Error) -> StudioError {
     StudioError(error.to_string())
@@ -16,28 +13,28 @@ fn sqlite_error(error: rusqlite::Error) -> StudioError {
 pub mod studio;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueryRow {
+pub(crate) struct QueryRow {
     values: Vec<Option<String>>,
 }
 
 impl QueryRow {
-    pub fn text(&self, index: usize) -> Option<&str> {
+    pub(crate) fn text(&self, index: usize) -> Option<&str> {
         self.values.get(index).and_then(Option::as_deref)
     }
 
-    pub fn number(&self, index: usize) -> Option<u64> {
+    pub(crate) fn number(&self, index: usize) -> Option<u64> {
         self.text(index).and_then(|value| value.parse().ok())
     }
 }
 
-pub struct Database {
+pub(crate) struct Database {
     connection: Connection,
     path: PathBuf,
     read_only: bool,
 }
 
 impl Database {
-    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
+    pub(crate) fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
         Self::open(path.as_ref(), OpenFlags::SQLITE_OPEN_READ_ONLY, true)
     }
 
@@ -77,34 +74,22 @@ impl Database {
         Ok(database)
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
-    pub fn is_read_only(&self) -> Result<Option<bool>> {
+    pub(crate) fn is_read_only(&self) -> Result<Option<bool>> {
         self.connection
             .is_readonly(rusqlite::MAIN_DB)
             .map(Some)
             .map_err(sqlite_error)
     }
 
-    pub fn sqlite_version() -> String {
+    pub(crate) fn sqlite_version() -> String {
         rusqlite::version().to_owned()
     }
 
-    pub fn fts5_compile_option_present() -> bool {
-        Connection::open_in_memory()
-            .and_then(|connection| {
-                connection.query_row(
-                    "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
-                    [],
-                    |row| row.get::<_, bool>(0),
-                )
-            })
-            .unwrap_or(false)
-    }
-
-    pub fn fts5_available(&self) -> bool {
+    pub(crate) fn legacy_fts5_available(&self) -> bool {
         self.query(
             "SELECT count(*) FROM content_fts WHERE content_fts MATCH 'specweaveftsprobe'",
             &[],
@@ -115,7 +100,7 @@ impl Database {
                 .is_ok()
     }
 
-    pub fn integrity_check(&self) -> Result<String> {
+    pub(crate) fn integrity_check(&self) -> Result<String> {
         let rows = self.query("PRAGMA quick_check", &[])?;
         Ok(rows
             .first()
@@ -124,110 +109,7 @@ impl Database {
             .to_owned())
     }
 
-    pub fn inventory_summary(&self) -> Result<InventorySummary> {
-        let schema_version = self
-            .query("SELECT value FROM meta WHERE key='schema_version'", &[])
-            .ok()
-            .and_then(|rows| rows.first().and_then(|row| row.text(0)).map(str::to_owned));
-        let records = self.query("SELECT count(*) FROM documents", &[])?[0]
-            .number(0)
-            .unwrap_or(0);
-        let technical = self.query("SELECT count(*), coalesce(sum(r.size_bytes),0) FROM documents d LEFT JOIN document_revisions r ON r.id=d.current_revision_id WHERE d.source_type='SOURCE_DOCUMENT'", &[])?;
-        let technical_sources = technical[0].number(0).unwrap_or(0);
-        let bytes = self.query("SELECT coalesce(sum(size_bytes),0) FROM documents WHERE source_type IN ('SOURCE_DOCUMENT','SOURCE_METADATA')", &[])?[0].number(0).unwrap_or(0);
-        let grouped = self.query("SELECT source_type,count(*),coalesce(sum(size_bytes),0) FROM documents GROUP BY source_type ORDER BY source_type", &[])?;
-        let source_types = grouped
-            .iter()
-            .map(|row| SourceCount {
-                source_type: row.text(0).unwrap_or("UNKNOWN").to_owned(),
-                count: row.number(1).unwrap_or(0),
-                bytes: row.number(2).unwrap_or(0),
-            })
-            .collect();
-        let pages = self.query("SELECT count(*) FROM pages", &[])?[0]
-            .number(0)
-            .unwrap_or(0);
-        let chunks = self.query("SELECT count(*) FROM chunks", &[])?[0]
-            .number(0)
-            .unwrap_or(0);
-        Ok(InventorySummary {
-            schema_version,
-            sqlite_version: Self::sqlite_version(),
-            database_read_only: self.is_read_only()? == Some(true),
-            source_types,
-            records,
-            technical_sources,
-            bytes,
-            pages,
-            chunks,
-        })
-    }
-
-    pub fn document(&self, reference: &str) -> Result<Option<DocumentMetadata>> {
-        let rows = self.query(
-            "SELECT id,path,name,format,size_bytes,sha256,source_type,title,producer,publication_id,revision,published,architecture,family,doc_type,license,restrictions,status,metadata_json FROM documents WHERE id=?1 OR path=?1 LIMIT 1",
-            &[reference],
-        )?;
-        Ok(rows.first().map(document_from_row))
-    }
-
-    pub fn document_by_label(&self, reference: &str) -> Result<Option<DocumentView>> {
-        let mut candidates = self.query(
-            "SELECT d.id,d.path,d.name,d.format,d.size_bytes,d.sha256,d.source_type,d.title,d.producer,d.publication_id,d.revision,d.published,d.architecture,d.family,d.doc_type,d.license,d.restrictions,d.status,d.metadata_json,c.label,c.locator,c.text FROM chunks c JOIN documents d ON d.id=c.document_id WHERE c.label=?1 LIMIT 1",
-            &[reference],
-        )?;
-        if candidates.is_empty() {
-            candidates = self.query(
-                "SELECT d.id,d.path,d.name,d.format,d.size_bytes,d.sha256,d.source_type,d.title,d.producer,d.publication_id,d.revision,d.published,d.architecture,d.family,d.doc_type,d.license,d.restrictions,d.status,d.metadata_json,f.label,f.locator,f.text FROM content_fts f JOIN documents d ON d.path=f.path WHERE f.label=?1 LIMIT 1",
-                &[reference],
-            )?;
-        }
-        if candidates.is_empty() {
-            let parts: Vec<_> = reference.splitn(4, ':').collect();
-            if parts.len() == 4 {
-                let possible = self.query(
-                    "SELECT d.id,d.path,d.name,d.format,d.size_bytes,d.sha256,d.source_type,d.title,d.producer,d.publication_id,d.revision,d.published,d.architecture,d.family,d.doc_type,d.license,d.restrictions,d.status,d.metadata_json,c.label,c.locator,c.text FROM chunks c JOIN documents d ON d.id=c.document_id WHERE d.id=?1",
-                    &[parts[1]],
-                )?;
-                candidates = possible
-                    .into_iter()
-                    .filter(|row| {
-                        stable_label(
-                            row.text(0).unwrap_or(""),
-                            row.text(20).unwrap_or(""),
-                            row.text(19).unwrap_or(""),
-                        ) == reference
-                    })
-                    .take(1)
-                    .collect();
-            }
-        }
-        let Some(row) = candidates.first() else {
-            return Ok(None);
-        };
-        let metadata = document_from_row_prefix(row);
-        let stored_label = row.text(19).unwrap_or_default().to_owned();
-        let locator = row.text(20).unwrap_or_default().to_owned();
-        let excerpt = row.text(21).unwrap_or_default().to_owned();
-        let pages = self.query(
-            "SELECT page_physical,page_printed,section,locator FROM pages WHERE document_id=?1 AND locator=?2 ORDER BY page_physical",
-            &[&metadata.id, &locator],
-        )?.iter().map(|page| PageReference {
-            physical_page: page.number(0),
-            printed_page: page.text(1).map(str::to_owned),
-            section: page.text(2).map(str::to_owned),
-            locator: page.text(3).unwrap_or_default().to_owned(),
-        }).collect();
-        Ok(Some(DocumentView {
-            metadata,
-            stored_label,
-            locator,
-            excerpt,
-            pages,
-        }))
-    }
-
-    pub fn query(&self, sql: &str, parameters: &[&str]) -> Result<Vec<QueryRow>> {
+    pub(crate) fn query(&self, sql: &str, parameters: &[&str]) -> Result<Vec<QueryRow>> {
         let mut statement = self.connection.prepare(sql).map_err(sqlite_error)?;
         let params = params_from_iter(parameters.iter().copied());
         if statement.column_count() == 0 {
@@ -255,34 +137,6 @@ impl Database {
     }
 }
 
-fn document_from_row(row: &QueryRow) -> DocumentMetadata {
-    DocumentMetadata {
-        id: row.text(0).unwrap_or_default().to_owned(),
-        path: row.text(1).unwrap_or_default().to_owned(),
-        name: row.text(2).unwrap_or_default().to_owned(),
-        format: row.text(3).map(str::to_owned),
-        size_bytes: row.number(4),
-        sha256: row.text(5).map(str::to_owned),
-        source_type: row.text(6).map(str::to_owned),
-        title: row.text(7).unwrap_or_default().to_owned(),
-        producer: row.text(8).unwrap_or_default().to_owned(),
-        publication_id: row.text(9).map(str::to_owned),
-        revision: row.text(10).map(str::to_owned),
-        published: row.text(11).map(str::to_owned),
-        architecture: row.text(12).map(str::to_owned),
-        family: row.text(13).map(str::to_owned),
-        doc_type: row.text(14).map(str::to_owned),
-        license: row.text(15).map(str::to_owned),
-        restrictions: row.text(16).map(str::to_owned),
-        status: row.text(17).map(str::to_owned),
-        metadata_json: row.text(18).map(str::to_owned),
-    }
-}
-
-fn document_from_row_prefix(row: &QueryRow) -> DocumentMetadata {
-    document_from_row(row)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupSummary {
     pub path: PathBuf,
@@ -290,7 +144,10 @@ pub struct BackupSummary {
 }
 
 /// Creates a new, non-overwriting snapshot with SQLite's Online Backup API.
-pub fn backup_to(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> Result<BackupSummary> {
+pub(crate) fn backup_to(
+    source: impl AsRef<Path>,
+    destination: impl AsRef<Path>,
+) -> Result<BackupSummary> {
     let source = Database::open_read_only(source)?;
     let destination = destination.as_ref();
     if destination.exists() {

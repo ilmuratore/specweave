@@ -76,7 +76,7 @@ fn clean_cli_initializes_indexes_searches_and_verifies_synthetic_library() {
     );
     let index_json = String::from_utf8(index.stdout).expect("index JSON is UTF-8");
     assert!(
-        index_json.contains("\"indexed_text_documents\": 1"),
+        index_json.contains("\"indexed\": 1") && index_json.contains("\"failures\": []"),
         "{index_json}"
     );
 

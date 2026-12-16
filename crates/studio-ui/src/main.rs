@@ -2,19 +2,16 @@ use eframe::egui;
 use egui_dock::{DockArea, DockState, TabViewer};
 use serde::{Deserialize, Serialize};
 use std::{
+    fs::OpenOptions,
+    io::Write,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
 };
-use studio_core::WorkspaceStatus;
-use studio_core::{CancellationToken, SearchHit};
-use studio_database::{Database, studio::StudioStore};
-use studio_indexer::{
-    ChangeKind, DEFAULT_MAX_TEXT_BYTES, ScanConfig, ScanProgress, ScanReport, scan,
-    to_index_document,
+use studio_app::{
+    CancellationToken, DEFAULT_MAX_TEXT_BYTES, IndexOperationReport, IndexProgress,
+    InventorySummary, ScanConfig, SearchHit, StudioApplication, WorkspaceStatus,
 };
-use studio_search::search_documents;
-use studio_workspace::inspect_git_workspace;
 
 fn main() -> eframe::Result {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
@@ -126,17 +123,8 @@ impl Default for UserSettings {
 }
 
 struct ScanMessage {
-    progress: Option<ScanProgress>,
+    progress: Option<IndexProgress>,
     report: Option<Result<IndexOperationReport, String>>,
-}
-
-struct IndexOperationReport {
-    scan: ScanReport,
-    indexed: usize,
-    relocated: usize,
-    existing_or_duplicate: usize,
-    unsupported: usize,
-    failures: Vec<String>,
 }
 
 struct StudioApp {
@@ -148,8 +136,8 @@ struct StudioState {
     english: bool,
     dark: bool,
     settings: UserSettings,
-    database: Option<Database>,
-    database_summary: Option<studio_core::InventorySummary>,
+    application: Option<StudioApplication>,
+    database_summary: Option<InventorySummary>,
     database_error: Option<String>,
     query: String,
     results: Vec<SearchHit>,
@@ -158,7 +146,7 @@ struct StudioState {
     workspace_error: Option<String>,
     scan_receiver: Option<Receiver<ScanMessage>>,
     scan_cancel: Option<CancellationToken>,
-    scan_progress: Option<ScanProgress>,
+    scan_progress: Option<IndexProgress>,
     scan_report: Option<IndexOperationReport>,
     scan_error: Option<String>,
     settings_message: Option<String>,
@@ -172,7 +160,7 @@ impl StudioApp {
                 english: false,
                 dark: true,
                 settings: UserSettings::default(),
-                database: None,
+                application: None,
                 database_summary: None,
                 database_error: None,
                 query: String::new(),
@@ -211,16 +199,27 @@ impl StudioState {
     }
 
     fn load_settings(&mut self) {
-        if let Ok(bytes) = std::fs::read(self.settings_path())
-            && let Ok(settings) = serde_json::from_slice::<UserSettings>(&bytes)
-        {
-            if std::env::var_os("SPECWEAVE_DATABASE").is_none() {
-                self.settings.database_path = settings.database_path;
+        let path = self.settings_path();
+        match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<UserSettings>(&bytes) {
+                Ok(settings) => {
+                    if std::env::var_os("SPECWEAVE_DATABASE").is_none() {
+                        self.settings.database_path = settings.database_path;
+                    }
+                    if std::env::var_os("SPECWEAVE_LIBRARY").is_none() {
+                        self.settings.library_root = settings.library_root;
+                    }
+                    self.settings.workspace_path = settings.workspace_path;
+                    self.settings.max_text_bytes = settings.max_text_bytes.clamp(1, 1_073_741_824);
+                }
+                Err(error) => {
+                    self.settings_message = Some(format!("Settings file is invalid: {error}"))
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                self.settings_message = Some(format!("Settings could not be read: {error}"))
             }
-            if std::env::var_os("SPECWEAVE_LIBRARY").is_none() {
-                self.settings.library_root = settings.library_root;
-            }
-            self.settings.workspace_path = settings.workspace_path;
         }
     }
 
@@ -231,9 +230,32 @@ impl StudioState {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             let bytes =
                 serde_json::to_vec_pretty(&self.settings).map_err(|error| error.to_string())?;
-            let temporary = path.with_extension("json.new");
-            std::fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
-            std::fs::rename(temporary, path).map_err(|error| error.to_string())
+            let file_name = path
+                .file_name()
+                .ok_or("Settings file has no name")?
+                .to_string_lossy();
+            let suffix = std::process::id();
+            let temporary = parent.join(format!("{file_name}.new-{suffix}"));
+            let backup = parent.join(format!("{file_name}.old-{suffix}"));
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)
+                .map_err(|error| error.to_string())?;
+            file.write_all(&bytes).map_err(|error| error.to_string())?;
+            file.sync_all().map_err(|error| error.to_string())?;
+            drop(file);
+            if path.exists() {
+                std::fs::rename(&path, &backup).map_err(|error| error.to_string())?;
+                if let Err(error) = std::fs::rename(&temporary, &path) {
+                    let _ = std::fs::rename(&backup, &path);
+                    return Err(error.to_string());
+                }
+                std::fs::remove_file(backup).map_err(|error| error.to_string())?;
+            } else {
+                std::fs::rename(&temporary, &path).map_err(|error| error.to_string())?;
+            }
+            Ok(())
         })();
         self.settings_message = Some(match result {
             Ok(()) => if self.english {
@@ -247,28 +269,35 @@ impl StudioState {
     }
 
     fn connect_database(&mut self) {
-        match Database::open_read_only(&self.settings.database_path) {
-            Ok(database) => match database.inventory_summary() {
+        if let Some(cancellation) = &self.scan_cancel {
+            cancellation.cancel();
+        }
+        self.application = None;
+        self.database_summary = None;
+        self.results.clear();
+        self.selected = None;
+        self.scan_report = None;
+        self.database_error = None;
+        match StudioApplication::connect(&self.settings.database_path) {
+            Ok(application) => match application.statistics() {
                 Ok(summary) => {
-                    self.database = Some(database);
                     self.database_summary = Some(summary);
-                    self.database_error = None;
+                    self.application = Some(application);
                 }
                 Err(error) => self.database_error = Some(error.to_string()),
             },
-            Err(error) => {
-                self.database = None;
-                self.database_summary = None;
-                self.database_error = Some(error.to_string());
-            }
+            Err(error) => self.database_error = Some(error.to_string()),
         }
     }
 
     fn run_search(&mut self) {
-        let Some(database) = &self.database else {
+        let Some(application) = &self.application else {
+            self.results.clear();
+            self.selected = None;
+            self.database_error = Some("Nessun database Studio connesso".into());
             return;
         };
-        match search_documents(database, &self.query, 100) {
+        match application.search(&self.query, 100) {
             Ok(results) => {
                 self.results = results;
                 self.database_error = None;
@@ -278,7 +307,7 @@ impl StudioState {
     }
 
     fn inspect_workspace(&mut self) {
-        match inspect_git_workspace(&self.settings.workspace_path) {
+        match StudioApplication::default().workspace_status(&self.settings.workspace_path) {
             Ok(status) => {
                 self.workspace = Some(status);
                 self.workspace_error = None;
@@ -289,6 +318,11 @@ impl StudioState {
 
     fn start_scan(&mut self) {
         if self.scan_receiver.is_some() {
+            return;
+        }
+        if self.application.is_none() {
+            self.scan_error =
+                Some("Connect a valid native Studio database before indexing.".into());
             return;
         }
         let root = PathBuf::from(&self.settings.library_root);
@@ -304,68 +338,33 @@ impl StudioState {
         let cancellation = CancellationToken::default();
         let worker_token = cancellation.clone();
         let (sender, receiver) = mpsc::channel();
-        thread::spawn(move || {
-            let report = scan(&config, &worker_token, |progress| {
+        let worker = thread::Builder::new()
+            .name("specweave-library-indexer".into())
+            .spawn(move || {
+                let report = StudioApplication::connect(&database_path)
+                    .and_then(|application| {
+                        application.index_library(&config, &library_id, &worker_token, |progress| {
+                            if sender
+                                .send(ScanMessage {
+                                    progress: Some(progress),
+                                    report: None,
+                                })
+                                .is_err()
+                            {
+                                worker_token.cancel();
+                            }
+                        })
+                    })
+                    .map_err(|error| error.to_string());
                 let _ = sender.send(ScanMessage {
-                    progress: Some(progress),
-                    report: None,
+                    progress: None,
+                    report: Some(report),
                 });
-            })
-            .map_err(|error| error.to_string())
-            .and_then(|scan_report| {
-                let store = StudioStore::open_read_write(&database_path)
-                    .map_err(|error| error.to_string())?;
-                let mut summary = IndexOperationReport {
-                    scan: scan_report,
-                    indexed: 0,
-                    relocated: 0,
-                    existing_or_duplicate: 0,
-                    unsupported: 0,
-                    failures: Vec::new(),
-                };
-                let total = summary.scan.files.len();
-                for (index, entry) in summary.scan.files.iter().enumerate() {
-                    if worker_token.is_cancelled() {
-                        return Err("Indexing cancelled; completed document revisions are preserved and the next run can resume.".into());
-                    }
-                    let revision_exists = store
-                        .has_revision(&entry.record.document_id, &entry.record.sha256)
-                        .map_err(|error| error.to_string())?;
-                    let moved = matches!(entry.change, ChangeKind::Moved { .. });
-                    if entry.duplicate_of.is_some() || (revision_exists && !moved) {
-                        summary.existing_or_duplicate += 1;
-                        continue;
-                    }
-                    match to_index_document(
-                        &config.root,
-                        &library_id,
-                        &entry.record,
-                        config.max_text_bytes,
-                    ) {
-                        Ok(Some(document)) => match store.index_document(&document) {
-                            Ok((_, true)) => summary.relocated += 1,
-                            Ok((_, false)) => summary.indexed += 1,
-                            Err(error) => summary.failures.push(format!("{}: {error}", entry.record.relative_path)),
-                        },
-                        Ok(None) => summary.unsupported += 1,
-                        Err(error) => summary.failures.push(format!("{}: {error}", entry.record.relative_path)),
-                    }
-                    let _ = sender.send(ScanMessage {
-                        progress: Some(ScanProgress {
-                            completed: index + 1,
-                            total,
-                            relative_path: entry.record.relative_path.clone(),
-                        }),
-                        report: None,
-                    });
-                }
-                Ok(summary)
             });
-            let _ = sender.send(ScanMessage {
-                progress: None,
-                report: Some(report),
-            });
-        });
+        if let Err(error) = worker {
+            self.scan_error = Some(format!("Unable to start indexing worker: {error}"));
+            return;
+        }
         self.scan_cancel = Some(cancellation);
         self.scan_receiver = Some(receiver);
         self.scan_progress = None;
@@ -391,6 +390,8 @@ impl StudioState {
                         }
                         self.scan_receiver = None;
                         self.scan_cancel = None;
+                        self.scan_progress = None;
+                        context.request_repaint();
                         break;
                     }
                 }
@@ -399,6 +400,8 @@ impl StudioState {
                     self.scan_error = Some("Background scan stopped unexpectedly".into());
                     self.scan_receiver = None;
                     self.scan_cancel = None;
+                    self.scan_progress = None;
+                    context.request_repaint();
                     break;
                 }
             }
@@ -576,24 +579,50 @@ impl StudioTabViewer<'_> {
             "Documenti"
         });
         ui.label(format!("Root: {}", self.state.settings.library_root));
-        let Some(database) = &self.state.database else {
+        let Some(application) = &self.state.application else {
             ui.label("Database non connesso");
             return;
         };
-        match database.query("SELECT COALESCE(r.title,d.name),COALESCE(p.name,d.producer_raw,''),COALESCE(r.revision,''),d.source_path,COALESCE(r.sha256,''),COALESCE(r.size_bytes,0),COALESCE(r.status,'') FROM documents d LEFT JOIN document_revisions r ON r.id=d.current_revision_id LEFT JOIN producers p ON p.id=COALESCE(r.producer_id,d.producer_id) ORDER BY 1 LIMIT 500", &[]) {
-            Ok(rows) => {
+        match application.documents(500, 0) {
+            Ok(documents) => {
                 egui::ScrollArea::both().show(ui, |ui| {
-                    egui::Grid::new("library-table").striped(true).show(ui, |ui| {
-                        for header in ["Titolo", "Ente", "Revisione", "Percorso", "SHA256", "Byte", "Stato"] { ui.strong(header); }
-                        ui.end_row();
-                        for row in rows {
-                            for column in 0..7 { ui.label(row.text(column).unwrap_or("UNKNOWN")); }
+                    egui::Grid::new("library-table")
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for header in [
+                                "Titolo",
+                                "Ente",
+                                "Revisione",
+                                "Percorso",
+                                "SHA256",
+                                "Byte",
+                                "Stato",
+                            ] {
+                                ui.strong(header);
+                            }
                             ui.end_row();
-                        }
-                    });
+                            for document in documents {
+                                for value in [
+                                    document.title,
+                                    document.producer,
+                                    document.revision.unwrap_or_else(|| "UNKNOWN".into()),
+                                    document.path,
+                                    document.sha256.unwrap_or_else(|| "UNKNOWN".into()),
+                                    document
+                                        .size_bytes
+                                        .map_or_else(|| "0".into(), |value| value.to_string()),
+                                    document.status.unwrap_or_else(|| "UNKNOWN".into()),
+                                ] {
+                                    ui.label(value);
+                                }
+                                ui.end_row();
+                            }
+                        });
                 });
             }
-            Err(error) => { ui.colored_label(egui::Color32::LIGHT_RED, error.to_string()); }
+            Err(error) => {
+                ui.colored_label(egui::Color32::LIGHT_RED, error.to_string());
+            }
         }
     }
 
@@ -673,13 +702,23 @@ impl StudioTabViewer<'_> {
             hit.sha256.as_deref().unwrap_or("UNKNOWN")
         ));
         ui.monospace(format!("Label: {}", hit.stable_label));
-        if let Some(database) = &self.state.database {
-            match database.document_by_label(&hit.stable_label) {
+        if let Some(application) = &self.state.application {
+            match application.resolve_label(&hit.stable_label) {
                 Ok(Some(document)) => {
                     ui.label(format!("{} - {:?}", document.locator, document.pages));
                     egui::ScrollArea::both().show(ui, |ui| {
                         ui.label(document.excerpt);
                     });
+                    let _ = match application.resolve_source_path(
+                        &document.metadata.id,
+                        Path::new(&self.state.settings.library_root),
+                    ) {
+                        Ok(Some(path)) => ui.monospace(format!("Source: {}", path.display())),
+                        Ok(None) => {
+                            ui.weak("Source file is not present in the selected library root.")
+                        }
+                        Err(error) => ui.colored_label(egui::Color32::LIGHT_RED, error.to_string()),
+                    };
                 }
                 Ok(None) => {
                     ui.label("Riferimento persistente non risolto nel database.");
@@ -711,17 +750,13 @@ impl StudioTabViewer<'_> {
             "Archivi e repository"
         });
         ui.label(if self.state.english { "ZIP entries are inspected in memory with path and expansion limits. Nested archives and binary members remain unextracted." } else { "Le voci ZIP sono ispezionate in memoria con limiti di percorso ed espansione. Archivi annidati e file binari non vengono estratti." });
-        if let Some(database) = &self.state.database {
-            match database.query(
-                "SELECT format,count(*) FROM documents GROUP BY format ORDER BY format",
-                &[],
-            ) {
-                Ok(rows) => {
-                    for row in rows {
+        if let Some(application) = &self.state.application {
+            match application.archives() {
+                Ok(archives) => {
+                    for archive in archives {
                         ui.label(format!(
-                            "{}: {}",
-                            row.text(0).unwrap_or("UNKNOWN"),
-                            row.text(1).unwrap_or("0")
+                            "{}: {} files, {} bytes",
+                            archive.format, archive.documents, archive.bytes
                         ));
                     }
                 }
@@ -818,6 +853,7 @@ impl StudioTabViewer<'_> {
             }
         });
         if let Some(progress) = &self.state.scan_progress {
+            ui.label(format!("{:?}", progress.phase));
             ui.add(
                 egui::ProgressBar::new(progress.completed as f32 / progress.total.max(1) as f32)
                     .show_percentage(),
@@ -830,7 +866,10 @@ impl StudioTabViewer<'_> {
         if let Some(report) = &self.state.scan_report {
             ui.label(format!("Scan: {} files, {} bytes hashed, {} unsupported; indexed {}, relocated {}, failures {}", report.scan.summary.total_files, report.scan.summary.bytes_hashed, report.scan.summary.unsupported, report.indexed, report.relocated, report.failures.len()));
             for failure in report.failures.iter().take(20) {
-                ui.colored_label(egui::Color32::LIGHT_RED, failure);
+                ui.colored_label(
+                    egui::Color32::LIGHT_RED,
+                    format!("{}: {}", failure.relative_path, failure.error),
+                );
             }
         }
         if let Some(error) = &self.state.scan_error {
@@ -880,8 +919,18 @@ impl StudioTabViewer<'_> {
                 })
                 .clicked()
         {
-            match StudioStore::create_empty(&self.state.settings.database_path) {
-                Ok(_) => self.state.connect_database(),
+            match StudioApplication::initialize(&self.state.settings.database_path) {
+                Ok(application) => {
+                    self.state.application = Some(application);
+                    self.state.database_summary = self
+                        .state
+                        .application
+                        .as_ref()
+                        .and_then(|app| app.statistics().ok());
+                    self.state.database_error = None;
+                    self.state.results.clear();
+                    self.state.selected = None;
+                }
                 Err(error) => self.state.database_error = Some(error.to_string()),
             }
         }

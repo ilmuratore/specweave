@@ -7,3 +7,5 @@ ZIP entries with unsafe paths are rejected; symbolic links are not extracted; ne
 Parser state describes extraction/indexing only. It must not be interpreted as authenticity, provenance verification, current revision, license permission, or technical completeness. Those checks belong to later explicit verification workflows.
 
 Keep user libraries, databases, cache, reports, local Cargo vendor sources, credentials, and logs outside the public repository. `.vendor`, `.dependency-bootstrap`, and local `.cargo/config.toml` are ignored. The project license remains undecided; no license file is included. Linux/macOS security behavior is not yet verified.
+
+Runtime database access is mediated by the application service layer; frontend crates do not construct SQL queries. The ordinary runtime opens the native Studio schema. Legacy database support is restricted to explicit migration operations. Index workers support cancellation and report terminal status; database switching requests cancellation before dropping the connected application session. Indexing writes each document transactionally rather than wrapping the entire library in one transaction.

@@ -3931,18 +3931,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
+name = "studio-app"
+version = "0.1.0-alpha"
+dependencies = [
+ "studio-core",
+ "studio-database",
+ "studio-indexer",
+ "studio-search",
+ "studio-workspace",
+ "zip",
+]
+
+[[package]]
 name = "studio-cli"
 version = "0.1.0-alpha"
 dependencies = [
  "clap",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "studio-app",
  "studio-core",
- "studio-database",
- "studio-indexer",
- "studio-search",
- "studio-workspace",
 ]
 
 [[package]]
@@ -3993,11 +4001,7 @@ dependencies = [
  "egui_dock",
  "serde",
  "serde_json",
- "studio-core",
- "studio-database",
- "studio-indexer",
- "studio-search",
- "studio-workspace",
+ "studio-app",
 ]
 
 [[package]]

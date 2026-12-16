@@ -11,3 +11,9 @@ Parsers report parser/version/state and notes. Implemented adapters cover UTF-8 
 The Rust desktop application uses eframe/egui with egui_dock. It provides dashboard, library, FTS search, text/reference reader, archive status, Git workspace status, indexing tasks, and settings. The reader does not yet render PDF pages as graphics. There is no symbol browser, automatic official-source discovery, or update monitor.
 
 Windows is the only platform built and exercised in this task. Linux and macOS support remain unverified. Local dependencies are pinned in `Cargo.lock`; local vendor/configuration data is excluded from Git. User libraries, databases, caches, and reports are not repository content.
+
+## A3-R1 deep refactor
+
+CLI and GUI now share `studio-app` application services. `StudioApplication` is the runtime boundary for native database connection, statistics, documents, search, labels, revisions, archives, source path resolution, verification, workspace inspection, backup/restore, and library indexing. GUI and CLI do not issue SQL directly. `studio-database` owns the native Studio schema and low-level SQLite access; the legacy schema is reachable only through the explicit migration command/API.
+
+Library indexing uses one typed operation report and progress contract in `studio-indexer`, called through `studio-app` by both frontends. The GUI clears document/search state on database reconnection, cancels an active index operation on database switch, and resets progress on terminal completion. End-to-end service tests use synthetic databases and exercise the same API as the GUI. Interactive visual acceptance remains with the maintainer.
