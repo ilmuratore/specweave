@@ -30,3 +30,8 @@ Shared native application services now back both CLI and GUI, with synthetic app
 ## A6 groundwork (partial; not started as a full phase)
 - Persistent source metadata and explicit unsupported network status are available through `studio-app`.
 - Source authenticity, current revision, licensing, safe HTTPS download, activation/revision history, reindex orchestration, periodic monitoring, and maintainer notifications remain unimplemented.
+
+### A4-R1 IDE layout and editor corrections — implemented; maintainer graphical review pending
+- Added traditional File/Edit/View/Project/Windows/Help menus, compact navigation, persistent lazy project tree, manual refresh, and editor-only default dock layout.
+- Mixed newline files can be viewed without altering the source and converted only after explicit LF/CRLF selection. LF, CRLF, CR, BOM, empty, and missing-final-newline behavior is covered by synthetic tests.
+- Do not begin A5 until the maintainer has visually verified navigation, file opening, and menus.

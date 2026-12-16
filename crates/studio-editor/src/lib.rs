@@ -253,10 +253,12 @@ impl WorkspaceExplorer {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LineEnding {
+pub enum LineEnding {
     Lf,
     CrLf,
     Cr,
+    Mixed,
+    None,
 }
 
 #[derive(Debug, Clone)]
@@ -267,6 +269,7 @@ pub struct EditorDocument {
     saved_text: String,
     original_hash: String,
     line_ending: LineEnding,
+    conversion: Option<LineEnding>,
     bom: bool,
     pub language: String,
 }
@@ -332,24 +335,7 @@ impl EditorDocument {
         let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
         let body = if bom { &bytes[3..] } else { &bytes[..] };
         let decoded = std::str::from_utf8(body).map_err(|_| EditorError::InvalidUtf8)?;
-        let crlf = decoded.matches("\r\n").count();
-        let without_crlf = decoded.replace("\r\n", "");
-        let cr = without_crlf.matches('\r').count();
-        let lf = without_crlf.matches('\n').count();
-        let kinds = [crlf > 0, cr > 0, lf > 0]
-            .into_iter()
-            .filter(|present| *present)
-            .count();
-        if kinds > 1 {
-            return Err(EditorError::MixedLineEndings);
-        }
-        let line_ending = if crlf > 0 {
-            LineEnding::CrLf
-        } else if cr > 0 {
-            LineEnding::Cr
-        } else {
-            LineEnding::Lf
-        };
+        let line_ending = detect_line_endings(decoded);
         let text = decoded.replace("\r\n", "\n").replace('\r', "\n");
         let language = path
             .extension()
@@ -363,13 +349,35 @@ impl EditorDocument {
             text,
             original_hash,
             line_ending,
+            conversion: None,
             bom,
             language,
         })
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.text != self.saved_text
+        self.text != self.saved_text || self.conversion.is_some()
+    }
+    pub fn is_read_only(&self) -> bool {
+        self.line_ending == LineEnding::Mixed && self.conversion.is_none()
+    }
+    pub fn line_ending_description(&self) -> &'static str {
+        match self.conversion.unwrap_or(self.line_ending) {
+            LineEnding::Lf => "LF",
+            LineEnding::CrLf => "CRLF",
+            LineEnding::Cr => "CR",
+            LineEnding::Mixed => "Mixed (read-only)",
+            LineEnding::None => "None",
+        }
+    }
+    pub fn convert_mixed_line_endings(&mut self, target: LineEnding) -> bool {
+        if self.line_ending != LineEnding::Mixed
+            || !matches!(target, LineEnding::Lf | LineEnding::CrLf)
+        {
+            return false;
+        }
+        self.conversion = Some(target);
+        true
     }
     pub fn has_external_change(&self) -> bool {
         fs::read(&self.path)
@@ -377,7 +385,7 @@ impl EditorDocument {
             .unwrap_or(true)
     }
     pub fn line_count(&self) -> usize {
-        self.text.lines().count().max(1)
+        self.text.bytes().filter(|byte| *byte == b'\n').count() + 1
     }
 
     pub fn find(&self, needle: &str, from: usize) -> Option<usize> {
@@ -424,14 +432,26 @@ impl EditorDocument {
     }
 
     pub fn save(&mut self) -> Result<(), EditorError> {
+        if self.is_read_only() {
+            if self.text != self.saved_text {
+                return Err(EditorError::MixedLineEndings);
+            }
+            return if self.has_external_change() {
+                Err(EditorError::ExternalModification)
+            } else {
+                Ok(())
+            };
+        }
         let existing = fs::read(&self.path)?;
         if digest(&existing) != self.original_hash {
             return Err(EditorError::ExternalModification);
         }
-        let ending = match self.line_ending {
+        let ending = match self.conversion.unwrap_or(self.line_ending) {
             LineEnding::Lf => "\n",
             LineEnding::CrLf => "\r\n",
             LineEnding::Cr => "\r",
+            LineEnding::Mixed => return Err(EditorError::MixedLineEndings),
+            LineEnding::None => "\n",
         };
         let mut bytes = if ending == "\n" {
             self.text.as_bytes().to_vec()
@@ -484,7 +504,44 @@ impl EditorDocument {
         }
         self.original_hash = digest(&bytes);
         self.saved_text.clone_from(&self.text);
+        self.line_ending = self.conversion.take().unwrap_or_else(|| {
+            if self.text.contains('\n') && self.line_ending == LineEnding::None {
+                LineEnding::Lf
+            } else {
+                self.line_ending
+            }
+        });
         Ok(())
+    }
+}
+
+fn detect_line_endings(text: &str) -> LineEnding {
+    let bytes = text.as_bytes();
+    let (mut lf, mut crlf, mut cr) = (false, false, false);
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\r' if bytes.get(index + 1) == Some(&b'\n') => {
+                crlf = true;
+                index += 2;
+            }
+            b'\r' => {
+                cr = true;
+                index += 1;
+            }
+            b'\n' => {
+                lf = true;
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    match (lf, crlf, cr) {
+        (false, false, false) => LineEnding::None,
+        (true, false, false) => LineEnding::Lf,
+        (false, true, false) => LineEnding::CrLf,
+        (false, false, true) => LineEnding::Cr,
+        _ => LineEnding::Mixed,
     }
 }
 
@@ -818,6 +875,56 @@ mod tests {
                 0xEF, 0xBB, 0xBF, b'f', b'n', b' ', b'n', b'e', b'w', b'\r', b'\n'
             ]
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn line_endings_open_without_silent_rewrite_and_require_opt_in_conversion_when_mixed() {
+        let root = temp_dir();
+        for (name, bytes, expected) in [
+            ("lf.rs", b"one\ntwo\n".as_slice(), "LF"),
+            ("crlf.toml", b"one\r\ntwo\r\n".as_slice(), "CRLF"),
+            (
+                "mixed.md",
+                b"one\r\ntwo\nthree\r".as_slice(),
+                "Mixed (read-only)",
+            ),
+            ("bom.rs", b"\xEF\xBB\xBFfn main() {}\r\n".as_slice(), "CRLF"),
+            ("empty.txt", b"".as_slice(), "None"),
+            ("no-final-newline.md", b"last line".as_slice(), "None"),
+        ] {
+            let path = root.join(name);
+            fs::write(&path, bytes).unwrap();
+            let mut document =
+                EditorDocument::open(path.clone(), PathBuf::from(name), 1024).unwrap();
+            assert_eq!(document.line_ending_description(), expected, "{name}");
+            if name == "mixed.md" {
+                assert!(document.is_read_only());
+                assert_eq!(document.text, "one\ntwo\nthree\n");
+                document.save().unwrap();
+                assert_eq!(fs::read(&path).unwrap(), bytes);
+                assert!(document.convert_mixed_line_endings(LineEnding::CrLf));
+                assert!(!document.is_read_only());
+                document.save().unwrap();
+                assert_eq!(fs::read(path).unwrap(), b"one\r\ntwo\r\nthree\r\n");
+            } else {
+                assert!(!document.is_read_only());
+                assert_eq!(fs::read(&path).unwrap(), bytes);
+                if name == "lf.rs" {
+                    document.text = document.text.replace("one", "ONE");
+                    document.save().unwrap();
+                    assert_eq!(fs::read(&path).unwrap(), b"ONE\ntwo\n");
+                } else if name == "empty.txt" {
+                    document.text.push_str("created");
+                    document.save().unwrap();
+                    assert_eq!(fs::read(&path).unwrap(), b"created");
+                } else if name == "no-final-newline.md" {
+                    document.text.push_str(" edited");
+                    document.save().unwrap();
+                    assert_eq!(fs::read(&path).unwrap(), b"last line edited");
+                }
+            }
+        }
         let _ = fs::remove_dir_all(root);
     }
 

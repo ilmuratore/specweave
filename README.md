@@ -42,3 +42,5 @@ The database, library root, and scan cache are caller-configured. The UI also le
 ## Privacy and licensing
 
 Processing is local; documents and source code are not uploaded or executed. Keep private databases, libraries, caches, reports, vendor sources, and credentials outside the public source repository. No project license has been approved or applied; MIT OR Apache-2.0 remains a proposal awaiting maintainer approval.
+
+The IDE shell includes a traditional menu bar and a persistent hierarchical project explorer. Mixed-line-ending UTF-8 files can be consulted read-only and are converted only after an explicit LF/CRLF choice. The default layout opens one Editor tab; other panes are available from compact navigation and the Windows menu.

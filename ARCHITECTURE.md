@@ -27,3 +27,9 @@ The editor uses multiple file tabs, line numbers, monospace presentation, lightw
 ## Official-source groundwork
 
 `studio-app` owns a local, persistent official-source registry with library/workspace scopes, provenance and verification state fields, HTTPS URL validation, and local candidate staging with format/size/hash checks. Hash/integrity results do not assert publisher authenticity or technical validity. Network checks, remote downloads, redirect/TLS policy enforcement, automatic indexing/activation, scheduled monitoring, and notifications are not implemented; source checks return an explicit unsupported result. These are future acquisition-service work, not completed A6 functionality.
+
+## A4-R1 IDE shell and text-file round trip
+
+The native UI is organized into `menu_bar` and `workspace_tree` modules. A traditional menu dispatches typed actions; database connection and initialization remain in Settings. Compact navigation opens dock panes. The project explorer is persistent and resizable, loads children on expansion, preserves selection and expanded paths, and refreshes explicitly. The initial/reset dock layout opens the editor only.
+
+`EditorDocument` accepts valid UTF-8 with LF, CRLF, CR, no terminators, and UTF-8 BOM. Homogeneous endings are retained on save. Mixed-ending files open as a normalized view but remain read-only; a no-op save does not write. Editing requires explicit user conversion to LF or CRLF.

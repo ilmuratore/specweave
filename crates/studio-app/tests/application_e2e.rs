@@ -277,3 +277,22 @@ fn identical_relative_paths_in_two_workspaces_have_independent_document_ids() {
     assert_eq!(second.len(), 1);
     assert_ne!(first[0].document_id, second[0].document_id);
 }
+
+#[test]
+fn application_opens_rust_toml_and_markdown_through_editor_service() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.path().join("project");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/lib.rs"), "pub fn sample() {}\n").unwrap();
+    fs::write(root.join("Cargo.toml"), "[package]\nname = \"fixture\"\n").unwrap();
+    fs::write(root.join("README.md"), "# Fixture\n\nText.\n").unwrap();
+    let application = StudioApplication::default();
+    for relative in ["src/lib.rs", "Cargo.toml", "README.md"] {
+        let document = application
+            .open_workspace_file(&root, Path::new(relative), ["target".into()], [], 4096)
+            .unwrap();
+        assert_eq!(document.relative_path, Path::new(relative));
+        assert!(!document.is_read_only());
+        assert!(!document.text.is_empty());
+    }
+}

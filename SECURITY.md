@@ -13,3 +13,5 @@ Runtime database access is mediated by the application service layer; frontend c
 Workspace browsing canonicalizes the selected root, rejects relative paths that escape it, and does not follow symlinks/reparse points. Editor input is bounded and UTF-8 only; binary, unsupported, oversized, malformed, or mixed-newline files are reported instead of silently rewritten. Saves are explicit, check for external edits, and use a temporary/backup path for recovery. Opened code is never executed. Code search references are scoped to a workspace identity.
 
 Official-source registry entries are metadata until verified. Local candidate staging checks size, format signature, and SHA256 but does not establish authenticity, license permission, or technical validity. Remote retrieval is not implemented; no network upload or unattended download occurs.
+
+Mixed-newline UTF-8 files are displayed through a normalized in-memory view with editing disabled. A no-op save does not alter original bytes. The user must explicitly choose LF or CRLF conversion before editing; external-change hash checks continue to protect the file.

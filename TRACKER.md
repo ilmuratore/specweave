@@ -55,3 +55,11 @@ Local reports, real-library inventory/hashes, test logs, and clean database are 
 - **GUI smoke PASS:** Debug GUI stayed alive and exposed native window handle `1249450`; no interactive widget automation or maintainer usability acceptance is claimed.
 - **Automated verification PASS:** fmt, offline locked Clippy, workspace tests (35 passed, 1 ignored), Debug/Release builds, and `git diff --check`. Tests use synthetic data; production database/library untouched.
 - A4-R1 task outputs and test evidence are in `A4-REPORT.md` and `A4-TEST-RESULTS.json`. No A5 work started.
+
+## A4-R1 IDE layout and editor corrections — IMPLEMENTED; maintainer graphical verification pending
+- Verified branch `a2/native-knowledge-engine`, initial HEAD `a7b168a71e488a5dca7ea7235301585b1a43cb66`, and clean tracked working tree. Existing untracked A3/A4 reports and development notes were preserved.
+- Replaced one-directory-at-a-time navigation with a persistent, resizable left project tree: lazy expansion, nested indentation, file-type glyphs, selection, double-click open, refresh, saved expansion/selection, and existing filesystem protections.
+- Added File/Edit/View/Project/Windows/Help menus; database controls remain in Settings. Default/reset docking shows Editor only; other panes remain available from compact navigation and Windows menu.
+- Mixed LF/CRLF/CR UTF-8 files open read-only; original bytes remain unchanged on open and no-op save. Explicit LF/CRLF conversion enables editing. LF, CRLF, CR, UTF-8 BOM, empty files, and missing final newline are tested.
+- Synthetic application-service test opens Rust, TOML, and Markdown. Pane close/reopen/no-duplicate tests remain passing. No test writes to Torven or production data.
+- **Pending maintainer acceptance:** visual verification of navigation, file opening, and menus is required before A5. A5 was not started.
