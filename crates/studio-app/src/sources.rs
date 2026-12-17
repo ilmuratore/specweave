@@ -12,7 +12,8 @@ pub(crate) mod acquisition;
 pub use acquisition::{
     AcquisitionEvent, AcquisitionPhase, AcquisitionPolicy, AcquisitionProgress, AcquisitionReport,
     AcquisitionTask, SourceRevision, SourceVerification, start_source_acquisition,
-    start_source_acquisition_batch, start_source_monitor, start_source_verification,
+    start_source_acquisition_batch, start_source_monitor, start_source_revision_reindex,
+    start_source_verification, start_source_verification_batch,
 };
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -314,7 +315,10 @@ impl OfficialSource {
     pub fn can_download(&self) -> bool {
         !self.quarantined
             && self.resource_kind == SourceResourceKind::DownloadableDocument
-            && self.download_url.is_some()
+            && self
+                .download_url
+                .as_deref()
+                .is_some_and(|url| validate_https_url(url).is_ok())
     }
 
     pub fn auto_update_eligible(&self) -> bool {
@@ -421,12 +425,13 @@ pub struct OfficialSourceRegistry {
     path: PathBuf,
     data: RegistryData,
     baseline_hash: Option<String>,
+    original_json: Option<serde_json::Value>,
 }
 
 impl OfficialSourceRegistry {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, SourceError> {
         let path = path.into();
-        let (mut data, baseline_hash) = match read_persisted_json(&path) {
+        let (mut data, baseline_hash, original_json) = match read_persisted_json(&path) {
             Ok(Some((bytes, digest))) => {
                 let root: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
                     registry_error(&path, format!("invalid source registry JSON: {error}"))
@@ -440,7 +445,7 @@ impl OfficialSourceRegistry {
                 let data = serde_json::from_slice(&bytes).map_err(|error| {
                     registry_error(&path, format!("invalid source registry schema: {error}"))
                 })?;
-                (data, Some(digest))
+                (data, Some(digest), Some(root))
             }
             Ok(None) => (
                 RegistryData {
@@ -450,6 +455,7 @@ impl OfficialSourceRegistry {
                     activities: vec![],
                     categories: vec![],
                 },
+                None,
                 None,
             ),
             Err(error) => {
@@ -505,6 +511,7 @@ impl OfficialSourceRegistry {
             path,
             data,
             baseline_hash,
+            original_json,
         };
         if registry.baseline_hash.is_some() && registry.data.schema_version == 4 {
             // Older records are rewritten only after schema validation and retained backup.
@@ -596,6 +603,32 @@ impl OfficialSourceRegistry {
         self.save()
     }
 
+    pub fn record_verification_failure(
+        &mut self,
+        source_id: &str,
+        status: SourceStatus,
+        detail: impl Into<String>,
+    ) -> Result<(), SourceError> {
+        let detail = detail.into();
+        let source = self
+            .data
+            .sources
+            .iter_mut()
+            .find(|source| source.id == source_id)
+            .ok_or(SourceError::SourceNotFound)?;
+        source.last_checked_unix = Some(now_unix());
+        source.update_status = status.clone();
+        source.last_error = Some(detail.clone());
+        self.data.activities.push(SourceActivity {
+            source_id: source_id.into(),
+            event: "manual-check-failed".into(),
+            status,
+            detail,
+            timestamp_unix: now_unix(),
+        });
+        self.save()
+    }
+
     pub fn record_revision(&mut self, revision: SourceRevision) -> Result<(), SourceError> {
         if !self
             .data
@@ -615,6 +648,37 @@ impl OfficialSourceRegistry {
             existing.last_modified = revision.last_modified;
         } else {
             self.data.revisions.push(revision);
+        }
+        self.save()
+    }
+
+    pub fn record_revision_indexing_result(
+        &mut self,
+        revision_id: &str,
+        status: SourceStatus,
+        event: &str,
+        detail: impl Into<String>,
+    ) -> Result<(), SourceError> {
+        let detail = detail.into();
+        let revision = self
+            .data
+            .revisions
+            .iter_mut()
+            .find(|revision| revision.id == revision_id)
+            .ok_or(SourceError::SourceNotFound)?;
+        revision.indexing_status = status.clone();
+        let source_id = revision.source_id.clone();
+        self.data.activities.push(SourceActivity {
+            source_id,
+            event: event.into(),
+            status,
+            detail,
+            timestamp_unix: now_unix(),
+        });
+        if self.data.activities.len() > 10_000 {
+            self.data
+                .activities
+                .drain(..self.data.activities.len() - 10_000);
         }
         self.save()
     }
@@ -885,15 +949,76 @@ impl OfficialSourceRegistry {
 
     fn save(&mut self) -> Result<(), SourceError> {
         self.data.schema_version = 4;
-        let bytes = serde_json::to_vec_pretty(&self.data)
+        let mut value =
+            serde_json::to_value(&self.data).map_err(|error| SourceError::Io(error.to_string()))?;
+        if let Some(original) = &self.original_json {
+            preserve_unknown_json(&mut value, original);
+        }
+        let bytes = serde_json::to_vec_pretty(&value)
             .map_err(|error| SourceError::Io(error.to_string()))?;
         self.baseline_hash = Some(write_persisted_json(
             &self.path,
             &bytes,
             self.baseline_hash.as_deref(),
         )?);
+        self.original_json = Some(value);
         Ok(())
     }
+}
+
+/// Keeps forward-compatible registry fields when typed fields are updated and serialized.
+fn preserve_unknown_json(current: &mut serde_json::Value, original: &serde_json::Value) {
+    match (current, original) {
+        (serde_json::Value::Object(current), serde_json::Value::Object(original)) => {
+            for (key, original_value) in original {
+                if let Some(current_value) = current.get_mut(key) {
+                    preserve_unknown_json(current_value, original_value);
+                } else {
+                    current.insert(key.clone(), original_value.clone());
+                }
+            }
+        }
+        (serde_json::Value::Array(current), serde_json::Value::Array(original)) => {
+            let mut used = vec![false; original.len()];
+            for (index, current_value) in current.iter_mut().enumerate() {
+                let matched = registry_array_match(current_value, original)
+                    .filter(|candidate| !used[*candidate])
+                    .or_else(|| (index < original.len() && !used[index]).then_some(index));
+                if let Some(matched) = matched {
+                    used[matched] = true;
+                    preserve_unknown_json(current_value, &original[matched]);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn registry_array_match(
+    current: &serde_json::Value,
+    original: &[serde_json::Value],
+) -> Option<usize> {
+    let object = current.as_object()?;
+    if let Some(identity) = object.get("id").and_then(serde_json::Value::as_str) {
+        return original.iter().position(|candidate| {
+            candidate.get("id").and_then(serde_json::Value::as_str) == Some(identity)
+        });
+    }
+    let source_id = object.get("source_id")?.as_str()?;
+    let event = object.get("event")?.as_str()?;
+    let timestamp = object.get("timestamp_unix")?;
+    let status = object.get("status")?;
+    let detail = object.get("detail")?;
+    original.iter().position(|candidate| {
+        candidate
+            .get("source_id")
+            .and_then(serde_json::Value::as_str)
+            == Some(source_id)
+            && candidate.get("event").and_then(serde_json::Value::as_str) == Some(event)
+            && candidate.get("timestamp_unix") == Some(timestamp)
+            && candidate.get("status") == Some(status)
+            && candidate.get("detail") == Some(detail)
+    })
 }
 
 pub(crate) fn registry_error(path: &Path, detail: impl std::fmt::Display) -> SourceError {
@@ -1265,6 +1390,70 @@ mod tests {
             indexing_status: SourceStatus::Verified,
             active: version == "10",
         }
+    }
+
+    #[test]
+    fn acquisition_requires_direct_safe_artifact_and_rejects_html_quarantine_and_invalid_urls() {
+        let mut source = record();
+        assert!(source.can_download());
+        source.resource_kind = SourceResourceKind::HtmlDocumentation;
+        assert!(!source.can_download());
+        source.resource_kind = SourceResourceKind::DownloadableDocument;
+        source.quarantined = true;
+        assert!(!source.can_download());
+        source.quarantined = false;
+        source.download_url = None;
+        assert!(!source.can_download());
+        source.download_url = Some("https://user:pass@vendor.invalid/spec.pdf".into());
+        assert!(!source.can_download());
+        source.download_url = Some("http://vendor.invalid/spec.pdf".into());
+        assert!(!source.can_download());
+    }
+
+    #[test]
+    fn failed_manual_verification_is_persisted_as_activity_without_losing_source() {
+        let root = temp();
+        let path = root.join("sources.json");
+        let mut registry = OfficialSourceRegistry::open(&path).unwrap();
+        registry.register(record()).unwrap();
+        drop(registry);
+        let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        raw["future_registry_field"] = serde_json::json!({"preserve": true});
+        raw["sources"][0]["future_source_field"] = serde_json::json!("retained");
+        raw["sources"][0]["evidence"] = serde_json::json!([
+            {"field": "revision", "value": "synthetic", "provenance": "Unknown", "future_evidence_field": 17}
+        ]);
+        fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+        let mut registry = OfficialSourceRegistry::open(&path).unwrap();
+        registry
+            .record_verification_failure(
+                "vendor-doc-1",
+                SourceStatus::Unreachable,
+                "synthetic network failure",
+            )
+            .unwrap();
+        let reloaded = OfficialSourceRegistry::open(&path).unwrap();
+        assert_eq!(reloaded.records().len(), 1);
+        assert_eq!(
+            reloaded.records()[0].update_status,
+            SourceStatus::Unreachable
+        );
+        assert_eq!(
+            reloaded.records()[0].last_error.as_deref(),
+            Some("synthetic network failure")
+        );
+        assert_eq!(
+            reloaded.activities().last().unwrap().event,
+            "manual-check-failed"
+        );
+        let raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(raw["future_registry_field"]["preserve"], true);
+        assert_eq!(raw["sources"][0]["future_source_field"], "retained");
+        assert_eq!(
+            raw["sources"][0]["evidence"][0]["future_evidence_field"],
+            17
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

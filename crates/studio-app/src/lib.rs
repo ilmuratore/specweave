@@ -3,7 +3,8 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
-use studio_core::{DocumentMetadata, DocumentView, PageReference, Result, StudioError};
+pub use studio_core::DocumentMetadata;
+use studio_core::{DocumentView, PageReference, Result, StudioError};
 use studio_database::studio::{ArchiveSummary, MigrationCounts, StudioStore};
 use studio_editor::{EditorDocument, WorkspaceEntry, WorkspaceExplorer};
 pub mod catalog;
@@ -21,6 +22,7 @@ pub use sources::{
     RegisteredDocumentGroup, SourceActivity, SourceError, SourceEvidence, SourceResourceKind,
     SourceRevision, SourceScope, SourceStatus, SourceVerification, StagedCandidate,
     group_registered_sources, match_registered_local_documents, start_source_acquisition_batch,
+    start_source_revision_reindex, start_source_verification_batch,
 };
 use studio_indexer::{ParserSupport, index_library, scan};
 use studio_search::{fts_query, search_documents};
@@ -453,6 +455,30 @@ impl StudioApplication {
         policy: AcquisitionPolicy,
     ) -> AcquisitionTask {
         sources::start_source_verification(registry_path.into(), source_id.into(), policy)
+    }
+
+    pub fn start_official_source_verification_batch(
+        registry_path: impl Into<PathBuf>,
+        source_ids: Vec<String>,
+        policy: AcquisitionPolicy,
+    ) -> AcquisitionTask {
+        sources::start_source_verification_batch(registry_path.into(), source_ids, policy)
+    }
+
+    pub fn start_official_source_revision_reindex(
+        registry_path: impl Into<PathBuf>,
+        revision_id: impl Into<String>,
+        library_root: impl Into<PathBuf>,
+        database_path: impl Into<PathBuf>,
+        policy: AcquisitionPolicy,
+    ) -> AcquisitionTask {
+        sources::start_source_revision_reindex(
+            registry_path.into(),
+            revision_id.into(),
+            library_root.into(),
+            database_path.into(),
+            policy,
+        )
     }
 
     pub fn start_official_source_monitor(
