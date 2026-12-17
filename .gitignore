@@ -13,7 +13,6 @@
 /backups/
 /downloads/
 /reports/
-/docs/reports/
 /quarantine/
 *.sqlite
 *.sqlite3
@@ -27,5 +26,3 @@
 config/local.*
 *.pem
 *.key
-
-
