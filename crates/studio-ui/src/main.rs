@@ -78,6 +78,47 @@ enum EditorCommand {
     GoToLine,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FindShortcutTarget {
+    Editor,
+    Global,
+}
+
+fn find_shortcut_target(editor_text_has_focus: bool) -> FindShortcutTarget {
+    if editor_text_has_focus {
+        FindShortcutTarget::Editor
+    } else {
+        FindShortcutTarget::Global
+    }
+}
+
+fn catalog_status_label(status: studio_app::CatalogMatchStatus, english: bool) -> &'static str {
+    match (status, english) {
+        (studio_app::CatalogMatchStatus::RestrictedAccess, true) => {
+            "Access denied / portal restriction"
+        }
+        (studio_app::CatalogMatchStatus::RestrictedAccess, false) => {
+            "Accesso negato / restrizione del portale"
+        }
+        (studio_app::CatalogMatchStatus::SourceUnreachable, true) => "Catalog unreachable",
+        (studio_app::CatalogMatchStatus::SourceUnreachable, false) => "Catalogo irraggiungibile",
+        (studio_app::CatalogMatchStatus::UpToDate, true) => "Up to date",
+        (studio_app::CatalogMatchStatus::UpToDate, false) => "Aggiornato",
+        (studio_app::CatalogMatchStatus::UpdateAvailable, true) => "Update available",
+        (studio_app::CatalogMatchStatus::UpdateAvailable, false) => "Aggiornamento disponibile",
+        (studio_app::CatalogMatchStatus::Missing, true) => "Missing locally",
+        (studio_app::CatalogMatchStatus::Missing, false) => "Assente localmente",
+        (studio_app::CatalogMatchStatus::Duplicate, true) => "Duplicate candidate",
+        (studio_app::CatalogMatchStatus::Duplicate, false) => "Candidato duplicato",
+        (studio_app::CatalogMatchStatus::Partial, true) => "Partial / limited evidence",
+        (studio_app::CatalogMatchStatus::Partial, false) => "Parziale / prove limitate",
+        (studio_app::CatalogMatchStatus::Unverified, true) => "Unverified",
+        (studio_app::CatalogMatchStatus::Unverified, false) => "Non verificato",
+        (studio_app::CatalogMatchStatus::Unsupported, true) => "Unsupported response",
+        (studio_app::CatalogMatchStatus::Unsupported, false) => "Risposta non supportata",
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct UserSettings {
     #[serde(default)]
@@ -606,6 +647,10 @@ struct StudioState {
     terminal_shells: Vec<ShellProfile>,
     terminal_shell_index: usize,
     terminal_selected: Option<TerminalSessionId>,
+    terminal_names: BTreeMap<TerminalSessionId, String>,
+    terminal_session_shells: BTreeMap<TerminalSessionId, String>,
+    terminal_rename: Option<TerminalSessionId>,
+    terminal_rename_buffer: String,
     terminal_input: String,
     terminal_history: Vec<String>,
     terminal_history_index: Option<usize>,
@@ -613,6 +658,8 @@ struct StudioState {
     terminal_error: Option<String>,
     terminal_scrollback_offset: usize,
     terminal_last_sizes: BTreeMap<TerminalSessionId, TerminalSize>,
+    global_search_focus: bool,
+    editor_text_has_focus: bool,
     ai_question: String,
     ai_answer: String,
     ai_status: String,
@@ -772,6 +819,10 @@ impl StudioApp {
                 terminal_shells: discover_shells(),
                 terminal_shell_index: 0,
                 terminal_selected: None,
+                terminal_names: BTreeMap::new(),
+                terminal_session_shells: BTreeMap::new(),
+                terminal_rename: None,
+                terminal_rename_buffer: String::new(),
                 terminal_input: String::new(),
                 terminal_history: Vec::new(),
                 terminal_history_index: None,
@@ -779,6 +830,8 @@ impl StudioApp {
                 terminal_error: None,
                 terminal_scrollback_offset: 0,
                 terminal_last_sizes: BTreeMap::new(),
+                global_search_focus: false,
+                editor_text_has_focus: false,
                 ai_question: String::new(),
                 ai_answer: String::new(),
                 ai_status: "Provider locale non configurato".into(),
@@ -818,6 +871,9 @@ impl StudioApp {
     }
 
     fn nav(&mut self, pane: Pane) {
+        if pane != Pane::Editor {
+            self.state.editor_text_has_focus = false;
+        }
         activate_or_reopen(&mut self.dock, pane);
     }
 
@@ -1020,6 +1076,21 @@ fn source_monitor_due(now: Instant, interval_hours: u16) -> Option<Instant> {
     (interval_hours > 0).then(|| now + Duration::from_secs(u64::from(interval_hours) * 60 * 60))
 }
 
+fn normalize_terminal_session_name(id: TerminalSessionId, value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        format!("Session {id}")
+    } else {
+        value.chars().take(64).collect()
+    }
+}
+
+fn existing_editor_tab_index(documents: &[EditorDocument], relative: &Path) -> Option<usize> {
+    documents
+        .iter()
+        .position(|document| document.relative_path == relative)
+}
+
 fn configured_extensions(value: &str) -> Vec<String> {
     value
         .split(',')
@@ -1156,7 +1227,9 @@ impl StudioState {
         ) {
             Ok(id) => {
                 self.terminal_selected = Some(id);
-                self.terminal_status.insert(id, "Running".into());
+                self.terminal_names.insert(id, format!("Session {id}"));
+                self.terminal_session_shells.insert(id, shell.name.clone());
+                self.terminal_status.insert(id, "Starting…".into());
                 self.terminal_last_sizes.remove(&id);
                 self.terminal_scrollback_offset = 0;
                 self.terminal_error = None;
@@ -1176,12 +1249,29 @@ impl StudioState {
         }
         for (id, event) in events {
             match event {
+                studio_terminal::TerminalEvent::Started => {
+                    self.terminal_status.insert(id, "Running".into());
+                }
                 studio_terminal::TerminalEvent::Exited {
                     exit_code,
                     success,
                     signal,
                 } => {
-                    let state = if success {
+                    let is_windows_powershell_host_failure = !success
+                        && exit_code == 0xffff_0000
+                        && self
+                            .terminal_session_shells
+                            .get(&id)
+                            .is_some_and(|shell| shell == "Windows PowerShell");
+                    let state = if is_windows_powershell_host_failure {
+                        if self.english {
+                            self.terminal_error = Some("Windows PowerShell could not initialize its .NET console host (0xFFFF0000). Read the shell output for the ServicePointManager detail; use Command Prompt or install PowerShell 7 (pwsh).".into());
+                            "PowerShell initialization failed (0xFFFF0000)".into()
+                        } else {
+                            self.terminal_error = Some("Windows PowerShell non è riuscito a inizializzare la console .NET (0xFFFF0000). Leggi l’output per il dettaglio ServicePointManager; usa Prompt dei comandi o installa PowerShell 7 (pwsh).".into());
+                            "Inizializzazione PowerShell non riuscita (0xFFFF0000)".into()
+                        }
+                    } else if success {
                         format!("Exited ({exit_code})")
                     } else if let Some(signal) = signal {
                         format!("Terminated by {signal}")
@@ -1221,11 +1311,7 @@ impl StudioState {
                 Some("File path must be relative to the selected workspace.".into());
             return;
         }
-        if let Some(index) = self
-            .editor_documents
-            .iter()
-            .position(|document| document.relative_path == relative)
-        {
+        if let Some(index) = existing_editor_tab_index(&self.editor_documents, relative) {
             self.active_editor = Some(index);
             self.requested_pane = Some(Pane::Editor);
             return;
@@ -1758,8 +1844,11 @@ impl StudioState {
                 }
                 CatalogDiscoveryEvent::Completed(Ok(report)) => {
                     self.catalog_discovery_message = Some(format!(
-                        "{}: {:?}; {} candidate(s). {}",
-                        report.catalog_id, report.status, report.candidates, report.detail
+                        "{}: {}; {} candidate(s). {}",
+                        report.catalog_id,
+                        catalog_status_label(report.status, self.english),
+                        report.candidates,
+                        report.detail
                     ));
                     if let Ok(candidates) = StudioApplication::discovered_catalog_candidates(
                         &self.settings.catalog_registry_path,
@@ -1869,8 +1958,14 @@ impl StudioState {
                 ui.heading("SpecWeave");
                 ui.separator();
                 ui.label(if self.english { "Search" } else { "Ricerca" });
-                let response =
-                    ui.add_sized([360.0, 25.0], egui::TextEdit::singleline(&mut self.query));
+                let response = ui.add_sized(
+                    [360.0, 25.0],
+                    egui::TextEdit::singleline(&mut self.query).id_salt("global-search"),
+                );
+                if self.global_search_focus {
+                    response.request_focus();
+                    self.global_search_focus = false;
+                }
                 if ui
                     .button(if self.english { "Search" } else { "Cerca" })
                     .clicked()
@@ -1916,6 +2011,8 @@ impl eframe::App for StudioApp {
             context.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Minus));
         let zoom_reset =
             context.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Num0));
+        let find =
+            context.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F));
         if zoom_in {
             self.handle_menu_action(MenuAction::ZoomIn);
         }
@@ -1924,6 +2021,17 @@ impl eframe::App for StudioApp {
         }
         if zoom_reset {
             self.handle_menu_action(MenuAction::ZoomReset);
+        }
+        if find {
+            match find_shortcut_target(self.state.editor_text_has_focus) {
+                FindShortcutTarget::Editor => self.handle_menu_action(MenuAction::Find),
+                FindShortcutTarget::Global => {
+                    self.state.global_search_focus = true;
+                    if !self.state.query.trim().is_empty() {
+                        self.state.run_search();
+                    }
+                }
+            }
         }
         context.set_zoom_factor(
             f32::from(self.state.settings.ui_scale_percent.clamp(100, 200)) / 100.0,
@@ -3042,6 +3150,37 @@ impl StudioTabViewer<'_> {
                 ui.label(format!("Untracked: {path}"));
             }
         }
+        ui.separator();
+        ui.heading(if self.state.english {
+            "Open editor files"
+        } else {
+            "File aperti nell’editor"
+        });
+        if self.state.editor_documents.is_empty() {
+            ui.weak(if self.state.english {
+                "Open a file from the project explorer to add an editor tab."
+            } else {
+                "Apri un file dall’esplora risorse per aggiungere una scheda editor."
+            });
+        } else {
+            let mut selected = None;
+            for (index, document) in self.state.editor_documents.iter().enumerate() {
+                let mut label = document.relative_path.display().to_string();
+                if document.is_dirty() {
+                    label.push_str(" ●");
+                }
+                if ui
+                    .selectable_label(self.state.active_editor == Some(index), label)
+                    .clicked()
+                {
+                    selected = Some(index);
+                }
+            }
+            if let Some(index) = selected {
+                self.state.active_editor = Some(index);
+                self.state.requested_pane = Some(Pane::Editor);
+            }
+        }
     }
 
     fn terminal_panel(&mut self, ui: &mut egui::Ui) {
@@ -3082,6 +3221,19 @@ impl StudioTabViewer<'_> {
                 self.state.start_terminal();
             }
         });
+        if cfg!(windows)
+            && !self
+                .state
+                .terminal_shells
+                .iter()
+                .any(|shell| shell.name == "PowerShell 7 (pwsh)")
+        {
+            ui.weak(if self.state.english {
+                "PowerShell 7 (pwsh) is not installed or not on PATH. Windows PowerShell and Command Prompt remain available."
+            } else {
+                "PowerShell 7 (pwsh) non è installato o non è nel PATH. Windows PowerShell e Prompt dei comandi restano disponibili."
+            });
+        }
         if let Some(error) = &self.state.terminal_error {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
@@ -3093,16 +3245,65 @@ impl StudioTabViewer<'_> {
                         .state
                         .terminal_status
                         .get(&id)
-                        .map_or("Running", String::as_str);
-                    if ui
-                        .selectable_label(
-                            self.state.terminal_selected == Some(id),
-                            format!("Session {id} · {status}"),
-                        )
-                        .clicked()
-                    {
-                        self.state.terminal_selected = Some(id);
-                        self.state.terminal_scrollback_offset = 0;
+                        .map_or("Starting…", String::as_str);
+                    let mut rename_to = None;
+                    let mut request_rename = false;
+                    if self.state.terminal_rename == Some(id) {
+                        let response = ui.add(
+                            egui::TextEdit::singleline(&mut self.state.terminal_rename_buffer)
+                                .desired_width(130.0)
+                                .id_salt(("terminal-session-name", id)),
+                        );
+                        if response.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                        {
+                            rename_to = Some(normalize_terminal_session_name(
+                                id,
+                                &self.state.terminal_rename_buffer,
+                            ));
+                        }
+                    } else {
+                        let name = self
+                            .state
+                            .terminal_names
+                            .get(&id)
+                            .map(String::as_str)
+                            .unwrap_or("Terminal");
+                        if ui
+                            .selectable_label(
+                                self.state.terminal_selected == Some(id),
+                                format!("{name} · {status}"),
+                            )
+                            .clicked()
+                        {
+                            self.state.terminal_selected = Some(id);
+                            self.state.terminal_scrollback_offset = 0;
+                        }
+                        request_rename = ui
+                            .small_button(if self.state.english {
+                                "Rename"
+                            } else {
+                                "Rinomina"
+                            })
+                            .on_hover_text(if self.state.english {
+                                "Rename terminal session"
+                            } else {
+                                "Rinomina sessione terminale"
+                            })
+                            .clicked();
+                    }
+                    if let Some(name) = rename_to {
+                        self.state.terminal_names.insert(id, name);
+                        self.state.terminal_rename = None;
+                        self.state.terminal_rename_buffer.clear();
+                    } else if request_rename {
+                        self.state.terminal_rename = Some(id);
+                        self.state.terminal_rename_buffer = self
+                            .state
+                            .terminal_names
+                            .get(&id)
+                            .cloned()
+                            .unwrap_or_else(|| format!("Session {id}"));
                     }
                     if ui
                         .small_button("×")
@@ -3111,7 +3312,13 @@ impl StudioTabViewer<'_> {
                     {
                         self.state.terminal_manager.close_session(id);
                         self.state.terminal_status.remove(&id);
+                        self.state.terminal_names.remove(&id);
+                        self.state.terminal_session_shells.remove(&id);
                         self.state.terminal_last_sizes.remove(&id);
+                        if self.state.terminal_rename == Some(id) {
+                            self.state.terminal_rename = None;
+                            self.state.terminal_rename_buffer.clear();
+                        }
                         if self.state.terminal_selected == Some(id) {
                             self.state.terminal_selected =
                                 self.state.terminal_manager.session_ids().last().copied();
@@ -3181,10 +3388,15 @@ impl StudioTabViewer<'_> {
             }
             if ui
                 .small_button("Ctrl+C")
-                .on_hover_text("Send interrupt (ETX)")
+                .on_hover_text(if self.state.english {
+                    "Interrupt the foreground command"
+                } else {
+                    "Interrompi il comando in primo piano"
+                })
                 .clicked()
+                && let Err(error) = self.state.terminal_manager.send_interrupt(id)
             {
-                let _ = self.state.terminal_manager.send_input(id, vec![3]);
+                self.state.terminal_error = Some(error);
             }
         });
         let offset = self
@@ -3259,6 +3471,7 @@ impl StudioTabViewer<'_> {
                 egui::TextEdit::singleline(&mut self.state.terminal_input)
                     .font(egui::FontId::monospace(font_size))
                     .desired_width(ui.available_width() - 150.0)
+                    .id_salt(("terminal-input", id))
                     .hint_text(if self.state.english {
                         "Type input; Enter sends it to the shell"
                     } else {
@@ -3654,6 +3867,11 @@ impl StudioTabViewer<'_> {
     }
 
     fn editor(&mut self, ui: &mut egui::Ui) {
+        let find_focus_requested = self.state.editor_focus == Some(EditorCommand::Find);
+        if find_focus_requested {
+            self.state.editor_focus = None;
+        }
+        self.state.editor_text_has_focus = false;
         ui.heading(if self.state.english {
             "Code editor"
         } else {
@@ -3766,10 +3984,13 @@ impl StudioTabViewer<'_> {
         });
         ui.horizontal(|ui| {
             ui.label("Find");
-            ui.add_sized(
+            let find = ui.add_sized(
                 [150.0, 24.0],
-                egui::TextEdit::singleline(&mut self.state.editor_find),
+                egui::TextEdit::singleline(&mut self.state.editor_find).id_salt("editor-find"),
             );
+            if find_focus_requested {
+                find.request_focus();
+            }
             if ui.button("Next").clicked() {
                 self.state.editor_selection_query = self.state.editor_find.clone();
                 let from = self.state.goto_offset.unwrap_or(0);
@@ -3845,6 +4066,7 @@ impl StudioTabViewer<'_> {
                         .interactive(!editor_read_only)
                         .layouter(&mut layouter)
                         .show(ui);
+                    self.state.editor_text_has_focus = output.response.has_focus();
                     if let Some(byte_offset) = self.state.goto_offset.take() {
                         let char_offset = document
                             .text
@@ -4125,7 +4347,13 @@ impl StudioTabViewer<'_> {
                         }
                         if let Ok(reports) = StudioApplication::official_catalog_reports(&self.state.settings.catalog_registry_path) {
                             for report in reports.iter().rev().take(6) {
-                                ui.weak(format!("{} · {:?} · {} candidate(s) · {}", report.catalog_id, report.status, report.candidates, report.detail));
+                                ui.weak(format!(
+                                    "{} · {} · {} candidate(s) · {}",
+                                    report.catalog_id,
+                                    catalog_status_label(report.status, self.state.english),
+                                    report.candidates,
+                                    report.detail
+                                ));
                             }
                         }
                     }
@@ -5695,6 +5923,59 @@ fn terminal_egui_color(color: TerminalColor, default: egui::Color32) -> egui::Co
 #[cfg(test)]
 mod docking_tests {
     use super::*;
+
+    #[test]
+    fn ctrl_f_uses_editor_find_only_when_editor_text_has_focus() {
+        assert_eq!(
+            find_shortcut_target(true),
+            FindShortcutTarget::Editor,
+            "Ctrl+F in the code editor must open its local find field"
+        );
+        assert_eq!(
+            find_shortcut_target(false),
+            FindShortcutTarget::Global,
+            "Ctrl+F elsewhere must focus global search"
+        );
+    }
+
+    #[test]
+    fn restricted_catalog_status_is_named_as_access_denied_in_both_languages() {
+        assert!(
+            catalog_status_label(studio_app::CatalogMatchStatus::RestrictedAccess, true)
+                .contains("Access denied")
+        );
+        assert!(
+            catalog_status_label(studio_app::CatalogMatchStatus::RestrictedAccess, false)
+                .contains("Accesso negato")
+        );
+    }
+
+    #[test]
+    fn project_explorer_file_reuses_existing_editor_tab_and_session_names_normalize() {
+        let root = std::env::temp_dir().join(format!(
+            "specweave-open-tab-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("lib.rs");
+        std::fs::write(&file, "pub fn sample() {}\n").unwrap();
+        let document =
+            EditorDocument::open(file.clone(), PathBuf::from("src/lib.rs"), 4096).unwrap();
+        assert_eq!(
+            existing_editor_tab_index(&[document], Path::new("src/lib.rs")),
+            Some(0)
+        );
+        assert_eq!(
+            normalize_terminal_session_name(7, "  Build shell  "),
+            "Build shell"
+        );
+        assert_eq!(normalize_terminal_session_name(7, "   "), "Session 7");
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn source_filters_and_page_windows_keep_results_bounded_and_stable() {

@@ -12,6 +12,7 @@ use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use std::{
+    any::Any,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -71,7 +72,10 @@ impl CatalogDiscoveryTask {
         let worker = thread::Builder::new()
             .name("specweave-catalog-discovery".into())
             .spawn(move || {
-                let result = operation(worker_cancellation, &sender);
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    operation(worker_cancellation, &sender)
+                }))
+                .unwrap_or_else(|panic| Err(format_worker_panic(panic)));
                 let _ = sender.send(CatalogDiscoveryEvent::Completed(result));
             })
             .ok();
@@ -86,6 +90,15 @@ impl CatalogDiscoveryTask {
             worker,
         }
     }
+}
+
+fn format_worker_panic(panic: Box<dyn Any + Send>) -> String {
+    let detail = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap_or("non-string panic payload");
+    format!("catalog discovery worker panicked: {detail}")
 }
 
 impl Drop for CatalogDiscoveryTask {
@@ -1623,17 +1636,17 @@ fn default_catalogs() -> Vec<CatalogDefinition> {
             "CPU architecture and optimization",
             Some("x86-64"),
             None,
-            "https://www.amd.com/en/search/documentation/hub.html",
+            "https://www.amd.com/en/developer/browse-by-resource-type/documentation.html",
             vec!["amd.com", "docs.amd.com"],
         ),
         (
             "nvidia-gpu",
             "NVIDIA",
-            "GPU documentation and source",
+            "CUDA programming documentation",
             None,
             Some("GPU"),
-            "https://developer.nvidia.com/nvidia-gpu-programming-guide?display=default",
-            vec!["nvidia.com", "developer.nvidia.com"],
+            "https://docs.nvidia.com/cuda/cuda-programming-guide/index.html",
+            vec!["nvidia.com", "developer.nvidia.com", "docs.nvidia.com"],
         ),
         (
             "radeon-gpu",
@@ -1641,7 +1654,7 @@ fn default_catalogs() -> Vec<CatalogDefinition> {
             "GPU ISA and programming",
             None,
             Some("Radeon GPU"),
-            "https://gpuopen.com/",
+            "https://gpuopen.com/amd-gpu-architecture-programming-documentation/",
             vec!["gpuopen.com", "amd.com"],
         ),
         (
@@ -1807,6 +1820,16 @@ mod tests {
             wait_for_completion(&failure),
             CatalogDiscoveryEvent::Completed(Err("synthetic failure".into()))
         );
+
+        let panic = CatalogDiscoveryTask::start(|_, _| -> Result<CatalogDiscoveryReport, String> {
+            panic!("synthetic worker panic detail")
+        });
+        assert_eq!(
+            wait_for_completion(&panic),
+            CatalogDiscoveryEvent::Completed(Err(
+                "catalog discovery worker panicked: synthetic worker panic detail".into()
+            ))
+        );
     }
 
     #[test]
@@ -1874,6 +1897,37 @@ mod tests {
             access_note: None,
             enabled: true,
         }
+    }
+
+    #[test]
+    fn default_vendor_catalogs_use_official_documentation_indexes() {
+        let catalogs = default_catalogs();
+        let by_id = |id| catalogs.iter().find(|catalog| catalog.id == id).unwrap();
+        let intel = by_id("intel-cpu");
+        assert!(intel.catalog_url.contains("intel-sdm.html"));
+        let amd = by_id("amd-cpu");
+        assert!(
+            amd.catalog_url
+                .ends_with("/browse-by-resource-type/documentation.html")
+        );
+        let nvidia = by_id("nvidia-gpu");
+        assert!(
+            nvidia
+                .catalog_url
+                .starts_with("https://docs.nvidia.com/cuda/")
+        );
+        assert!(
+            nvidia
+                .allowed_domains
+                .iter()
+                .any(|domain| domain == "docs.nvidia.com")
+        );
+        let radeon = by_id("radeon-gpu");
+        assert!(
+            radeon
+                .catalog_url
+                .ends_with("/amd-gpu-architecture-programming-documentation/")
+        );
     }
 
     fn doc(title: &str, path: &str) -> DocumentMetadata {

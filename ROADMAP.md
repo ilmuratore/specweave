@@ -1,12 +1,32 @@
 # Roadmap
 
-## Current status after PR #9 merge
-- Base: `14dc49008575ee3fd22d22f905f2e626614cd521`. PR #5 delivered the C1 cleanup line; PRs #6-#8 completed logical source grouping, cancellable discovery, and the C2 lifecycle; PR #9 merged scale optimizations and the six C3 wireframe proposals.
+## Current status after PR #10 merge
+- Base: `eb474da2c59372317f07b0a4ed7770ebcec3936d`. PR #5 delivered the C1 cleanup line; PRs #6-#8 completed logical source grouping, cancellable discovery, and the C2 lifecycle; PR #9 merged scale optimizations and six C3 wireframes; PR #10 merged the first broad navigation and UX implementation.
 - The present completion/UX work keeps C2 identity, status, history, source-specific actions, and bounded pagination. Source registry parsing, local matching, summaries, and filter/sort ordering are cached between explicit state changes; the 10k synthetic filter regression protects result equivalence and stable pagination.
 - Workspace navigation is now grouped and text-labeled; Terminal is a dockable tab whose sessions retain the selected workspace directory. Large controls and high-contrast selection/focus affordances are configurable. Maintainer interaction approval remains pending.
 - Scheduled source monitoring waits until the configured interval elapses after application start/cancellation; per-source auto-update authorization remains required. Git status now parses NUL-delimited paths, including spaces, Unicode, tabs/newlines, and rename records.
 - The configured stable Rust toolchain contains the official `rust-analyzer`; LSP startup and Windows file-URI handling were corrected and the synthetic hover/definition/diagnostics test passed when explicitly run. PDFium drawing remains conditional on its compatible local runtime. Continuous PDF scroll, selection, thumbnails, geometry highlights, and active-render cancellation remain open.
 - The maintainer's comparison build/test output was not supplied, so this checkout's baseline is recorded independently. Linux/macOS, visual acceptance, live portals, production library, real-model RAG quality, and packaging are not verified in this work.
+
+## Current follow-up: terminal, discovery, workspace/editor, shortcuts
+- The reported Windows PowerShell failure is reproducible in the app's ConPTY: Windows PowerShell exits with `0xFFFF0000` and reports `System.Net.ServicePointManager` before a PTY-start event. `-NoProfile` and removing `TERM`/`COLORTERM` did not fix it. The UI now labels startup as pending, surfaces the diagnostic, and keeps `cmd.exe` available. PowerShell acceptance is NOT PASS until input works in the maintainer's environment.
+- `pwsh`, Windows PowerShell, and `cmd.exe` are listed distinctly; terminal session rename, independent sessions, workspace working directory, resize, close, and closed-channel diagnostics have automated coverage. Ctrl+C via ConPTY ETX did not interrupt a foreground `ping` on this host; its Windows interactive test is ignored and acceptance remains OPEN.
+- Discovery now preserves panic payloads in task errors and classifies HTTP 403 as restricted access without retry/bypass. Default AMD, NVIDIA, and Radeon GPUOpen catalog entries were corrected to specific official documentation indexes. Other live catalogs were not tested.
+- The workspace pane exposes open editor files and reuses an existing tab when a file is opened again. Ctrl+F focuses/runs global search except when editor text has focus, where editor Find takes precedence. These changes do not replace the dock layout or remove existing workspace/editor functions.
+
+## Next UI/UX lots and acceptance
+1. Workspace/editor convergence: tree opens a single reusable tab per file; dirty state and save/close prompts persist; old dock layout IDs restore; terminal remains dockable. Verify with a saved pre-change layout and multiple files.
+2. Terminal hardening: PowerShell 7/Windows PowerShell/cmd selection reports actual process state; command input, workspace directory, two sessions, rename, resize, Ctrl+C, close and startup/exit errors are manually verified on Windows.
+3. Search/reader: result and citation identity navigate to the correct document/page; PDF and text fallback state are explicit; large files remain bounded; keyboard focus returns correctly.
+4. Library: one row per logical document; category/producer/status filters, history and ambiguous revisions preserve C2 results on large synthetic data.
+5. Official sources: selected-source checks show per-item progress/errors; 401/403 remain restricted; only eligible direct artifacts can be acquired after explicit selection.
+6. Assistant: ASK/ANALYZE/EDIT disclose context and evidence; citations expose supporting snippets; edits require preview and approval; privacy and cancellation paths are tested.
+7. Archives and logs: supported/partial/unsupported/protected formats have distinct messages; large and extensionless logs open with bounded reads.
+8. Git: local/upstream tracking is clear; paths with spaces and Unicode parse correctly; remote actions are explicit, cancellable, and report failures.
+9. Settings/accessibility and Home: keyboard-only navigation, focus visibility, theme/contrast/scaling/large controls, empty/loading/error/recovery states pass maintainer review at resized panel dimensions.
+10. Cross-platform and release: Linux/macOS builds and tests, packaging, live portal access, and real-model quality require separate executed acceptance; no such platform or external service is implied verified here.
+
+The sequence above is functional and testable; global visual restyling remains dependent on maintainer review of the C3 wireframes and subsequent interactive acceptance.
 
 ## C2 document/source lifecycle — merged; scale checked
 - PR #6 added logical source grouping and revision history; PR #7 moved catalog discovery behind a cancellable application task; PR #8 completed source lifecycle actions and persistence compatibility.
