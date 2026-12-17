@@ -590,6 +590,7 @@ pub struct LspClient {
     messages: std::sync::mpsc::Receiver<serde_json::Value>,
     next_id: u64,
     diagnostics: Vec<serde_json::Value>,
+    server_capabilities: serde_json::Value,
     stopped: bool,
 }
 
@@ -600,7 +601,6 @@ impl LspClient {
             sync::mpsc,
         };
         let mut child = Command::new(server)
-            .arg("--stdio")
             .current_dir(workspace)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -626,16 +626,21 @@ impl LspClient {
             messages,
             next_id: 0,
             diagnostics: Vec::new(),
+            server_capabilities: serde_json::Value::Null,
             stopped: false,
         };
         let root_uri = file_uri(workspace)?;
-        client.request("initialize", serde_json::json!({
+        let initialized = client.request("initialize", serde_json::json!({
             "processId": std::process::id(), "rootUri": root_uri, "rootPath": workspace,
             "capabilities": {"textDocument": {"hover": {"contentFormat": ["markdown", "plaintext"]}, "definition": {}, "completion": {"completionItem": {"snippetSupport": false}}, "publishDiagnostics": {}}},
             "initializationOptions": {"cargo": {"buildScripts": {"enable": false}}, "procMacro": {"enable": false}},
             "clientInfo": {"name": "SpecWeave Studio", "version": env!("CARGO_PKG_VERSION")},
             "workspaceFolders": [{"uri": root_uri, "name": workspace.file_name().unwrap_or_default().to_string_lossy()}]
         }))?;
+        client.server_capabilities = initialized
+            .get("capabilities")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
         client.notify("initialized", serde_json::json!({}))?;
         Ok(client)
     }
@@ -722,6 +727,23 @@ impl LspClient {
                 self.diagnostics.push(message);
             }
         }
+    }
+
+    pub fn document_diagnostics(
+        &mut self,
+        uri: &str,
+    ) -> Result<Option<serde_json::Value>, LspError> {
+        if self.server_capabilities.get("diagnosticProvider").is_none() {
+            return Ok(None);
+        }
+        self.request(
+            "textDocument/diagnostic",
+            serde_json::json!({
+                "textDocument": {"uri": uri},
+                "previousResultId": null
+            }),
+        )
+        .map(Some)
     }
 
     fn notify(&mut self, method: &str, params: serde_json::Value) -> Result<(), LspError> {
@@ -837,16 +859,31 @@ fn read_lsp_messages(reader: impl Read, sender: std::sync::mpsc::Sender<serde_js
 
 fn file_uri(path: &Path) -> Result<String, LspError> {
     let absolute = std::fs::canonicalize(path).map_err(|error| LspError::Io(error.to_string()))?;
-    let normalized = absolute
-        .to_string_lossy()
-        .replace('\\', "/")
-        .replace(' ', "%20")
-        .replace('#', "%23");
     #[cfg(windows)]
-    let uri = format!("file:///{}", normalized);
+    let uri = {
+        let path = absolute.to_string_lossy();
+        let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
+        format!("file:///{}", encode_file_uri_path(&path.replace('\\', "/")))
+    };
     #[cfg(not(windows))]
-    let uri = format!("file://{}", normalized);
+    let uri = format!(
+        "file://{}",
+        encode_file_uri_path(&absolute.to_string_lossy())
+    );
     Ok(uri)
+}
+
+fn encode_file_uri_path(path: &str) -> String {
+    let mut encoded = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~:".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
 }
 
 #[cfg(test)]
@@ -1051,18 +1088,22 @@ mod tests {
         let mut client = LspClient::start(server, &root).unwrap();
         client.open_document(&file, "rust", 1, source).unwrap();
         let uri = file_uri(&file).unwrap();
-        let hover = client.hover(&uri, 1, 19).unwrap();
-        assert!(!hover.is_null(), "hover should resolve the target symbol");
-        let definition = client.definition(&uri, 1, 19).unwrap();
-        assert!(!definition.is_null(), "definition should return a location");
-        assert!(definition.to_string().contains("lib.rs"));
         let diagnostics = client
-            .wait_for_diagnostics(&uri, std::time::Duration::from_secs(30))
-            .unwrap();
+            .wait_for_diagnostics(&uri, std::time::Duration::from_secs(2))
+            .unwrap()
+            .or(client.document_diagnostics(&uri).unwrap());
         assert!(
             diagnostics.is_some(),
             "server should publish diagnostics for an opened Rust document"
         );
+        let hover = client.hover(&uri, 1, 18).unwrap();
+        assert!(
+            !hover.is_null(),
+            "hover should resolve the target symbol: {hover}"
+        );
+        let definition = client.definition(&uri, 1, 18).unwrap();
+        assert!(!definition.is_null(), "definition should return a location");
+        assert!(definition.to_string().contains("lib.rs"));
         client.shutdown().unwrap();
         let _ = fs::remove_dir_all(root);
     }

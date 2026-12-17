@@ -414,6 +414,14 @@ pub struct SourceActivity {
     pub timestamp_unix: u64,
 }
 
+/// A single parsed view of the source registry, shared by library and activity screens.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SourceRegistrySnapshot {
+    pub sources: Vec<OfficialSource>,
+    pub groups: Vec<RegisteredDocumentGroup>,
+    pub activities: Vec<SourceActivity>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceError {
     Io(String),
@@ -1607,6 +1615,10 @@ mod tests {
             groups[0].revision_ordering,
             crate::RevisionOrdering::Unknown
         );
+        let snapshot = crate::StudioApplication::source_registry_snapshot(&path).unwrap();
+        assert_eq!(snapshot.sources.len(), 1);
+        assert_eq!(snapshot.groups, groups);
+        assert!(snapshot.activities.is_empty());
         assert_eq!(fs::read(path).unwrap(), bytes);
         let _ = fs::remove_dir_all(root);
     }
