@@ -155,31 +155,6 @@ impl StudioTabViewer<'_> {
             },
             &mut self.state.settings.excluded_extensions,
         );
-        ui.add(
-            egui::Slider::new(&mut self.state.settings.source_download_limit_mib, 1..=2048).text(
-                if self.state.english {
-                    "Maximum official-source download (MiB)"
-                } else {
-                    "Download massimo fonte ufficiale (MiB)"
-                },
-            ),
-        );
-        ui.add(
-            egui::Slider::new(
-                &mut self.state.settings.source_check_interval_hours,
-                0..=720,
-            )
-            .text(if self.state.english {
-                "Periodic source checks in hours (0 disables)"
-            } else {
-                "Controlli periodici fonti in ore (0 disabilita)"
-            }),
-        );
-        ui.weak(if self.state.english {
-            "Scheduled downloads run only for sources explicitly authorized above. No automatic discovery is performed."
-        } else {
-            "I download pianificati sono eseguiti solo per fonti autorizzate esplicitamente. Non viene eseguita discovery automatica."
-        });
         ui.horizontal(|ui| {
             ui.label(if self.state.english {
                 "Maximum parser input (bytes)"

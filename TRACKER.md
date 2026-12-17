@@ -1,5 +1,21 @@
 # Tracker
 
+## Current status after PR #11 merge (supersedes earlier active discovery items)
+- Base: `64a8db247cdc2c6e6f239288095295a9fe5b8bf2`; the current change is isolated on `feature/library-manifest-remove-discovery`.
+- Product decision: web catalog discovery, HTML candidate extraction, candidate registration, source downloads/updates, and scheduled acquisition have been removed from the application and CLI. Old `Sources` dock IDs still deserialize and route to Library only for saved-layout compatibility. Obsolete settings are retained as opaque JSON fields during saves; no registry, library file, database, or user data is migrated or deleted.
+- Curated manifest implementation: versioned JSON schema, release notes, added/updated/removed/replaced entries, previous-entry references, code repository commits, optional package URLs, safe local path validation, PDF signature and parser checks, SHA-256 comparison, and previous-release revision comparison. SHA-256 confirms only byte agreement with the manifest, not producer authenticity. Synthetic fixture tests only.
+- Workspace/Editor convergence from PR #11 is retained. The docked terminal's editable input has been moved above scrollback and session selection requests its focus. A Windows GUI typing/paste/Backspace/Enter/Ctrl+C acceptance was not performed in this environment; it remains pending maintainer confirmation.
+- `pwsh` detection is distinct from Windows PowerShell and `cmd.exe`; when absent, UI text says “not installed or not present on PATH.” Existing Windows PowerShell .NET `ServicePointManager` startup failure remains an environment-specific limitation; no successful interactive PowerShell session is claimed.
+- Discovery-related app modules, UI controls/state, settings controls, and CLI commands were deleted after reference search. Historical audit text below is retained as history and is not an active product requirement. The legacy layout ID and opaque old settings are intentional compatibility code; source/revision attribution in local indexing/search remains active.
+- Windows / stable Rust automated gates: `cargo +stable fmt --all -- --check` PASS; `cargo +stable clippy --offline --locked --workspace --all-targets -- -D warnings` PASS; `cargo +stable test --offline --locked --workspace` PASS (92 passed, 0 failed, 3 ignored); offline locked Debug and Release workspace builds PASS; `git diff --check` PASS. Ignored tests: real rust-analyzer, PDFium runtime, and interactive Windows Ctrl+C acceptance.
+
+### Manual Windows acceptance still required
+1. Launch the app in an isolated synthetic workspace. Start `cmd.exe`, type `echo input-check`, use Backspace, press Enter, and confirm output.
+2. Paste a harmless command, create and rename a second session, switch between both, resize the dock panel, and close one session.
+3. Run `ping -n 20 127.0.0.1`, use the terminal Ctrl+C control, and confirm only the foreground command stops while the app and session remain available.
+4. Select Windows PowerShell and `pwsh` only when installed; startup state must report failure accurately. If `pwsh` is absent, confirm the availability message and `cmd.exe` still works.
+5. In Library/manifest CLI, use a throwaway synthetic directory and manifest; never point the check at the production library for acceptance.
+
 ## Follow-up after PR #10 — terminal, discovery, workspace/editor, shortcuts
 
 - Base verified locally: `eb474da2c59372317f07b0a4ed7770ebcec3936d` (PR #10 merged).

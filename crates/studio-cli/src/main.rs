@@ -1,9 +1,7 @@
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use std::{path::PathBuf, process::ExitCode};
-use studio_app::{
-    CancellationToken, CoverageQuery, DEFAULT_MAX_TEXT_BYTES, ScanConfig, StudioApplication,
-};
+use studio_app::{CancellationToken, DEFAULT_MAX_TEXT_BYTES, ScanConfig, StudioApplication};
 use studio_core::{DocumentMetadata, Result, StudioError};
 
 #[derive(Debug, Parser)]
@@ -86,26 +84,15 @@ enum Command {
         #[arg(long)]
         cache: PathBuf,
     },
-    Catalogs {
+    ValidateManifest {
         #[arg(long)]
-        registry: PathBuf,
-    },
-    DiscoverCatalog {
+        manifest: PathBuf,
         #[arg(long)]
-        registry: PathBuf,
-        catalog_id: String,
-    },
-    CatalogCoverage {
+        previous_manifest: Option<PathBuf>,
         #[arg(long)]
-        registry: PathBuf,
+        root: PathBuf,
         #[arg(long)]
-        producer: Option<String>,
-        #[arg(long)]
-        category: Option<String>,
-        #[arg(long)]
-        device_family: Option<String>,
-        #[arg(long)]
-        workspace_id: Option<String>,
+        json: bool,
     },
 }
 
@@ -336,46 +323,33 @@ fn run(cli: Cli) -> Result<()> {
             let report = application.audit_library(&config, &CancellationToken::default())?;
             print_json(&report)?;
         }
-        Command::Catalogs { registry } => {
-            print_json(
-                &StudioApplication::official_catalogs(registry)
-                    .map_err(|error| StudioError(error.to_string()))?,
-            )?;
-        }
-        Command::DiscoverCatalog {
-            registry,
-            catalog_id,
+        Command::ValidateManifest {
+            manifest,
+            previous_manifest,
+            root,
+            json,
         } => {
-            let database = required_database(cli.database)?;
-            let report = StudioApplication::discover_official_catalog(
-                registry,
-                &catalog_id,
-                database,
-                &studio_app::AcquisitionPolicy::default(),
-            )
-            .map_err(|error| StudioError(error.to_string()))?;
-            print_json(&report)?;
-        }
-        Command::CatalogCoverage {
-            registry,
-            producer,
-            category,
-            device_family,
-            workspace_id,
-        } => {
-            let report = StudioApplication::official_catalog_coverage(
-                registry,
-                CoverageQuery {
-                    producer,
-                    category,
-                    architecture: None,
-                    device_family,
-                    workspace_id,
-                    excluded_candidate_ids: Vec::new(),
-                },
-            )
-            .map_err(|error| StudioError(error.to_string()))?;
-            print_json(&report)?;
+            let manifest = studio_app::manifest::load_manifest(&manifest).map_err(StudioError)?;
+            let previous = previous_manifest
+                .as_deref()
+                .map(studio_app::manifest::load_manifest)
+                .transpose()
+                .map_err(StudioError)?;
+            let report = studio_app::manifest::validate_manifest_directory_against(
+                &root,
+                &manifest,
+                previous.as_ref(),
+            );
+            if json {
+                print_json(&report)?;
+            } else {
+                print_manifest_report(&report);
+            }
+            if !report.is_valid() {
+                return Err(StudioError(
+                    "manifest validation found missing, mismatched, invalid, or structurally inconsistent entries".into(),
+                ));
+            }
         }
     }
     Ok(())
@@ -441,6 +415,50 @@ fn print_paths(label: &str, paths: &[String]) {
     for path in paths {
         println!("  {path}");
     }
+}
+
+fn print_manifest_report(report: &studio_app::manifest::ManifestValidationReport) {
+    println!(
+        "Manifest {} · schema {}",
+        report.manifest_id, report.schema_version
+    );
+    for (label, values) in [
+        ("Valid and current", &report.valid_and_current),
+        ("Updated", &report.updated),
+        ("Missing", &report.missing),
+        ("Hash mismatches", &report.hash_mismatches),
+        ("Removed", &report.removed),
+        ("Replaced", &report.replaced),
+    ] {
+        println!("{label} ({}):", values.len());
+        for value in values {
+            println!("  {value}");
+        }
+    }
+    println!(
+        "Revision mismatches ({}):",
+        report.revision_mismatches.len()
+    );
+    for mismatch in &report.revision_mismatches {
+        println!(
+            "  {} · {:?} -> {:?} · {}",
+            mismatch.entry_id,
+            mismatch.previous_revision,
+            mismatch.current_revision,
+            mismatch.reason
+        );
+    }
+    println!("Invalid files ({}):", report.invalid_files.len());
+    for issue in &report.invalid_files {
+        println!("  {} · {:?} · {}", issue.entry_id, issue.path, issue.reason);
+    }
+    println!("Manifest errors ({}):", report.manifest_errors.len());
+    for error in &report.manifest_errors {
+        println!("  {error}");
+    }
+    println!(
+        "SHA-256 only confirms bytes match the manifest; it does not authenticate the producer."
+    );
 }
 
 fn print_json(value: &impl Serialize) -> Result<()> {

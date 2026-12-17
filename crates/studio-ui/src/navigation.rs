@@ -20,7 +20,8 @@ pub(super) enum Pane {
 }
 
 impl Pane {
-    pub(super) const ALL: [Self; 13] = [
+    /// `Sources` remains decodable for old saved layouts and is routed to Library.
+    pub(super) const ALL: [Self; 12] = [
         Self::Dashboard,
         Self::Library,
         Self::Search,
@@ -30,7 +31,6 @@ impl Pane {
         Self::Editor,
         Self::Tasks,
         Self::Settings,
-        Self::Sources,
         Self::VersionControl,
         Self::Ai,
         Self::Terminal,
@@ -48,7 +48,7 @@ impl Pane {
             (Self::Editor, false) => "Editor",
             (Self::Tasks, false) => "Attività",
             (Self::Settings, false) => "Impostazioni",
-            (Self::Sources, false) => "Fonti ufficiali",
+            (Self::Sources, false) => "Biblioteca",
             (Self::VersionControl, false) => "Controllo versione",
             (Self::Ai, false) => "Assistente AI",
             (Self::Terminal, false) => "Terminale",
@@ -61,7 +61,7 @@ impl Pane {
             (Self::Editor, true) => "Editor",
             (Self::Tasks, true) => "Activity",
             (Self::Settings, true) => "Settings",
-            (Self::Sources, true) => "Official sources",
+            (Self::Sources, true) => "Library",
             (Self::VersionControl, true) => "Version control",
             (Self::Ai, true) => "AI assistant",
             (Self::Terminal, true) => "Terminal",
@@ -107,13 +107,7 @@ pub(super) fn show(
             ),
             (
                 "DOCUMENTS",
-                &[
-                    Pane::Library,
-                    Pane::Search,
-                    Pane::Reader,
-                    Pane::Archives,
-                    Pane::Sources,
-                ],
+                &[Pane::Library, Pane::Search, Pane::Reader, Pane::Archives],
             ),
             (
                 "TOOLS",
@@ -133,13 +127,7 @@ pub(super) fn show(
             ),
             (
                 "DOCUMENTI",
-                &[
-                    Pane::Library,
-                    Pane::Search,
-                    Pane::Reader,
-                    Pane::Archives,
-                    Pane::Sources,
-                ],
+                &[Pane::Library, Pane::Search, Pane::Reader, Pane::Archives],
             ),
             (
                 "STRUMENTI",
@@ -173,13 +161,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn existing_pane_ids_and_titles_remain_stable_with_terminal_added() {
+    fn removed_sources_pane_is_compatible_but_not_navigable() {
         for pane in Pane::ALL {
             assert_eq!(Pane::from_id(&format!("{pane:?}")), Some(pane));
             assert!(!pane.title(false).is_empty());
             assert!(!pane.title(true).is_empty());
         }
-        assert_eq!(Pane::ALL.len(), 13);
+        assert_eq!(Pane::ALL.len(), 12);
+        assert_eq!(Pane::from_id("Sources"), Some(Pane::Sources));
+        assert_eq!(Pane::Sources.title(false), Pane::Library.title(false));
+        assert!(!Pane::ALL.contains(&Pane::Sources));
     }
 
     #[test]

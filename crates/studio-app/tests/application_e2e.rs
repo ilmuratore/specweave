@@ -1,4 +1,3 @@
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Cursor, Write},
@@ -12,10 +11,8 @@ use studio_ai::{
     GenerationProvider, SqliteVectorStore,
 };
 use studio_app::{
-    AcquisitionPolicy, CancellationToken, CatalogDiscoveryEvent, ContextPackOptions,
-    HybridSearchOptions, MetadataProvenance, OfficialSource, ScanConfig, SemanticIndexOptions,
-    SourceResourceKind, SourceScope, SourceStatus, StudioApplication, group_registered_sources,
-    match_registered_local_documents,
+    CancellationToken, ContextPackOptions, HybridSearchOptions, ScanConfig, SemanticIndexOptions,
+    StudioApplication,
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -310,111 +307,6 @@ fn application_services_cover_index_search_reference_revisions_and_archives() {
         1
     );
     assert!(application.verify().unwrap().foreign_key_violations == 0);
-}
-
-#[test]
-fn registered_source_local_match_uses_database_hash_evidence() {
-    let sandbox = Sandbox::new();
-    let root = sandbox.path().join("library");
-    fs::create_dir_all(&root).unwrap();
-    let bytes = b"# Example CPU guide\nSynthetic fixture only.\n";
-    fs::write(root.join("guide.md"), bytes).unwrap();
-    let database = sandbox.path().join("sources.sqlite3");
-    let application = StudioApplication::initialize(&database).unwrap();
-    let config = ScanConfig::new(&root, sandbox.path().join("scan.json"));
-    application
-        .index_library(
-            &config,
-            "synthetic-source-test",
-            &CancellationToken::default(),
-            |_| {},
-        )
-        .unwrap();
-    let sha256 = Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    let source = OfficialSource {
-        id: "synthetic-source".into(),
-        producer: "Example Vendor".into(),
-        document_title: Some("Example CPU Programming Guide".into()),
-        resource_kind: SourceResourceKind::DownloadableDocument,
-        quarantined: false,
-        category: "CPU manuals".into(),
-        architecture: "x86-64".into(),
-        device_family: Some("Example 9".into()),
-        version: None,
-        expected_format: Some("md".into()),
-        expected_sha256: None,
-        metadata_provenance: [("producer".into(), MetadataProvenance::MaintainerEntered)]
-            .into_iter()
-            .collect(),
-        evidence: Vec::new(),
-        publication_url: "https://vendor.invalid/guide".into(),
-        download_url: Some("https://vendor.invalid/guide.md".into()),
-        document_id: None,
-        revision: None,
-        publication_date: None,
-        sha256: Some(sha256),
-        etag: None,
-        last_modified: None,
-        last_checked_unix: None,
-        license: None,
-        restrictions: None,
-        auto_update_authorized: false,
-        authenticity_status: SourceStatus::Unverified,
-        update_status: SourceStatus::Unverified,
-        scope: SourceScope::Library,
-        last_error: None,
-    };
-    let groups = group_registered_sources(&[source], &[]);
-    assert_eq!(groups.len(), 1);
-    let matches = application
-        .local_documents_for_source_groups(&groups)
-        .unwrap();
-    assert_eq!(matches.len(), 1);
-    assert_eq!(matches[0].path, "guide.md");
-    assert_eq!(
-        match_registered_local_documents(&groups[0], &matches)
-            .iter()
-            .map(|document| document.path.as_str())
-            .collect::<Vec<_>>(),
-        vec!["guide.md"]
-    );
-}
-
-#[test]
-fn catalog_discovery_task_loads_local_index_and_reports_missing_catalog() {
-    let sandbox = Sandbox::new();
-    let database = sandbox.path().join("synthetic.sqlite3");
-    StudioApplication::initialize(&database).unwrap();
-    let registry = sandbox.path().join("catalogs.json");
-    let task = StudioApplication::start_official_catalog_discovery(
-        registry,
-        "missing-synthetic-catalog",
-        database,
-        AcquisitionPolicy::default(),
-    );
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    let mut phases = Vec::new();
-    loop {
-        match task.try_recv() {
-            Ok(CatalogDiscoveryEvent::Progress(phase)) => phases.push(phase),
-            Ok(CatalogDiscoveryEvent::Completed(Err(error))) => {
-                assert!(error.contains("not found"));
-                break;
-            }
-            Ok(event) => panic!("unexpected discovery result: {event:?}"),
-            Err(std::sync::mpsc::TryRecvError::Empty) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
-            other => panic!("discovery did not complete as expected: {other:?}"),
-        }
-    }
-    assert_eq!(
-        phases,
-        vec![studio_app::CatalogDiscoveryPhase::LoadingLocalIndex]
-    );
 }
 
 #[test]
