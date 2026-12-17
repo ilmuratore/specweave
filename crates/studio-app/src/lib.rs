@@ -17,8 +17,9 @@ pub use catalog::{
 pub use sources::{
     AcquisitionEvent, AcquisitionPhase, AcquisitionPolicy, AcquisitionProgress, AcquisitionReport,
     AcquisitionTask, CustomCategory, MetadataProvenance, OfficialSource, OfficialSourceRegistry,
-    SourceActivity, SourceError, SourceEvidence, SourceResourceKind, SourceRevision, SourceScope,
-    SourceStatus, SourceVerification, StagedCandidate, start_source_acquisition_batch,
+    RegisteredDocumentGroup, SourceActivity, SourceError, SourceEvidence, SourceResourceKind,
+    SourceRevision, SourceScope, SourceStatus, SourceVerification, StagedCandidate,
+    group_registered_sources, match_registered_local_documents, start_source_acquisition_batch,
 };
 use studio_indexer::{ParserSupport, index_library, scan};
 use studio_search::{fts_query, search_documents};
@@ -206,6 +207,48 @@ impl StudioApplication {
             .any(|extension| url.path().to_ascii_lowercase().ends_with(extension))
             .then(|| candidate.publication_url.clone())
         });
+        let mut metadata_provenance = BTreeMap::from([
+            ("producer".into(), MetadataProvenance::MaintainerEntered),
+            ("category".into(), MetadataProvenance::MaintainerEntered),
+            ("title".into(), MetadataProvenance::SourceAttested),
+            ("publication_url".into(), MetadataProvenance::SourceAttested),
+        ]);
+        for field in [
+            "document_id",
+            "revision",
+            "publication_date",
+            "download_url",
+        ] {
+            if candidate.metadata_provenance.get(field) == Some(&MetadataProvenance::SourceAttested)
+            {
+                metadata_provenance.insert(field.into(), MetadataProvenance::SourceAttested);
+            }
+        }
+        let mut evidence = vec![SourceEvidence {
+            field: "catalog_link".into(),
+            value: candidate.title.clone(),
+            provenance: MetadataProvenance::SourceAttested,
+            evidence_url: Some(candidate.metadata_evidence_url.clone()),
+            verified_at_unix: Some(candidate.last_seen_unix),
+        }];
+        for (field, value) in [
+            ("document_id", candidate.document_id.as_deref()),
+            ("revision", candidate.revision.as_deref()),
+            ("publication_date", candidate.publication_date.as_deref()),
+            ("download_url", candidate.download_url.as_deref()),
+        ] {
+            if candidate.metadata_provenance.get(field) == Some(&MetadataProvenance::SourceAttested)
+                && let Some(value) = value
+            {
+                evidence.push(SourceEvidence {
+                    field: field.into(),
+                    value: value.into(),
+                    provenance: MetadataProvenance::SourceAttested,
+                    evidence_url: Some(candidate.metadata_evidence_url.clone()),
+                    verified_at_unix: Some(candidate.last_seen_unix),
+                });
+            }
+        }
         let source = OfficialSource {
             id: candidate.id.clone(),
             producer: candidate.producer.clone(),
@@ -226,13 +269,8 @@ impl StudioApplication {
                 reqwest::Url::parse(value).ok()?.path().rsplit('.').next().map(str::to_ascii_lowercase)
             }),
             expected_sha256: None,
-            metadata_provenance: [
-                ("producer".into(), MetadataProvenance::MaintainerEntered),
-                ("category".into(), MetadataProvenance::MaintainerEntered),
-                ("title".into(), MetadataProvenance::SourceAttested),
-                ("publication_url".into(), MetadataProvenance::SourceAttested),
-            ].into_iter().collect(),
-            evidence: vec![SourceEvidence { field: "catalog_link".into(), value: candidate.title.clone(), provenance: MetadataProvenance::SourceAttested, evidence_url: Some(candidate.metadata_evidence_url.clone()), verified_at_unix: Some(candidate.last_seen_unix) }],
+            metadata_provenance,
+            evidence,
             publication_url: candidate.publication_url.clone(),
             download_url,
             document_id: candidate.document_id.clone(),
@@ -389,6 +427,16 @@ impl StudioApplication {
         path: impl Into<PathBuf>,
     ) -> std::result::Result<Vec<SourceRevision>, SourceError> {
         Ok(OfficialSourceRegistry::open(path)?.revisions().to_vec())
+    }
+
+    pub fn registered_source_documents(
+        path: impl Into<PathBuf>,
+    ) -> std::result::Result<Vec<RegisteredDocumentGroup>, SourceError> {
+        let registry = OfficialSourceRegistry::open(path)?;
+        Ok(group_registered_sources(
+            registry.records(),
+            registry.revisions(),
+        ))
     }
 
     pub fn official_source_activities(
@@ -622,6 +670,38 @@ impl StudioApplication {
 
     pub fn documents(&self, limit: u64, offset: u64) -> Result<Vec<DocumentMetadata>> {
         self.store()?.list_documents(limit, offset)
+    }
+
+    pub fn local_documents_for_source_groups(
+        &self,
+        groups: &[RegisteredDocumentGroup],
+    ) -> Result<Vec<DocumentMetadata>> {
+        let publication_ids = groups
+            .iter()
+            .flat_map(|group| group.sources.iter())
+            .filter_map(|source| source.document_id.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let hashes = groups
+            .iter()
+            .flat_map(|group| {
+                group
+                    .sources
+                    .iter()
+                    .filter_map(|source| source.sha256.clone())
+                    .chain(
+                        group
+                            .revisions
+                            .iter()
+                            .map(|revision| revision.sha256.clone()),
+                    )
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        self.store()?
+            .documents_matching_source_evidence(&publication_ids, &hashes)
     }
 
     pub fn document(&self, reference: &str) -> Result<Option<DocumentMetadata>> {

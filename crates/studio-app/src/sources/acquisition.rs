@@ -2248,6 +2248,54 @@ mod tests {
     }
 
     #[test]
+    fn quarantined_and_html_sources_are_rejected_before_acquisition() {
+        let root = batch_temp();
+        for (id, resource_kind, quarantined) in [
+            ("html-source", SourceResourceKind::HtmlDocumentation, false),
+            (
+                "quarantined-source",
+                SourceResourceKind::DownloadableDocument,
+                true,
+            ),
+        ] {
+            let registry_path = root.join(format!("{id}.json"));
+            let mut registry = OfficialSourceRegistry::open(&registry_path).unwrap();
+            let mut source = sample_source("https://example.invalid/manual.pdf".into());
+            source.id = id.into();
+            source.resource_kind = resource_kind;
+            source.quarantined = quarantined;
+            registry.register(source).unwrap();
+
+            let task = start_source_acquisition(
+                registry_path,
+                id.to_owned(),
+                root.join("library"),
+                root.join("staging"),
+                root.join("database.sqlite3"),
+                loopback_policy(),
+            );
+            let error = loop {
+                match task.try_recv() {
+                    Ok(AcquisitionEvent::Completed(result)) => break result.unwrap_err(),
+                    Ok(_) | Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(5)),
+                    Err(TryRecvError::Disconnected) => {
+                        panic!("acquisition worker ended without a result")
+                    }
+                }
+            };
+            assert!(
+                error.to_string().contains("quarantined")
+                    || error
+                        .to_string()
+                        .contains("not classified as a downloadable")
+            );
+            assert!(!root.join("database.sqlite3").exists());
+            drop(task);
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn changed_validator_does_not_replace_active_revision_validator_before_download() {
         let url = serve_once(|request, mut stream| {
             assert!(request.starts_with("HEAD "));
