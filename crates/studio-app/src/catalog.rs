@@ -904,13 +904,17 @@ fn classify_local_match(
     }
 }
 
-fn compare_numeric_revision(left: &str, right: &str) -> Option<std::cmp::Ordering> {
+pub(crate) fn compare_numeric_revision(left: &str, right: &str) -> Option<std::cmp::Ordering> {
     let parse = |value: &str| {
-        value
+        let mut parts = value
             .split('.')
             .map(str::parse::<u64>)
             .collect::<Result<Vec<_>, _>>()
-            .ok()
+            .ok()?;
+        while parts.len() > 1 && parts.last() == Some(&0) {
+            parts.pop();
+        }
+        Some(parts)
     };
     let left = parse(left.trim_start_matches(['v', 'V']))?;
     let right = parse(right.trim_start_matches(['v', 'V']))?;
@@ -1264,6 +1268,8 @@ fn merge_candidate(candidates: &mut Vec<CatalogCandidate>, mut candidate: Catalo
     }
 }
 
+/// Groups discovery rows by logical publication while retaining revision and URL evidence.
+/// A current revision is returned only when all grouped records have comparable, known values.
 pub fn group_logical_documents(
     candidates: &[CatalogCandidate],
     catalog_id: Option<&str>,
@@ -1273,10 +1279,7 @@ pub fn group_logical_documents(
         .iter()
         .filter(|candidate| catalog_id.is_none_or(|id| candidate.catalog_id == id))
     {
-        let identity = candidate
-            .logical_document_id
-            .clone()
-            .unwrap_or_else(|| candidate.id.clone());
+        let identity = candidate_logical_identity(candidate);
         groups.entry(identity).or_default().push(candidate.clone());
     }
     let mut output = groups
@@ -1284,23 +1287,36 @@ pub fn group_logical_documents(
         .map(|(logical_document_id, mut revisions)| {
             revisions.sort_by(|left, right| {
                 match (left.revision.as_deref(), right.revision.as_deref()) {
-                    (Some(left), Some(right)) => {
-                        compare_numeric_revision(right, left).unwrap_or_else(|| left.cmp(right))
-                    }
+                    (Some(left), Some(right)) => compare_numeric_revision(right, left)
+                        .unwrap_or_else(|| left.cmp(right))
+                        .then_with(|| left.cmp(right)),
                     (Some(_), None) => std::cmp::Ordering::Less,
                     (None, Some(_)) => std::cmp::Ordering::Greater,
                     (None, None) => left.id.cmp(&right.id),
                 }
             });
+            let has_unknown_revision = revisions.iter().any(|candidate| {
+                candidate
+                    .revision
+                    .as_deref()
+                    .is_none_or(|value| value.trim().is_empty())
+            });
             let distinct = revisions
                 .iter()
-                .filter_map(|candidate| candidate.revision.as_deref())
+                .filter_map(|candidate| {
+                    candidate
+                        .revision
+                        .as_deref()
+                        .filter(|value| !value.trim().is_empty())
+                })
                 .collect::<BTreeSet<_>>();
             let all_numeric = distinct
                 .iter()
                 .all(|revision| compare_numeric_revision(revision, revision).is_some());
             let (current_revision, revision_ordering) = if distinct.is_empty() {
                 (None, RevisionOrdering::Unknown)
+            } else if has_unknown_revision {
+                (None, RevisionOrdering::Ambiguous)
             } else if all_numeric {
                 (
                     revisions
@@ -1316,7 +1332,19 @@ pub fn group_logical_documents(
             } else {
                 (None, RevisionOrdering::Ambiguous)
             };
-            let first = revisions.first().expect("groups are non-empty");
+            let first = revisions
+                .iter()
+                .min_by(|left, right| {
+                    normalize_title(&left.producer)
+                        .cmp(&normalize_title(&right.producer))
+                        .then_with(|| left.producer.cmp(&right.producer))
+                        .then_with(|| {
+                            normalize_title(&left.title).cmp(&normalize_title(&right.title))
+                        })
+                        .then_with(|| left.title.cmp(&right.title))
+                        .then_with(|| left.id.cmp(&right.id))
+                })
+                .expect("groups are non-empty");
             LogicalDocumentGroup {
                 logical_document_id,
                 title: first.title.clone(),
@@ -1336,6 +1364,58 @@ pub fn group_logical_documents(
             .then_with(|| left.title.cmp(&right.title))
     });
     output
+}
+
+/// Candidate identity precedence is explicit logical ID, producer plus publication ID,
+/// complete normalized producer/category/architecture/family/title metadata, then candidate ID.
+/// Revision values and URLs never participate in logical identity.
+fn candidate_logical_identity(candidate: &CatalogCandidate) -> String {
+    if let Some(identity) = candidate
+        .logical_document_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return format!("logical:{}", normalize_title(identity));
+    }
+    let producer = normalize_title(&candidate.producer);
+    if !producer.is_empty()
+        && let Some(document_id) = candidate
+            .document_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    {
+        return format!("publication:{}|{}", producer, normalize_title(document_id));
+    }
+    normalized_metadata_identity(
+        &candidate.producer,
+        &candidate.category,
+        candidate.architecture.as_deref(),
+        candidate.device_family.as_deref(),
+        &candidate.title,
+    )
+    .unwrap_or_else(|| format!("candidate:{}:{}", candidate.catalog_id, candidate.id))
+}
+
+pub(crate) fn normalized_metadata_identity(
+    producer: &str,
+    category: &str,
+    architecture: Option<&str>,
+    family: Option<&str>,
+    title: &str,
+) -> Option<String> {
+    let producer = normalize_title(producer);
+    let category = normalize_title(category);
+    let title = normalize_title(title);
+    if producer.is_empty() || category.is_empty() || title.len() < 5 {
+        return None;
+    }
+    Some(format!(
+        "metadata:{producer}|{category}|{}|{}|{title}",
+        architecture.map(normalize_title).unwrap_or_default(),
+        family.map(normalize_title).unwrap_or_default(),
+    ))
 }
 
 fn has_direct_document_url(value: &str) -> bool {
@@ -1738,6 +1818,51 @@ mod tests {
     }
 
     #[test]
+    fn registering_a_discovered_revision_preserves_only_source_attested_metadata() {
+        let root =
+            std::env::temp_dir().join(format!("specweave-source-evidence-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let mut feed_catalog = catalog();
+        feed_catalog.connector = CatalogConnector::JsonFeed;
+        let feed = r#"[{"title":"Example CPU Programming Guide","url":"https://docs.example.org/guide","download_url":"https://docs.example.org/guide.pdf","document_id":"DOC-9","revision":"2.4","publication_date":"2026-03-01"}]"#;
+        let candidate = parse_json_catalog(&feed_catalog, feed, &[], 10)
+            .unwrap()
+            .remove(0);
+        let path = root.join("sources.json");
+        crate::StudioApplication::register_discovered_candidate(
+            &path,
+            &candidate,
+            crate::SourceScope::Library,
+        )
+        .unwrap();
+        let source = crate::OfficialSourceRegistry::open(path)
+            .unwrap()
+            .records()
+            .first()
+            .unwrap()
+            .clone();
+        assert_eq!(source.document_id.as_deref(), Some("DOC-9"));
+        assert_eq!(source.revision.as_deref(), Some("2.4"));
+        assert_eq!(
+            source.metadata_provenance.get("revision"),
+            Some(&MetadataProvenance::SourceAttested)
+        );
+        assert_eq!(
+            source.metadata_provenance.get("producer"),
+            Some(&MetadataProvenance::MaintainerEntered)
+        );
+        assert!(
+            source
+                .evidence
+                .iter()
+                .any(|evidence| evidence.field == "revision" && evidence.value == "2.4")
+        );
+        assert_eq!(source.authenticity_status, crate::SourceStatus::Unverified);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn classification_preserves_missing_duplicate_and_update_states() {
         assert_eq!(CatalogMatchStatus::Missing.as_str(), "MISSING");
         assert_eq!(CatalogMatchStatus::Duplicate.as_str(), "DUPLICATE");
@@ -1792,6 +1917,124 @@ mod tests {
         assert_eq!(groups[0].current_revision.as_deref(), Some("093"));
         assert_eq!(groups[0].revisions.len(), 2);
         assert!(group_logical_documents(&candidates, Some("nvidia")).is_empty());
+    }
+
+    #[test]
+    fn grouping_uses_producer_and_document_id_when_logical_id_is_absent() {
+        let candidate =
+            |id: &str, producer: &str, document_id: &str, revision: &str| CatalogCandidate {
+                id: id.into(),
+                catalog_id: "sample".into(),
+                producer: producer.into(),
+                category: "CPU manuals".into(),
+                architecture: Some("x86-64".into()),
+                device_family: Some("Example 9".into()),
+                title: "Example processor reference".into(),
+                classification: CandidateClassification::TechnicalDocument,
+                metadata_provenance: BTreeMap::new(),
+                resource_kind: CandidateResourceKind::DownloadableFile,
+                logical_document_id: None,
+                alternate_urls: vec![format!("https://docs.example.org/{id}")],
+                excluded: false,
+                publication_url: format!("https://docs.example.org/{id}"),
+                download_url: Some(format!("https://docs.example.org/{id}.pdf")),
+                document_id: Some(document_id.into()),
+                revision: Some(revision.into()),
+                publication_date: None,
+                metadata_evidence_url: "https://docs.example.org/catalog".into(),
+                last_seen_unix: 1,
+                status: CatalogMatchStatus::Unverified,
+                local_paths: Vec::new(),
+                detail: String::new(),
+            };
+        let groups = group_logical_documents(
+            &[
+                candidate("rev-9", "Example Org", "DOC-7", "9"),
+                candidate("rev-10", "example org", "doc-7", "10"),
+                candidate("other", "Other Org", "DOC-7", "10"),
+                candidate("missing-producer", "", "DOC-7", "10"),
+            ],
+            None,
+        );
+        assert_eq!(groups.len(), 3);
+        let example = groups
+            .iter()
+            .find(|group| group.producer == "Example Org")
+            .unwrap();
+        assert_eq!(example.revisions.len(), 2);
+        assert_eq!(example.current_revision.as_deref(), Some("10"));
+        assert_eq!(example.revision_ordering, RevisionOrdering::Ordered);
+    }
+
+    #[test]
+    fn numeric_revision_order_is_stable_and_unknown_revisions_block_latest_choice() {
+        assert_eq!(
+            compare_numeric_revision("v1.0.0", "1"),
+            Some(std::cmp::Ordering::Equal)
+        );
+        let candidate = |id: &str, revision: Option<&str>| CatalogCandidate {
+            id: id.into(),
+            catalog_id: "sample".into(),
+            producer: "Example Org".into(),
+            category: "CPU manuals".into(),
+            architecture: None,
+            device_family: None,
+            title: "Example processor reference".into(),
+            classification: CandidateClassification::TechnicalDocument,
+            metadata_provenance: BTreeMap::new(),
+            resource_kind: CandidateResourceKind::DownloadableFile,
+            logical_document_id: Some("doc-7".into()),
+            alternate_urls: Vec::new(),
+            excluded: false,
+            publication_url: format!("https://docs.example.org/{id}"),
+            download_url: None,
+            document_id: Some("DOC-7".into()),
+            revision: revision.map(str::to_owned),
+            publication_date: None,
+            metadata_evidence_url: "https://docs.example.org/catalog".into(),
+            last_seen_unix: 1,
+            status: CatalogMatchStatus::Unverified,
+            local_paths: Vec::new(),
+            detail: String::new(),
+        };
+        let group = group_logical_documents(
+            &[candidate("rev-1", Some("1")), candidate("unknown", None)],
+            None,
+        )
+        .remove(0);
+        assert_eq!(group.current_revision, None);
+        assert_eq!(group.revision_ordering, RevisionOrdering::Ambiguous);
+    }
+
+    #[test]
+    fn normalized_metadata_identity_keeps_category_and_title_distinctions() {
+        let first = normalized_metadata_identity(
+            "Example Org",
+            "CPU manuals",
+            Some("x86-64"),
+            Some("Example 9"),
+            "Example Processor Reference",
+        )
+        .unwrap();
+        let same = normalized_metadata_identity(
+            "example org",
+            "CPU manuals",
+            Some("x86-64"),
+            Some("Example 9"),
+            " example   processor reference ",
+        )
+        .unwrap();
+        let distinct = normalized_metadata_identity(
+            "Example Org",
+            "Chipset manuals",
+            Some("x86-64"),
+            Some("Example 9"),
+            "Example Processor Reference",
+        )
+        .unwrap();
+        assert_eq!(first, same);
+        assert_ne!(first, distinct);
+        assert!(normalized_metadata_identity("", "", None, None, "Short").is_none());
     }
 
     #[test]

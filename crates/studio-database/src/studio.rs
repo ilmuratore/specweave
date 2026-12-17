@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::{fs::OpenOptions, path::Path};
+use std::{collections::BTreeMap, fs::OpenOptions, path::Path};
 use studio_core::{
     CancellationToken, DocumentMetadata, InventorySummary, Result, SearchHit, SourceCount,
     StudioError, stable_label,
@@ -426,6 +426,37 @@ impl StudioStore {
             &[&limit, &offset],
         )?;
         Ok(rows.iter().map(document_metadata_from_row).collect())
+    }
+
+    /// Returns current indexed documents that match explicit publication IDs or exact hashes.
+    pub fn documents_matching_source_evidence(
+        &self,
+        publication_ids: &[String],
+        sha256_hashes: &[String],
+    ) -> Result<Vec<DocumentMetadata>> {
+        const SELECT: &str = "SELECT d.id,d.source_path,d.name,d.format,r.size_bytes,r.sha256,d.source_type,coalesce(r.title,d.name),coalesce(p.name,d.producer_raw,'UNKNOWN'),r.publication_id,r.revision,r.published,arch.name,dev.family,d.document_type,r.license,r.restrictions,r.status,r.metadata_json FROM documents d LEFT JOIN document_revisions r ON r.id=d.current_revision_id LEFT JOIN producers p ON p.id=coalesce(r.producer_id,d.producer_id) LEFT JOIN architectures arch ON arch.id=d.architecture_id LEFT JOIN devices dev ON dev.id=d.device_id";
+        let mut documents = BTreeMap::new();
+        for id in publication_ids
+            .iter()
+            .filter(|value| !value.trim().is_empty())
+        {
+            let sql = format!("{SELECT} WHERE r.publication_id=?1");
+            for row in self.database.query(&sql, &[id])? {
+                let document = document_metadata_from_row(&row);
+                documents.insert(document.path.clone(), document);
+            }
+        }
+        for hash in sha256_hashes
+            .iter()
+            .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        {
+            let sql = format!("{SELECT} WHERE r.sha256=?1");
+            for row in self.database.query(&sql, &[hash])? {
+                let document = document_metadata_from_row(&row);
+                documents.insert(document.path.clone(), document);
+            }
+        }
+        Ok(documents.into_values().collect())
     }
 
     /// Returns indexed source chunks for explicit semantic indexing, preserving their source locators.
@@ -1200,6 +1231,17 @@ mod tests {
         let store = StudioStore::open_read_only(&first).unwrap();
         assert_eq!(store.integrity_check().unwrap(), "ok");
         assert_eq!(store.foreign_key_violations().unwrap(), 0);
+        let matched = store
+            .documents_matching_source_evidence(&["EXAMPLE-1".into()], &["a".repeat(64)])
+            .unwrap();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].publication_id.as_deref(), Some("EXAMPLE-1"));
+        assert!(
+            store
+                .documents_matching_source_evidence(&["unrelated".into()], &["b".repeat(64)])
+                .unwrap()
+                .is_empty()
+        );
         let hit = store.search("\"INVLPGB\"", 5).unwrap();
         assert_eq!(hit.len(), 1);
         assert_eq!(hit[0].stored_label, "sw:fixture:doc-1:page:1");

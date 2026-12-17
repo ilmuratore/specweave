@@ -106,6 +106,210 @@ pub struct OfficialSource {
     pub last_error: Option<String>,
 }
 
+/// A read-only view over registered source records that describe one logical publication.
+/// Source IDs stay attached to every record so callers can target actions at one URL/revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredDocumentGroup {
+    pub identity: String,
+    pub title: String,
+    pub producer: String,
+    pub category: String,
+    pub architecture: Option<String>,
+    pub device_family: Option<String>,
+    pub sources: Vec<OfficialSource>,
+    pub revisions: Vec<SourceRevision>,
+    pub alternate_urls: Vec<String>,
+    pub remote_revision: Option<String>,
+    pub remote_revision_verified: bool,
+    pub revision_ordering: crate::RevisionOrdering,
+}
+
+/// Groups registry entries without changing the persisted schema or discarding their IDs.
+/// Revision strings are never part of a document's logical identity.
+pub fn group_registered_sources(
+    sources: &[OfficialSource],
+    revisions: &[SourceRevision],
+) -> Vec<RegisteredDocumentGroup> {
+    let mut groups = BTreeMap::<String, Vec<OfficialSource>>::new();
+    for source in sources {
+        let identity = if let (Some(producer), Some(document_id)) = (
+            (!source.producer.trim().is_empty())
+                .then(|| source.producer.trim().to_ascii_lowercase()),
+            source
+                .document_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty()),
+        ) {
+            format!(
+                "publication:{}|{}",
+                producer,
+                document_id.to_ascii_lowercase()
+            )
+        } else {
+            crate::catalog::normalized_metadata_identity(
+                &source.producer,
+                &source.category,
+                Some(&source.architecture),
+                source.device_family.as_deref(),
+                source.document_title.as_deref().unwrap_or_default(),
+            )
+            .unwrap_or_else(|| format!("source:{}", source.id))
+        };
+        groups.entry(identity).or_default().push(source.clone());
+    }
+
+    let mut output = groups
+        .into_iter()
+        .map(|(identity, mut sources)| {
+            sources.sort_by(|left, right| left.id.cmp(&right.id));
+            let source_ids = sources
+                .iter()
+                .map(|source| source.id.as_str())
+                .collect::<std::collections::BTreeSet<_>>();
+            let mut retained_revisions = revisions
+                .iter()
+                .filter(|revision| source_ids.contains(revision.source_id.as_str()))
+                .cloned()
+                .collect::<Vec<_>>();
+            retained_revisions.sort_by(|left, right| {
+                left.source_id.cmp(&right.source_id).then_with(|| {
+                    match (left.revision.as_deref(), right.revision.as_deref()) {
+                        (Some(left_revision), Some(right_revision)) => {
+                            crate::catalog::compare_numeric_revision(right_revision, left_revision)
+                                .unwrap_or_else(|| left_revision.cmp(right_revision))
+                                .then_with(|| left_revision.cmp(right_revision))
+                        }
+                        _ => right.downloaded_at_unix.cmp(&left.downloaded_at_unix),
+                    }
+                })
+            });
+            let mut alternate_urls = sources
+                .iter()
+                .flat_map(|source| {
+                    std::iter::once(source.publication_url.clone())
+                        .chain(source.download_url.clone())
+                })
+                .collect::<Vec<_>>();
+            alternate_urls.sort();
+            alternate_urls.dedup();
+
+            let has_unknown_revision = sources.iter().any(|source| {
+                source
+                    .revision
+                    .as_deref()
+                    .or(source.version.as_deref())
+                    .is_none_or(|value| value.trim().is_empty())
+            });
+            let distinct_revisions = sources
+                .iter()
+                .filter_map(|source| source.revision.as_deref().or(source.version.as_deref()))
+                .filter(|value| !value.trim().is_empty())
+                .collect::<std::collections::BTreeSet<_>>();
+            let all_numeric = distinct_revisions.iter().all(|revision| {
+                crate::catalog::compare_numeric_revision(revision, revision).is_some()
+            });
+            let revision_ordering = if distinct_revisions.is_empty() {
+                crate::RevisionOrdering::Unknown
+            } else if has_unknown_revision {
+                crate::RevisionOrdering::Ambiguous
+            } else if all_numeric || distinct_revisions.len() == 1 {
+                crate::RevisionOrdering::Ordered
+            } else {
+                crate::RevisionOrdering::Ambiguous
+            };
+            let remote_revision = if revision_ordering == crate::RevisionOrdering::Ordered {
+                sources
+                    .iter()
+                    .filter_map(|source| source.revision.as_deref().or(source.version.as_deref()))
+                    .max_by(|left, right| {
+                        crate::catalog::compare_numeric_revision(left, right)
+                            .unwrap_or_else(|| left.cmp(right))
+                            .then_with(|| left.cmp(right))
+                    })
+                    .map(str::to_owned)
+            } else {
+                None
+            };
+            let remote_revision_verified =
+                remote_revision.is_some()
+                    && sources.iter().all(|source| {
+                        source.update_status == SourceStatus::Verified
+                            && source.metadata_provenance.get("revision").is_some_and(
+                                |provenance| *provenance == MetadataProvenance::SourceAttested,
+                            )
+                    });
+            let first = &sources[0];
+            RegisteredDocumentGroup {
+                identity,
+                title: first
+                    .document_title
+                    .clone()
+                    .unwrap_or_else(|| first.id.clone()),
+                producer: first.producer.clone(),
+                category: first.category.clone(),
+                architecture: (!first.architecture.trim().is_empty())
+                    .then(|| first.architecture.clone()),
+                device_family: first.device_family.clone(),
+                sources,
+                revisions: retained_revisions,
+                alternate_urls,
+                remote_revision,
+                remote_revision_verified,
+                revision_ordering,
+            }
+        })
+        .collect::<Vec<_>>();
+    output.sort_by(|left, right| {
+        left.category
+            .cmp(&right.category)
+            .then_with(|| left.producer.cmp(&right.producer))
+            .then_with(|| left.title.cmp(&right.title))
+    });
+    output
+}
+
+/// Matches indexed local records by publication ID first and exact content hash second.
+/// Titles are deliberately not used as identity evidence.
+pub fn match_registered_local_documents<'a>(
+    group: &RegisteredDocumentGroup,
+    indexed: &'a [crate::DocumentMetadata],
+) -> Vec<&'a crate::DocumentMetadata> {
+    let publication_ids = group
+        .sources
+        .iter()
+        .filter_map(|source| source.document_id.as_deref())
+        .collect::<std::collections::BTreeSet<_>>();
+    let hashes = group
+        .revisions
+        .iter()
+        .map(|revision| revision.sha256.as_str())
+        .chain(
+            group
+                .sources
+                .iter()
+                .filter_map(|source| source.sha256.as_deref()),
+        )
+        .filter(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut matches = indexed
+        .iter()
+        .filter(|document| {
+            document
+                .publication_id
+                .as_deref()
+                .is_some_and(|id| publication_ids.contains(id))
+                || document
+                    .sha256
+                    .as_deref()
+                    .is_some_and(|hash| hashes.contains(hash))
+        })
+        .collect::<Vec<_>>();
+    matches.sort_by(|left, right| left.path.cmp(&right.path));
+    matches.dedup_by(|left, right| left.path == right.path);
+    matches
+}
+
 impl OfficialSource {
     pub fn can_download(&self) -> bool {
         !self.quarantined
@@ -592,8 +796,16 @@ impl OfficialSourceRegistry {
         staging_root: &Path,
         max_bytes: u64,
     ) -> Result<StagedCandidate, SourceError> {
-        if !self.data.sources.iter().any(|source| source.id == id) {
-            return Err(SourceError::SourceNotFound);
+        let source = self
+            .data
+            .sources
+            .iter()
+            .find(|source| source.id == id)
+            .ok_or(SourceError::SourceNotFound)?;
+        if !source.can_download() {
+            return Err(SourceError::InvalidResponse(
+                "local acquisition requires a non-quarantined downloadable source with a direct URL".into(),
+            ));
         }
         let metadata = fs::metadata(input)?;
         if !metadata.is_file() || metadata.len() > max_bytes {
@@ -1034,6 +1246,157 @@ mod tests {
         }
     }
 
+    fn revision(source_id: &str, version: &str, sha256: char) -> SourceRevision {
+        SourceRevision {
+            id: format!("revision-{source_id}-{version}"),
+            source_id: source_id.into(),
+            revision: Some(version.into()),
+            version: None,
+            publication_date: Some("2026-03-01".into()),
+            sha256: sha256.to_string().repeat(64),
+            size_bytes: 10,
+            format: "pdf".into(),
+            relative_path: format!("docs/{source_id}-{version}.pdf"),
+            downloaded_at_unix: version.parse().unwrap_or_default(),
+            etag: None,
+            last_modified: None,
+            integrity_status: SourceStatus::Verified,
+            authenticity_status: SourceStatus::Unverified,
+            indexing_status: SourceStatus::Verified,
+            active: version == "10",
+        }
+    }
+
+    #[test]
+    fn registered_revisions_group_once_and_keep_history_and_alternate_urls() {
+        let mut first = record();
+        first.document_title = Some("Example CPU Programming Guide".into());
+        first.document_id = Some("DOC-9".into());
+        first.revision = Some("9".into());
+        first
+            .metadata_provenance
+            .insert("revision".into(), MetadataProvenance::SourceAttested);
+        first.update_status = SourceStatus::Verified;
+        let mut second = first.clone();
+        second.id = "vendor-doc-10".into();
+        second.revision = Some("10".into());
+        second.publication_url = "https://vendor.invalid/archive/guide".into();
+        second.download_url = Some("https://vendor.invalid/archive/guide-10.pdf".into());
+
+        let groups = group_registered_sources(
+            &[first, second],
+            &[
+                revision("vendor-doc-1", "9", 'a'),
+                revision("vendor-doc-10", "10", 'b'),
+            ],
+        );
+        assert_eq!(groups.len(), 1);
+        let group = &groups[0];
+        assert_eq!(group.sources.len(), 2);
+        assert_eq!(group.revisions.len(), 2);
+        assert_eq!(group.alternate_urls.len(), 4);
+        assert_eq!(group.remote_revision.as_deref(), Some("10"));
+        assert!(group.remote_revision_verified);
+        assert_eq!(group.revision_ordering, crate::RevisionOrdering::Ordered);
+        assert!(
+            group
+                .revisions
+                .iter()
+                .all(|revision| revision.authenticity_status == SourceStatus::Unverified)
+        );
+    }
+
+    #[test]
+    fn weak_metadata_keeps_sources_separate_but_complete_metadata_groups() {
+        let mut first = record();
+        first.document_title = None;
+        let mut second = first.clone();
+        second.id = "vendor-doc-2".into();
+        assert_eq!(
+            group_registered_sources(&[first.clone(), second.clone()], &[]).len(),
+            2
+        );
+
+        first.document_title = Some("Example CPU Programming Guide".into());
+        second.document_title = first.document_title.clone();
+        assert_eq!(group_registered_sources(&[first, second], &[]).len(), 1);
+    }
+
+    #[test]
+    fn unknown_or_incomparable_registered_revisions_have_no_latest_choice() {
+        let mut first = record();
+        first.document_id = Some("DOC-9".into());
+        first.revision = Some("Rev A".into());
+        let mut second = first.clone();
+        second.id = "vendor-doc-2".into();
+        second.revision = Some("Final".into());
+        second.update_status = SourceStatus::Verified;
+        let group = group_registered_sources(&[first, second], &[]).remove(0);
+        assert_eq!(group.remote_revision, None);
+        assert_eq!(group.revision_ordering, crate::RevisionOrdering::Ambiguous);
+    }
+
+    #[test]
+    fn existing_source_registry_json_opens_without_rewrite_or_schema_change() {
+        let root = temp();
+        let path = root.join("sources-v4.json");
+        let bytes = br#"{"schema_version":4,"sources":[{"id":"legacy-source","producer":"Example Vendor","category":"CPU","architecture":"x86_64","publication_url":"https://vendor.invalid/spec","authenticity_status":"Unverified","update_status":"Unverified","scope":"Library"}]}"#;
+        fs::write(&path, bytes).unwrap();
+        let registry = OfficialSourceRegistry::open(&path).unwrap();
+        let groups = group_registered_sources(registry.records(), registry.revisions());
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].title, "legacy-source");
+        assert_eq!(
+            groups[0].revision_ordering,
+            crate::RevisionOrdering::Unknown
+        );
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn local_document_matching_uses_publication_ids_and_exact_hashes_not_titles() {
+        let mut source = record();
+        source.document_id = Some("DOC-9".into());
+        let group =
+            group_registered_sources(&[source], &[revision("vendor-doc-1", "9", 'a')]).remove(0);
+        let document =
+            |path: &str, publication_id: Option<&str>, hash: char| crate::DocumentMetadata {
+                id: path.into(),
+                path: path.into(),
+                name: "Example CPU Programming Guide.pdf".into(),
+                format: Some("pdf".into()),
+                size_bytes: Some(10),
+                sha256: Some(hash.to_string().repeat(64)),
+                source_type: None,
+                title: "Example CPU Programming Guide".into(),
+                producer: "Example Vendor".into(),
+                publication_id: publication_id.map(str::to_owned),
+                revision: None,
+                published: None,
+                architecture: None,
+                family: None,
+                doc_type: None,
+                license: None,
+                restrictions: None,
+                status: None,
+                metadata_json: None,
+            };
+        let indexed = [
+            document("by-id.pdf", Some("DOC-9"), 'c'),
+            document("by-hash.pdf", None, 'a'),
+            document("same-title-only.pdf", None, 'd'),
+        ];
+        let matches = match_registered_local_documents(&group, &indexed);
+        assert_eq!(
+            matches
+                .iter()
+                .map(|document| document.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["by-hash.pdf", "by-id.pdf"]
+        );
+    }
+
     #[test]
     fn html_sources_cannot_be_scheduled_and_explicit_artifact_selection_is_idempotent() {
         let root = std::env::temp_dir().join(format!(
@@ -1043,6 +1406,8 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let path = root.join("sources.json");
+        let local_candidate = root.join("candidate.pdf");
+        fs::write(&local_candidate, b"%PDF-1.7 synthetic").unwrap();
         let mut registry = OfficialSourceRegistry::open(&path).unwrap();
         let mut html = record();
         html.id = "html-doc".into();
@@ -1052,6 +1417,11 @@ mod tests {
         assert!(
             registry
                 .set_auto_update_authorized("html-doc", true)
+                .is_err()
+        );
+        assert!(
+            registry
+                .stage_local_candidate("html-doc", &local_candidate, &root.join("stage"), 1024)
                 .is_err()
         );
         registry
@@ -1066,6 +1436,14 @@ mod tests {
         let migrated = OfficialSourceRegistry::open(path).unwrap();
         assert!(migrated.records()[0].can_download());
         assert!(!migrated.records()[0].auto_update_authorized);
+        let mut migrated = migrated;
+        migrated.set_quarantined("html-doc", true).unwrap();
+        assert!(!migrated.records()[0].can_download());
+        assert!(
+            migrated
+                .stage_local_candidate("html-doc", &local_candidate, &root.join("stage-2"), 1024)
+                .is_err()
+        );
         let _ = fs::remove_dir_all(root);
     }
 
