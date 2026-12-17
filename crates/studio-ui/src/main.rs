@@ -4477,6 +4477,18 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
         let local_documents =
             studio_app::match_registered_local_documents(group, &indexed_documents);
         let indexed = !local_documents.is_empty();
+        let has_local_match_evidence = group.sources.iter().any(|source| {
+            source
+                .document_id
+                .as_deref()
+                .is_some_and(|id| !id.trim().is_empty())
+                || source.sha256.as_deref().is_some_and(|hash| {
+                    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+        }) || group.revisions.iter().any(|revision| {
+            revision.sha256.len() == 64
+                && revision.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        });
         let local_present = local_lookup_available
             && (local_documents
                 .iter()
@@ -4498,6 +4510,8 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
             }
         } else if local_present {
             "Da indicizzare"
+        } else if !has_local_match_evidence {
+            "Stato indice non determinabile"
         } else {
             "Non indicizzato"
         };
@@ -4505,6 +4519,8 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
             "Presenza locale non verificata"
         } else if local_present {
             "Presente localmente"
+        } else if !has_local_match_evidence {
+            "Presenza locale non determinabile (ID/hash assenti)"
         } else if indexed {
             "Record indicizzato, file locale mancante"
         } else {
