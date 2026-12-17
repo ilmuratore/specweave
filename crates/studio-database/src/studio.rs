@@ -436,22 +436,34 @@ impl StudioStore {
     ) -> Result<Vec<DocumentMetadata>> {
         const SELECT: &str = "SELECT d.id,d.source_path,d.name,d.format,r.size_bytes,r.sha256,d.source_type,coalesce(r.title,d.name),coalesce(p.name,d.producer_raw,'UNKNOWN'),r.publication_id,r.revision,r.published,arch.name,dev.family,d.document_type,r.license,r.restrictions,r.status,r.metadata_json FROM documents d LEFT JOIN document_revisions r ON r.id=d.current_revision_id LEFT JOIN producers p ON p.id=coalesce(r.producer_id,d.producer_id) LEFT JOIN architectures arch ON arch.id=d.architecture_id LEFT JOIN devices dev ON dev.id=d.device_id";
         let mut documents = BTreeMap::new();
-        for id in publication_ids
+        let publication_ids = publication_ids
             .iter()
             .filter(|value| !value.trim().is_empty())
-        {
-            let sql = format!("{SELECT} WHERE r.publication_id=?1");
-            for row in self.database.query(&sql, &[id])? {
+            .collect::<Vec<_>>();
+        for chunk in publication_ids.chunks(400) {
+            let placeholders = (1..=chunk.len())
+                .map(|index| format!("?{index}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!("{SELECT} WHERE r.publication_id IN ({placeholders})");
+            let parameters = chunk.iter().map(|value| value.as_str()).collect::<Vec<_>>();
+            for row in self.database.query(&sql, &parameters)? {
                 let document = document_metadata_from_row(&row);
                 documents.insert(document.path.clone(), document);
             }
         }
-        for hash in sha256_hashes
+        let hashes = sha256_hashes
             .iter()
             .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        {
-            let sql = format!("{SELECT} WHERE r.sha256=?1");
-            for row in self.database.query(&sql, &[hash])? {
+            .collect::<Vec<_>>();
+        for chunk in hashes.chunks(400) {
+            let placeholders = (1..=chunk.len())
+                .map(|index| format!("?{index}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!("{SELECT} WHERE r.sha256 IN ({placeholders})");
+            let parameters = chunk.iter().map(|value| value.as_str()).collect::<Vec<_>>();
+            for row in self.database.query(&sql, &parameters)? {
                 let document = document_metadata_from_row(&row);
                 documents.insert(document.path.clone(), document);
             }

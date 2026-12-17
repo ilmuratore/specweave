@@ -492,6 +492,42 @@ enum AiUiMessage {
     Finished,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SourceDocumentFilter {
+    #[default]
+    All,
+    Missing,
+    UpdatesAvailable,
+    Problems,
+    Unverified,
+    PresentAndUpdated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SourceDocumentSort {
+    #[default]
+    CategoryProducerTitle,
+    ProducerTitle,
+    UpdatesFirst,
+    RecentlyChecked,
+}
+
+#[derive(Debug, Clone)]
+struct SourceDocumentSummary {
+    local_present: bool,
+    identity_match_available: bool,
+    has_update: bool,
+    has_problem: bool,
+    unverified: bool,
+    present_and_updated: bool,
+    local_presence_label: &'static str,
+    indexing_label: &'static str,
+    local_revision_label: String,
+    integrity_label: String,
+    remote_revision_label: String,
+    update_label: String,
+}
+
 struct StudioApp {
     state: StudioState,
     dock: DockState<Pane>,
@@ -554,6 +590,11 @@ struct StudioState {
     source_catalog_id: String,
     source_filter_producer: String,
     source_filter_category: String,
+    source_filter_status: SourceDocumentFilter,
+    source_sort_order: SourceDocumentSort,
+    source_search: String,
+    source_page: usize,
+    source_check_selected: BTreeSet<String>,
     catalog_candidates: Vec<CatalogCandidate>,
     catalog_selected: BTreeMap<String, bool>,
     catalog_discovery_task: Option<CatalogDiscoveryTask>,
@@ -712,6 +753,11 @@ impl StudioApp {
                 source_catalog_id: "intel-cpu".into(),
                 source_filter_producer: "__all__".into(),
                 source_filter_category: "__all__".into(),
+                source_filter_status: SourceDocumentFilter::All,
+                source_sort_order: SourceDocumentSort::CategoryProducerTitle,
+                source_search: String::new(),
+                source_page: 0,
+                source_check_selected: BTreeSet::new(),
                 catalog_candidates: Vec::new(),
                 catalog_selected: BTreeMap::new(),
                 catalog_discovery_task: None,
@@ -3904,6 +3950,7 @@ impl StudioTabViewer<'_> {
     }
 
     fn sources(&mut self, ui: &mut egui::Ui) {
+        ui.collapsing("Advanced source configuration and discovery", |ui| {
         ui.heading(if self.state.english {
             "Official sources and updates"
         } else {
@@ -3999,7 +4046,7 @@ impl StudioTabViewer<'_> {
                 let grouped_candidates = studio_app::group_logical_documents(&visible_candidates, None);
                 egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
                     for group in grouped_candidates {
-                        let revision_label = group.current_revision.as_deref().unwrap_or("REVISION UNKNOWN");
+                        let revision_label = group.current_revision.as_deref().map_or_else(|| "REVISION UNKNOWN".to_owned(), |revision| format!("ordered catalog candidate {revision} (unverified)"));
                         ui.collapsing(format!("{} · {} · {} · {} revisioni", group.producer, group.title, revision_label, group.revisions.len()), |ui| {
                             for candidate in &group.revisions {
                                 let selected = self.state.catalog_selected.entry(candidate.id.clone()).or_default();
@@ -4369,11 +4416,11 @@ impl StudioTabViewer<'_> {
                         .clamp(0.0, 1.0);
                     ui.add(egui::ProgressBar::new(fraction).show_percentage());
                     ui.label(format!(
-                        "{:?}: {} / {:?} bytes; resumed {}",
+                        "{:?}: {} / {:?} progress units; current source {}",
                         progress.phase,
                         progress.downloaded_bytes,
                         progress.total_bytes,
-                        progress.resumed_from_bytes
+                        progress.source_id
                     ));
                 } else {
                     ui.label("Checking source…");
@@ -4396,6 +4443,7 @@ impl StudioTabViewer<'_> {
             ui.label(message);
         }
         ui.separator();
+        });
         render_registered_source_groups(ui, self.state);
         match StudioApplication::official_source_activities(
             &self.state.settings.source_registry_path,
@@ -4428,6 +4476,242 @@ fn metric(ui: &mut egui::Ui, label: &str, value: String) {
         ui.label(egui::RichText::new(value).size(24.0).strong());
         ui.label(label);
     });
+}
+
+fn source_document_summary(
+    group: &studio_app::RegisteredDocumentGroup,
+    indexed_documents: &[studio_app::DocumentMetadata],
+    library_root: &Path,
+    local_lookup_available: bool,
+) -> SourceDocumentSummary {
+    let matches = studio_app::match_registered_local_documents(group, indexed_documents);
+    let indexed = !matches.is_empty();
+    let identity_match_available = group.sources.iter().any(|source| {
+        source
+            .document_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty())
+            || source.sha256.as_deref().is_some_and(is_sha256)
+    }) || group
+        .revisions
+        .iter()
+        .any(|revision| is_sha256(&revision.sha256));
+    let local_present = local_lookup_available
+        && (matches
+            .iter()
+            .any(|document| safe_local_file_exists(library_root, &document.path))
+            || group
+                .revisions
+                .iter()
+                .filter(|revision| revision.active)
+                .any(|revision| safe_local_file_exists(library_root, &revision.relative_path)));
+    let indexing_label = if !local_lookup_available {
+        "Stato indice non verificato"
+    } else if indexed {
+        if group
+            .revisions
+            .iter()
+            .any(|revision| revision.indexing_status == SourceStatus::Partial)
+        {
+            "Indicizzato parzialmente"
+        } else {
+            "Indicizzato"
+        }
+    } else if local_present {
+        "Presente, da indicizzare"
+    } else if identity_match_available {
+        "Non indicizzato"
+    } else {
+        "Stato indice non determinabile"
+    };
+    let local_presence_label = if !local_lookup_available {
+        "Presenza locale non verificata"
+    } else if local_present {
+        "Presente localmente"
+    } else if indexed {
+        "Record indice presente, file mancante"
+    } else if identity_match_available {
+        "Documento locale mancante"
+    } else {
+        "Presenza locale non determinabile"
+    };
+    let local_hashes = matches
+        .iter()
+        .filter_map(|document| document.sha256.as_deref())
+        .collect::<Vec<_>>();
+    let active_revisions = group
+        .revisions
+        .iter()
+        .filter(|revision| revision.active)
+        .collect::<Vec<_>>();
+    let local_revision_label = match active_revisions.as_slice() {
+        [revision] => revision
+            .revision
+            .as_deref()
+            .or(revision.version.as_deref())
+            .map(|value| format!("Revisione locale {value}"))
+            .unwrap_or_else(|| "Revisione locale ignota".into()),
+        [] => "Revisione locale ignota".into(),
+        _ => "Revisioni locali attive ambigue".into(),
+    };
+    let integrity_label = local_integrity_summary(group, &local_hashes);
+    let has_update = group
+        .sources
+        .iter()
+        .any(|source| source.update_status == SourceStatus::Outdated)
+        || (group.remote_revision_verified
+            && local_present
+            && active_revisions.len() == 1
+            && active_revisions[0]
+                .revision
+                .as_deref()
+                .or(active_revisions[0].version.as_deref())
+                != group.remote_revision.as_deref());
+    let has_problem = group.sources.iter().any(|source| {
+        source.last_error.is_some()
+            || matches!(
+                source.update_status,
+                SourceStatus::Unreachable
+                    | SourceStatus::RestrictedAccess
+                    | SourceStatus::Invalid
+                    | SourceStatus::Missing
+                    | SourceStatus::Partial
+            )
+    }) || group.revisions.iter().any(|revision| {
+        matches!(
+            revision.indexing_status,
+            SourceStatus::Partial | SourceStatus::Invalid | SourceStatus::Missing
+        )
+    });
+    let unverified = !group.remote_revision_verified
+        || group
+            .sources
+            .iter()
+            .any(|source| source.authenticity_status != SourceStatus::Verified)
+        || group
+            .revisions
+            .iter()
+            .any(|revision| revision.authenticity_status != SourceStatus::Verified);
+    let present_and_updated = local_present
+        && group.remote_revision_verified
+        && active_revisions.len() == 1
+        && active_revisions[0]
+            .revision
+            .as_deref()
+            .or(active_revisions[0].version.as_deref())
+            == group.remote_revision.as_deref();
+    let remote_revision_label = if group.remote_revision_verified {
+        format!(
+            "Remota verificata {}",
+            group.remote_revision.as_deref().unwrap_or("ignota")
+        )
+    } else if let Some(revision) = &group.remote_revision {
+        format!("Dichiarata {revision}, verifica insufficiente")
+    } else if group.revision_ordering == studio_app::RevisionOrdering::Ambiguous {
+        "Ordine remoto da verificare".into()
+    } else {
+        "Revisione remota ignota".into()
+    };
+    let update_label = if has_update {
+        "Aggiornamento disponibile".into()
+    } else if group
+        .sources
+        .iter()
+        .any(|source| source.update_status == SourceStatus::RestrictedAccess)
+    {
+        "Accesso ristretto".into()
+    } else if group
+        .sources
+        .iter()
+        .any(|source| source.update_status == SourceStatus::Unreachable)
+    {
+        "Fonte irraggiungibile".into()
+    } else if present_and_updated {
+        "Presente e aggiornato secondo revisione verificata".into()
+    } else if group.remote_revision_verified {
+        "Revisione remota verificata; confronto locale non conclusivo".into()
+    } else if group.revision_ordering == studio_app::RevisionOrdering::Ambiguous {
+        "Ordine delle revisioni da verificare".into()
+    } else {
+        "Revisione remota ignota o da verificare".into()
+    };
+    SourceDocumentSummary {
+        local_present,
+        identity_match_available,
+        has_update,
+        has_problem,
+        unverified,
+        present_and_updated,
+        local_presence_label,
+        indexing_label,
+        local_revision_label,
+        integrity_label: integrity_label.to_owned(),
+        remote_revision_label,
+        update_label,
+    }
+}
+
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn source_status_filter_matches(
+    filter: SourceDocumentFilter,
+    summary: &SourceDocumentSummary,
+) -> bool {
+    match filter {
+        SourceDocumentFilter::All => true,
+        SourceDocumentFilter::Missing => summary.identity_match_available && !summary.local_present,
+        SourceDocumentFilter::UpdatesAvailable => summary.has_update,
+        SourceDocumentFilter::Problems => summary.has_problem,
+        SourceDocumentFilter::Unverified => summary.unverified,
+        SourceDocumentFilter::PresentAndUpdated => summary.present_and_updated,
+    }
+}
+
+fn source_group_matches_search(group: &studio_app::RegisteredDocumentGroup, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    query.is_empty()
+        || [
+            group.title.as_str(),
+            group.producer.as_str(),
+            group.category.as_str(),
+            group.architecture.as_deref().unwrap_or_default(),
+            group.device_family.as_deref().unwrap_or_default(),
+        ]
+        .into_iter()
+        .any(|field| field.to_lowercase().contains(&query))
+        || group.sources.iter().any(|source| {
+            source.id.to_lowercase().contains(&query)
+                || source.publication_url.to_lowercase().contains(&query)
+        })
+}
+
+fn start_source_verification_batch(state: &mut StudioState, source_ids: Vec<String>, reason: &str) {
+    if source_ids.is_empty() || source_ids.len() > 32 {
+        state.source_message = Some(format!(
+            "Controllo non avviato: selezionare da 1 a 32 fonti esplicite (selezionate: {}).",
+            source_ids.len()
+        ));
+        return;
+    }
+    if state.source_operation.is_some() {
+        state.source_message = Some("Un’operazione Fonti è già in corso.".into());
+        return;
+    }
+    state.stop_source_monitor();
+    state.source_operation = Some(StudioApplication::start_official_source_verification_batch(
+        PathBuf::from(&state.settings.source_registry_path),
+        source_ids.clone(),
+        AcquisitionPolicy::default(),
+    ));
+    state.source_progress = None;
+    state.source_report = None;
+    state.source_operation_error = None;
+    state.source_message = Some(format!(
+        "Controllo esplicito avviato per {} fonte/i ({reason}); nessun download verrà eseguito.",
+        source_ids.len()
+    ));
 }
 
 fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
@@ -4490,6 +4774,65 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
                 }
             });
     });
+    let mut filters_changed = false;
+    ui.horizontal(|ui| {
+        ui.label("Search");
+        filters_changed |= ui
+            .add_sized(
+                [220.0, 24.0],
+                egui::TextEdit::singleline(&mut state.source_search),
+            )
+            .changed();
+        let response = egui::ComboBox::from_id_salt("registered-source-status-filter")
+            .selected_text(match state.source_filter_status {
+                SourceDocumentFilter::All => "All states",
+                SourceDocumentFilter::Missing => "Missing locally",
+                SourceDocumentFilter::UpdatesAvailable => "Updates available",
+                SourceDocumentFilter::Problems => "Problems / errors",
+                SourceDocumentFilter::Unverified => "Unverified / unknown",
+                SourceDocumentFilter::PresentAndUpdated => "Present and current",
+            })
+            .show_ui(ui, |ui| {
+                for (value, label) in [
+                    (SourceDocumentFilter::All, "All states"),
+                    (SourceDocumentFilter::Missing, "Missing locally"),
+                    (SourceDocumentFilter::UpdatesAvailable, "Updates available"),
+                    (SourceDocumentFilter::Problems, "Problems / errors"),
+                    (SourceDocumentFilter::Unverified, "Unverified / unknown"),
+                    (
+                        SourceDocumentFilter::PresentAndUpdated,
+                        "Present and current",
+                    ),
+                ] {
+                    ui.selectable_value(&mut state.source_filter_status, value, label);
+                }
+            });
+        filters_changed |= response.response.changed();
+        let response = egui::ComboBox::from_id_salt("registered-source-sort")
+            .selected_text(match state.source_sort_order {
+                SourceDocumentSort::CategoryProducerTitle => "Sort: category",
+                SourceDocumentSort::ProducerTitle => "Sort: producer",
+                SourceDocumentSort::UpdatesFirst => "Sort: updates first",
+                SourceDocumentSort::RecentlyChecked => "Sort: recently checked",
+            })
+            .show_ui(ui, |ui| {
+                for (value, label) in [
+                    (SourceDocumentSort::CategoryProducerTitle, "Sort: category"),
+                    (SourceDocumentSort::ProducerTitle, "Sort: producer"),
+                    (SourceDocumentSort::UpdatesFirst, "Sort: updates first"),
+                    (
+                        SourceDocumentSort::RecentlyChecked,
+                        "Sort: recently checked",
+                    ),
+                ] {
+                    ui.selectable_value(&mut state.source_sort_order, value, label);
+                }
+            });
+        filters_changed |= response.response.changed();
+    });
+    if filters_changed {
+        state.source_page = 0;
+    }
     let local_lookup = state
         .application
         .as_ref()
@@ -4507,20 +4850,167 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
         }
     };
     let library_root = PathBuf::from(&state.settings.library_root);
-    let visible_groups = groups
+    let mut visible_groups = groups
         .iter()
         .filter(|group| {
             (state.source_filter_producer == "__all__"
                 || group.producer == state.source_filter_producer)
                 && (state.source_filter_category == "__all__"
                     || group.category == state.source_filter_category)
+                && source_group_matches_search(group, &state.source_search)
         })
+        .map(|group| {
+            (
+                group,
+                source_document_summary(
+                    group,
+                    &indexed_documents,
+                    &library_root,
+                    local_lookup_available,
+                ),
+            )
+        })
+        .filter(|(_, summary)| source_status_filter_matches(state.source_filter_status, summary))
         .collect::<Vec<_>>();
-    ui.label(format!("{} logical document(s)", visible_groups.len()));
+    visible_groups.sort_by(|(left, left_state), (right, right_state)| {
+        match state.source_sort_order {
+            SourceDocumentSort::CategoryProducerTitle => left
+                .category
+                .cmp(&right.category)
+                .then_with(|| left.producer.cmp(&right.producer))
+                .then_with(|| left.title.cmp(&right.title)),
+            SourceDocumentSort::ProducerTitle => left
+                .producer
+                .cmp(&right.producer)
+                .then_with(|| left.title.cmp(&right.title)),
+            SourceDocumentSort::UpdatesFirst => right_state
+                .has_update
+                .cmp(&left_state.has_update)
+                .then_with(|| left.producer.cmp(&right.producer))
+                .then_with(|| left.title.cmp(&right.title)),
+            SourceDocumentSort::RecentlyChecked => right
+                .sources
+                .iter()
+                .filter_map(|source| source.last_checked_unix)
+                .max()
+                .cmp(
+                    &left
+                        .sources
+                        .iter()
+                        .filter_map(|source| source.last_checked_unix)
+                        .max(),
+                )
+                .then_with(|| left.producer.cmp(&right.producer))
+                .then_with(|| left.title.cmp(&right.title)),
+        }
+    });
+    let filtered_source_ids = visible_groups
+        .iter()
+        .flat_map(|(group, _)| group.sources.iter().map(|source| source.id.clone()))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let library_source_ids = visible_groups
+        .iter()
+        .flat_map(|(group, _)| {
+            group
+                .sources
+                .iter()
+                .filter(|source| source.scope == SourceScope::Library)
+                .map(|source| source.id.clone())
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    state.source_check_selected.retain(|id| {
+        groups
+            .iter()
+            .any(|group| group.sources.iter().any(|source| &source.id == id))
+    });
+    let selected_check_ids = state
+        .source_check_selected
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    ui.horizontal(|ui| {
+        let selected_valid = !selected_check_ids.is_empty() && selected_check_ids.len() <= 32;
+        if ui
+            .add_enabled(
+                selected_valid && state.source_operation.is_none(),
+                egui::Button::new(format!("Check selected ({})", selected_check_ids.len())),
+            )
+            .clicked()
+        {
+            start_source_verification_batch(
+                state,
+                selected_check_ids.clone(),
+                "Selezione esplicita",
+            );
+        }
+        let filtered_valid = !filtered_source_ids.is_empty() && filtered_source_ids.len() <= 32;
+        if ui
+            .add_enabled(
+                filtered_valid && state.source_operation.is_none(),
+                egui::Button::new(format!(
+                    "Check filtered documents ({})",
+                    filtered_source_ids.len()
+                )),
+            )
+            .clicked()
+        {
+            start_source_verification_batch(state, filtered_source_ids.clone(), "Filtri correnti");
+        }
+        let library_valid = !library_source_ids.is_empty() && library_source_ids.len() <= 32;
+        if ui
+            .add_enabled(
+                library_valid && state.source_operation.is_none(),
+                egui::Button::new(format!(
+                    "Check library sources ({})",
+                    library_source_ids.len()
+                )),
+            )
+            .clicked()
+        {
+            start_source_verification_batch(
+                state,
+                library_source_ids.clone(),
+                "Fonti della biblioteca filtrate",
+            );
+        }
+    });
+    let page_size = 40usize;
+    let page_count = visible_groups.len().div_ceil(page_size).max(1);
+    state.source_page = state.source_page.min(page_count - 1);
+    ui.horizontal(|ui| {
+        ui.label(format!(
+            "{} logical document(s) · page {}/{} · max {} rows",
+            visible_groups.len(),
+            state.source_page + 1,
+            page_count,
+            page_size
+        ));
+        if ui
+            .add_enabled(state.source_page > 0, egui::Button::new("Previous"))
+            .clicked()
+        {
+            state.source_page -= 1;
+        }
+        if ui
+            .add_enabled(
+                state.source_page + 1 < page_count,
+                egui::Button::new("Next"),
+            )
+            .clicked()
+        {
+            state.source_page += 1;
+        }
+    });
     if visible_groups.is_empty() {
         ui.weak("No registered source documents match these filters.");
     }
-    for group in visible_groups {
+    let page_start = state.source_page * page_size;
+    let page_end = (page_start + page_size).min(visible_groups.len());
+    for (group, summary) in &visible_groups[page_start..page_end] {
         let local_documents =
             studio_app::match_registered_local_documents(group, &indexed_documents);
         let indexed = !local_documents.is_empty();
@@ -4573,28 +5063,6 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
         } else {
             "Documento locale mancante"
         };
-        let local_hashes = local_documents
-            .iter()
-            .filter_map(|document| document.sha256.as_deref())
-            .collect::<Vec<_>>();
-        let local_integrity = local_integrity_summary(group, &local_hashes);
-        let active_local_revisions = group
-            .revisions
-            .iter()
-            .filter(|revision| revision.active)
-            .collect::<Vec<_>>();
-        let local_revision = match active_local_revisions.as_slice() {
-            [revision] => format!(
-                "Revisione locale attiva: {}",
-                revision
-                    .revision
-                    .as_deref()
-                    .or(revision.version.as_deref())
-                    .unwrap_or("UNKNOWN")
-            ),
-            [] => "Revisione locale non nota".into(),
-            _ => "Più revisioni locali attive; ordine da verificare".into(),
-        };
         let remote_revision = if group.remote_revision_verified {
             format!(
                 "Revisione remota verificata: {} (metadati fonte e controllo remoto)",
@@ -4634,7 +5102,17 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
         } else {
             "Verifica richiesta o limitata"
         };
-        ui.collapsing(format!("{} · {}", group.producer, group.title), |ui| {
+        ui.collapsing(format!(
+            "{} · {} · {} · {} · {} · {} · {} · {}",
+            group.producer,
+            group.title,
+            group.category,
+            summary.local_presence_label,
+            summary.indexing_label,
+            summary.local_revision_label,
+            summary.remote_revision_label,
+            summary.update_label,
+        ), |ui| {
             ui.label(format!(
                 "{} · {} · {} · {}",
                 group.category,
@@ -4642,8 +5120,9 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
                 local_presence,
                 indexing
             ));
-            ui.label(format!("{local_revision} · integrità locale: {local_integrity}"));
+            ui.label(format!("{} · integrità locale: {}", summary.local_revision_label, summary.integrity_label));
             ui.label("Autenticità del produttore: consultare lo stato di ogni fonte e revisione nei dettagli.");
+            ui.label(format!("Device family: {}", group.device_family.as_deref().unwrap_or("unknown")));
             ui.label(remote_revision);
             ui.label(update_state);
             if let Some(reason) = group
@@ -4680,6 +5159,27 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
                         ui.hyperlink_to(&source.publication_url, &source.publication_url);
                         if let Some(download_url) = &source.download_url {
                             ui.hyperlink_to(download_url, download_url);
+                        }
+                        let mut checked = state.source_check_selected.contains(&source.id);
+                        if ui.checkbox(&mut checked, "Include this exact source in next check").changed() {
+                            if checked {
+                                state.source_check_selected.insert(source.id.clone());
+                            } else {
+                                state.source_check_selected.remove(&source.id);
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                state.source_operation.is_none(),
+                                egui::Button::new("Check this source"),
+                            )
+                            .clicked()
+                        {
+                            start_source_verification_batch(
+                                state,
+                                vec![source.id.clone()],
+                                "Controllo fonte selezionata",
+                            );
                         }
                         if let Some(last_error) = &source.last_error {
                             ui.weak(last_error);
@@ -4770,6 +5270,38 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
                         ));
                         if let Some(source) = source {
                             ui.hyperlink_to(&source.publication_url, &source.publication_url);
+                            if let Some(download_url) = &source.download_url {
+                                ui.hyperlink_to(download_url, download_url);
+                            }
+                        }
+                        if matches!(
+                            revision.indexing_status,
+                            SourceStatus::Partial | SourceStatus::Invalid | SourceStatus::Missing
+                        ) && source.is_some_and(|source| !source.quarantined)
+                            && ui
+                                .add_enabled(
+                                    state.source_operation.is_none(),
+                                    egui::Button::new("Retry indexing this exact local revision"),
+                                )
+                                .clicked()
+                        {
+                            state.stop_source_monitor();
+                            state.source_operation = Some(
+                                StudioApplication::start_official_source_revision_reindex(
+                                    PathBuf::from(&state.settings.source_registry_path),
+                                    revision.id.clone(),
+                                    PathBuf::from(&state.settings.library_root),
+                                    PathBuf::from(&state.settings.database_path),
+                                    AcquisitionPolicy::default(),
+                                ),
+                            );
+                            state.source_progress = None;
+                            state.source_report = None;
+                            state.source_operation_error = None;
+                            state.source_message = Some(format!(
+                                "Re-indexing revision {} after exact SHA256 verification; no download will run.",
+                                revision.id
+                            ));
                         }
                     });
                 }
@@ -5072,6 +5604,44 @@ fn terminal_egui_color(color: TerminalColor, default: egui::Color32) -> egui::Co
 #[cfg(test)]
 mod docking_tests {
     use super::*;
+
+    #[test]
+    fn source_state_filters_select_only_the_matching_document_state() {
+        let summary = SourceDocumentSummary {
+            local_present: false,
+            identity_match_available: true,
+            has_update: true,
+            has_problem: false,
+            unverified: true,
+            present_and_updated: false,
+            local_presence_label: "Documento locale mancante",
+            indexing_label: "Non indicizzato",
+            local_revision_label: "Revisione locale ignota".into(),
+            integrity_label: "Non determinabile".into(),
+            remote_revision_label: "Revisione remota ignota".into(),
+            update_label: "Aggiornamento disponibile".into(),
+        };
+        assert!(source_status_filter_matches(
+            SourceDocumentFilter::Missing,
+            &summary
+        ));
+        assert!(source_status_filter_matches(
+            SourceDocumentFilter::UpdatesAvailable,
+            &summary
+        ));
+        assert!(source_status_filter_matches(
+            SourceDocumentFilter::Unverified,
+            &summary
+        ));
+        assert!(!source_status_filter_matches(
+            SourceDocumentFilter::Problems,
+            &summary
+        ));
+        assert!(!source_status_filter_matches(
+            SourceDocumentFilter::PresentAndUpdated,
+            &summary
+        ));
+    }
 
     #[test]
     fn catalog_candidate_filter_isolates_selected_producer_and_excludes_quarantine() {

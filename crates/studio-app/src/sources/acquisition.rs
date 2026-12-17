@@ -295,10 +295,34 @@ pub fn start_source_verification(
     source_id: String,
     policy: AcquisitionPolicy,
 ) -> AcquisitionTask {
-    start_task(move |_cancellation, sender| {
-        let result = verify_source(&registry_path, &source_id, &policy);
+    start_task(move |cancellation, sender| {
+        let result =
+            verify_source_with_cancellation(&registry_path, &source_id, &policy, &cancellation);
         if let Ok(verification) = &result {
             let _ = sender.send(AcquisitionEvent::Verification(verification.clone()));
+        } else if let Err(error) = &result
+            && *error != SourceError::Cancelled
+        {
+            let status = if matches!(error, SourceError::Network(_) | SourceError::UnsafeAddress) {
+                SourceStatus::Unreachable
+            } else {
+                SourceStatus::Partial
+            };
+            if let Ok(mut registry) = OfficialSourceRegistry::open(&registry_path) {
+                let _ = registry.record_verification_failure(
+                    &source_id,
+                    status.clone(),
+                    error.to_string(),
+                );
+            }
+            let _ = sender.send(AcquisitionEvent::Verification(SourceVerification {
+                source_id: source_id.clone(),
+                status,
+                http_status: 0,
+                etag: None,
+                last_modified: None,
+                detail: error.to_string(),
+            }));
         }
         result
             .map(|verification| AcquisitionReport {
@@ -311,6 +335,242 @@ pub fn start_source_verification(
                 detail: verification.detail,
             })
             .map_err(|error| error.to_string())
+    })
+}
+
+/// Checks only the explicitly supplied, unique source IDs and reports one outcome per ID.
+/// The bounded operation never downloads or activates artifacts.
+pub fn start_source_verification_batch(
+    registry_path: PathBuf,
+    source_ids: Vec<String>,
+    policy: AcquisitionPolicy,
+) -> AcquisitionTask {
+    start_task(move |cancellation, sender| {
+        let mut ids = Vec::new();
+        for id in source_ids {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if ids.is_empty() || ids.len() > 32 {
+            return Err(
+                "source verification batch must contain between 1 and 32 unique IDs".into(),
+            );
+        }
+        let mut results = Vec::new();
+        let mut failures = Vec::new();
+        let mut overall = SourceStatus::Verified;
+        for (index, source_id) in ids.iter().enumerate() {
+            if cancellation.is_cancelled() {
+                for remaining in &ids[index..] {
+                    let _ = sender.send(AcquisitionEvent::Verification(SourceVerification {
+                        source_id: remaining.clone(),
+                        status: SourceStatus::Partial,
+                        http_status: 0,
+                        etag: None,
+                        last_modified: None,
+                        detail: "Check not started because the batch was cancelled.".into(),
+                    }));
+                }
+                overall = SourceStatus::Partial;
+                failures.push("remaining sources cancelled before check".into());
+                break;
+            }
+            let _ = sender.send(AcquisitionEvent::Progress(AcquisitionProgress {
+                source_id: source_id.clone(),
+                downloaded_bytes: index as u64 + 1,
+                total_bytes: Some(ids.len() as u64),
+                resumed_from_bytes: 0,
+                phase: AcquisitionPhase::Connecting,
+            }));
+            match verify_source_with_cancellation(&registry_path, source_id, &policy, &cancellation)
+            {
+                Ok(verification) => {
+                    if verification.status != SourceStatus::Verified {
+                        overall = SourceStatus::Partial;
+                    }
+                    let _ = sender.send(AcquisitionEvent::Verification(verification.clone()));
+                    results.push(format!("{}: {:?}", source_id, verification.status));
+                }
+                Err(error) => {
+                    let status = if error == SourceError::Cancelled {
+                        SourceStatus::Partial
+                    } else if matches!(&error, SourceError::Network(_) | SourceError::UnsafeAddress)
+                    {
+                        SourceStatus::Unreachable
+                    } else {
+                        SourceStatus::Partial
+                    };
+                    overall = SourceStatus::Partial;
+                    if error != SourceError::Cancelled {
+                        failures.push(format!("{source_id}: {error}"));
+                        if let Ok(mut registry) = OfficialSourceRegistry::open(&registry_path) {
+                            let _ = registry.record_verification_failure(
+                                source_id,
+                                status.clone(),
+                                error.to_string(),
+                            );
+                        }
+                    }
+                    let _ = sender.send(AcquisitionEvent::Verification(SourceVerification {
+                        source_id: source_id.clone(),
+                        status,
+                        http_status: 0,
+                        etag: None,
+                        last_modified: None,
+                        detail: error.to_string(),
+                    }));
+                    results.push(format!("{source_id}: {error}"));
+                }
+            }
+        }
+        Ok(AcquisitionReport {
+            source_id: ids.join(","),
+            status: overall,
+            sha256: None,
+            relative_path: None,
+            bytes: 0,
+            resumed_from_bytes: 0,
+            detail: format!(
+                "Checked {} selected source(s). {} Failures: {}",
+                results.len(),
+                results.join("; "),
+                failures.join("; ")
+            ),
+        })
+    })
+}
+
+/// Re-indexes one retained local revision by its registry ID after checking its exact SHA256.
+/// This operation never downloads and never substitutes another revision from the same document.
+pub fn start_source_revision_reindex(
+    registry_path: PathBuf,
+    revision_id: String,
+    library_root: PathBuf,
+    database_path: PathBuf,
+    policy: AcquisitionPolicy,
+) -> AcquisitionTask {
+    start_task(move |cancellation, sender| {
+        policy.validate().map_err(|error| error.to_string())?;
+        let mut registry =
+            OfficialSourceRegistry::open(&registry_path).map_err(|error| error.to_string())?;
+        let revision = registry
+            .revisions()
+            .iter()
+            .find(|revision| revision.id == revision_id)
+            .cloned()
+            .ok_or_else(|| SourceError::SourceNotFound.to_string())?;
+        let source = registry
+            .records()
+            .iter()
+            .find(|source| source.id == revision.source_id)
+            .cloned()
+            .ok_or_else(|| SourceError::SourceNotFound.to_string())?;
+        if source.quarantined || source.resource_kind == SourceResourceKind::Irrelevant {
+            return Err(SourceError::InvalidResponse(
+                "quarantined or excluded source cannot be re-indexed".into(),
+            )
+            .to_string());
+        }
+        if cancellation.is_cancelled() {
+            return Err(SourceError::Cancelled.to_string());
+        }
+        let library_root = library_root.canonicalize().map_err(|error| {
+            SourceError::Io(format!("library root is unavailable: {error}")).to_string()
+        })?;
+        let relative = Path::new(&revision.relative_path);
+        if relative.is_absolute()
+            || relative
+                .components()
+                .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        {
+            return Err(SourceError::InvalidResponse(
+                "stored revision path is not a safe relative path".into(),
+            )
+            .to_string());
+        }
+        let absolute = library_root.join(relative);
+        let canonical_file = absolute.canonicalize().map_err(|error| {
+            SourceError::Io(format!("retained revision is unavailable: {error}")).to_string()
+        })?;
+        if !canonical_file.starts_with(&library_root) || !canonical_file.is_file() {
+            return Err(SourceError::InvalidResponse(
+                "retained revision path escaped the library root or is not a file".into(),
+            )
+            .to_string());
+        }
+        let (actual_hash, size_bytes) = super::hash_file(&canonical_file, policy.max_index_bytes)
+            .map_err(|error| error.to_string())?;
+        if actual_hash != revision.sha256 {
+            let detail = "retained revision SHA256 differs from its registry evidence";
+            let _ = registry.record_revision_indexing_result(
+                &revision.id,
+                SourceStatus::Invalid,
+                "reindex-rejected-integrity",
+                detail,
+            );
+            return Err(SourceError::InvalidResponse(detail.into()).to_string());
+        }
+        if cancellation.is_cancelled() {
+            return Err(SourceError::Cancelled.to_string());
+        }
+        let _ = sender.send(AcquisitionEvent::Progress(AcquisitionProgress {
+            source_id: source.id.clone(),
+            downloaded_bytes: 0,
+            total_bytes: Some(size_bytes),
+            resumed_from_bytes: 0,
+            phase: AcquisitionPhase::Indexing,
+        }));
+        let store = StudioStore::open_read_write(&database_path).map_err(|error| {
+            SourceError::Io(format!("database could not be opened: {error}")).to_string()
+        })?;
+        let stable_identity = format!("official-source:{}", source.id);
+        if let Err(error) = studio_indexer::index_specific_file(
+            &store,
+            &library_root,
+            &format!("official-source:{}", source.id),
+            &revision.relative_path,
+            &stable_identity,
+            policy.max_index_bytes,
+            &cancellation,
+        ) {
+            let detail = error.to_string();
+            drop(store);
+            if detail != "INDEXING_CANCELLED"
+                && let Ok(mut current) = OfficialSourceRegistry::open(&registry_path)
+            {
+                let _ = current.record_revision_indexing_result(
+                    &revision.id,
+                    SourceStatus::Partial,
+                    "reindex-failed",
+                    detail.clone(),
+                );
+            }
+            return Err(detail);
+        }
+        drop(store);
+        if cancellation.is_cancelled() {
+            return Err(SourceError::Cancelled.to_string());
+        }
+        let mut current =
+            OfficialSourceRegistry::open(&registry_path).map_err(|error| error.to_string())?;
+        current
+            .record_revision_indexing_result(
+                &revision.id,
+                SourceStatus::Verified,
+                "reindex-completed",
+                "retained revision was indexed after exact SHA256 validation",
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(AcquisitionReport {
+            source_id: source.id,
+            status: SourceStatus::Verified,
+            sha256: Some(actual_hash),
+            relative_path: Some(revision.relative_path),
+            bytes: size_bytes,
+            resumed_from_bytes: 0,
+            detail: "Retained revision re-indexed successfully; source authenticity remains independent.".into(),
+        })
     })
 }
 
@@ -491,6 +751,23 @@ pub fn verify_source(
     source_id: &str,
     policy: &AcquisitionPolicy,
 ) -> Result<SourceVerification, SourceError> {
+    verify_source_with_cancellation(
+        registry_path,
+        source_id,
+        policy,
+        &CancellationToken::default(),
+    )
+}
+
+fn verify_source_with_cancellation(
+    registry_path: &Path,
+    source_id: &str,
+    policy: &AcquisitionPolicy,
+    cancellation: &CancellationToken,
+) -> Result<SourceVerification, SourceError> {
+    if cancellation.is_cancelled() {
+        return Err(SourceError::Cancelled);
+    }
     policy.validate()?;
     let mut registry = OfficialSourceRegistry::open(registry_path)?;
     let source = registry
@@ -523,6 +800,9 @@ pub fn verify_source(
         policy,
         0,
     )?;
+    if cancellation.is_cancelled() {
+        return Err(SourceError::Cancelled);
+    }
     if response.status() == StatusCode::METHOD_NOT_ALLOWED
         || response.status() == StatusCode::NOT_IMPLEMENTED
     {
@@ -534,6 +814,9 @@ pub fn verify_source(
             policy,
             0,
         )?;
+        if cancellation.is_cancelled() {
+            return Err(SourceError::Cancelled);
+        }
     }
     let status_code = response.status();
     if status_code.is_redirection() && status_code != StatusCode::NOT_MODIFIED {
@@ -1942,6 +2225,205 @@ mod tests {
         });
         drop(task);
         assert!(stopped.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn verification_batch_reports_each_selected_source_and_completes() {
+        let root = batch_temp();
+        let url = serve_once(|request, mut stream| {
+            assert!(request.starts_with("HEAD "));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nETag: \"fixture\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        });
+        let registry_path = root.join("sources.json");
+        let mut source = sample_source(url);
+        source.etag = Some("\"fixture\"".into());
+        let data = super::super::RegistryData {
+            schema_version: 4,
+            sources: vec![source],
+            revisions: vec![],
+            activities: vec![],
+            categories: vec![],
+        };
+        fs::write(&registry_path, serde_json::to_vec(&data).unwrap()).unwrap();
+        let task = start_source_verification_batch(
+            registry_path,
+            vec![
+                "test-source".into(),
+                "missing-source".into(),
+                "test-source".into(),
+            ],
+            loopback_policy(),
+        );
+        let mut outcomes = Vec::new();
+        loop {
+            match task.receiver.recv_timeout(Duration::from_secs(3)).unwrap() {
+                AcquisitionEvent::Verification(verification) => {
+                    outcomes.push((verification.source_id, verification.status));
+                }
+                AcquisitionEvent::Completed(Ok(report)) => {
+                    assert_eq!(report.status, SourceStatus::Partial);
+                    assert!(report.detail.contains("test-source:"));
+                    assert!(report.detail.contains("missing-source"));
+                    break;
+                }
+                AcquisitionEvent::Completed(Err(error)) => panic!("batch failed: {error}"),
+                AcquisitionEvent::Progress(_) => {}
+            }
+        }
+        assert_eq!(outcomes.len(), 2);
+        assert_eq!(outcomes[0], ("test-source".into(), SourceStatus::Verified));
+        assert_eq!(outcomes[1].0, "missing-source");
+        drop(task);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn verification_batch_rejects_empty_or_oversized_selection_without_network() {
+        for ids in [vec![], (0..33).map(|id| format!("source-{id}")).collect()] {
+            let task = start_source_verification_batch(
+                PathBuf::from("unused-synthetic-registry.json"),
+                ids,
+                AcquisitionPolicy::default(),
+            );
+            assert!(matches!(
+                task.receiver.recv_timeout(Duration::from_secs(2)).unwrap(),
+                AcquisitionEvent::Completed(Err(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn verification_batch_cancellation_marks_current_and_unstarted_sources_and_joins() {
+        let root = batch_temp();
+        let url = serve_once(|request, mut stream| {
+            assert!(request.starts_with("HEAD "));
+            thread::sleep(Duration::from_millis(100));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nETag: \"fixture\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        });
+        let registry_path = root.join("sources.json");
+        let mut source = sample_source(url);
+        source.etag = Some("\"fixture\"".into());
+        let data = super::super::RegistryData {
+            schema_version: 4,
+            sources: vec![source],
+            revisions: vec![],
+            activities: vec![],
+            categories: vec![],
+        };
+        fs::write(&registry_path, serde_json::to_vec(&data).unwrap()).unwrap();
+        let task = start_source_verification_batch(
+            registry_path,
+            vec!["test-source".into(), "not-started".into()],
+            loopback_policy(),
+        );
+        assert!(matches!(
+            task.receiver.recv_timeout(Duration::from_secs(2)).unwrap(),
+            AcquisitionEvent::Progress(AcquisitionProgress { .. })
+        ));
+        task.cancel();
+        let mut outcomes = Vec::new();
+        loop {
+            match task.receiver.recv_timeout(Duration::from_secs(3)).unwrap() {
+                AcquisitionEvent::Verification(verification) => {
+                    outcomes.push((verification.source_id, verification.status));
+                }
+                AcquisitionEvent::Completed(Ok(report)) => {
+                    assert_eq!(report.status, SourceStatus::Partial);
+                    break;
+                }
+                AcquisitionEvent::Completed(Err(error)) => panic!("batch failed: {error}"),
+                AcquisitionEvent::Progress(_) => {}
+            }
+        }
+        assert_eq!(outcomes.len(), 2);
+        assert!(
+            outcomes
+                .iter()
+                .all(|(_, status)| *status == SourceStatus::Partial)
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !task.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(task.is_finished());
+        drop(task);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn retained_revision_reindex_requires_exact_hash_and_preserves_history() {
+        let root = batch_temp();
+        let library = root.join("library");
+        fs::create_dir_all(library.join("docs")).unwrap();
+        let relative_path = "docs/manual.txt";
+        let bytes = b"synthetic retained source revision\n";
+        fs::write(library.join(relative_path), bytes).unwrap();
+        let hash = format!("{:x}", Sha256::digest(bytes));
+        let database_path = root.join("studio.sqlite3");
+        let application = crate::StudioApplication::initialize(&database_path).unwrap();
+        drop(application);
+        let registry_path = root.join("sources.json");
+        let source = sample_source("https://example.invalid/manual.pdf".into());
+        let revision = SourceRevision {
+            id: "revision-test-source-current".into(),
+            source_id: source.id.clone(),
+            revision: Some("current".into()),
+            version: None,
+            publication_date: None,
+            sha256: hash.clone(),
+            size_bytes: bytes.len() as u64,
+            format: "txt".into(),
+            relative_path: relative_path.into(),
+            downloaded_at_unix: 1,
+            etag: None,
+            last_modified: None,
+            integrity_status: SourceStatus::Verified,
+            authenticity_status: SourceStatus::Unverified,
+            indexing_status: SourceStatus::Partial,
+            active: true,
+        };
+        let data = super::super::RegistryData {
+            schema_version: 4,
+            sources: vec![source],
+            revisions: vec![revision],
+            activities: vec![],
+            categories: vec![],
+        };
+        fs::write(&registry_path, serde_json::to_vec(&data).unwrap()).unwrap();
+        let task = start_source_revision_reindex(
+            registry_path.clone(),
+            "revision-test-source-current".into(),
+            library,
+            database_path,
+            AcquisitionPolicy::default(),
+        );
+        loop {
+            match task.receiver.recv_timeout(Duration::from_secs(3)).unwrap() {
+                AcquisitionEvent::Completed(Ok(report)) => {
+                    assert_eq!(report.status, SourceStatus::Verified);
+                    assert_eq!(report.sha256.as_deref(), Some(hash.as_str()));
+                    break;
+                }
+                AcquisitionEvent::Completed(Err(error)) => panic!("reindex failed: {error}"),
+                AcquisitionEvent::Progress(_) | AcquisitionEvent::Verification(_) => {}
+            }
+        }
+        let registry = OfficialSourceRegistry::open(registry_path).unwrap();
+        assert_eq!(
+            registry.revisions()[0].indexing_status,
+            SourceStatus::Verified
+        );
+        assert_eq!(
+            registry.activities().last().unwrap().event,
+            "reindex-completed"
+        );
+        assert_eq!(registry.revisions()[0].id, "revision-test-source-current");
+        drop(task);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

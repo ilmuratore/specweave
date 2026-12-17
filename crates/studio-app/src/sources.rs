@@ -12,7 +12,8 @@ pub(crate) mod acquisition;
 pub use acquisition::{
     AcquisitionEvent, AcquisitionPhase, AcquisitionPolicy, AcquisitionProgress, AcquisitionReport,
     AcquisitionTask, SourceRevision, SourceVerification, start_source_acquisition,
-    start_source_acquisition_batch, start_source_monitor, start_source_verification,
+    start_source_acquisition_batch, start_source_monitor, start_source_revision_reindex,
+    start_source_verification, start_source_verification_batch,
 };
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -314,7 +315,10 @@ impl OfficialSource {
     pub fn can_download(&self) -> bool {
         !self.quarantined
             && self.resource_kind == SourceResourceKind::DownloadableDocument
-            && self.download_url.is_some()
+            && self
+                .download_url
+                .as_deref()
+                .is_some_and(|url| validate_https_url(url).is_ok())
     }
 
     pub fn auto_update_eligible(&self) -> bool {
@@ -596,6 +600,32 @@ impl OfficialSourceRegistry {
         self.save()
     }
 
+    pub fn record_verification_failure(
+        &mut self,
+        source_id: &str,
+        status: SourceStatus,
+        detail: impl Into<String>,
+    ) -> Result<(), SourceError> {
+        let detail = detail.into();
+        let source = self
+            .data
+            .sources
+            .iter_mut()
+            .find(|source| source.id == source_id)
+            .ok_or(SourceError::SourceNotFound)?;
+        source.last_checked_unix = Some(now_unix());
+        source.update_status = status.clone();
+        source.last_error = Some(detail.clone());
+        self.data.activities.push(SourceActivity {
+            source_id: source_id.into(),
+            event: "manual-check-failed".into(),
+            status,
+            detail,
+            timestamp_unix: now_unix(),
+        });
+        self.save()
+    }
+
     pub fn record_revision(&mut self, revision: SourceRevision) -> Result<(), SourceError> {
         if !self
             .data
@@ -615,6 +645,37 @@ impl OfficialSourceRegistry {
             existing.last_modified = revision.last_modified;
         } else {
             self.data.revisions.push(revision);
+        }
+        self.save()
+    }
+
+    pub fn record_revision_indexing_result(
+        &mut self,
+        revision_id: &str,
+        status: SourceStatus,
+        event: &str,
+        detail: impl Into<String>,
+    ) -> Result<(), SourceError> {
+        let detail = detail.into();
+        let revision = self
+            .data
+            .revisions
+            .iter_mut()
+            .find(|revision| revision.id == revision_id)
+            .ok_or(SourceError::SourceNotFound)?;
+        revision.indexing_status = status.clone();
+        let source_id = revision.source_id.clone();
+        self.data.activities.push(SourceActivity {
+            source_id,
+            event: event.into(),
+            status,
+            detail,
+            timestamp_unix: now_unix(),
+        });
+        if self.data.activities.len() > 10_000 {
+            self.data
+                .activities
+                .drain(..self.data.activities.len() - 10_000);
         }
         self.save()
     }
@@ -1265,6 +1326,54 @@ mod tests {
             indexing_status: SourceStatus::Verified,
             active: version == "10",
         }
+    }
+
+    #[test]
+    fn acquisition_requires_direct_safe_artifact_and_rejects_html_quarantine_and_invalid_urls() {
+        let mut source = record();
+        assert!(source.can_download());
+        source.resource_kind = SourceResourceKind::HtmlDocumentation;
+        assert!(!source.can_download());
+        source.resource_kind = SourceResourceKind::DownloadableDocument;
+        source.quarantined = true;
+        assert!(!source.can_download());
+        source.quarantined = false;
+        source.download_url = None;
+        assert!(!source.can_download());
+        source.download_url = Some("https://user:pass@vendor.invalid/spec.pdf".into());
+        assert!(!source.can_download());
+        source.download_url = Some("http://vendor.invalid/spec.pdf".into());
+        assert!(!source.can_download());
+    }
+
+    #[test]
+    fn failed_manual_verification_is_persisted_as_activity_without_losing_source() {
+        let root = temp();
+        let path = root.join("sources.json");
+        let mut registry = OfficialSourceRegistry::open(&path).unwrap();
+        registry.register(record()).unwrap();
+        registry
+            .record_verification_failure(
+                "vendor-doc-1",
+                SourceStatus::Unreachable,
+                "synthetic network failure",
+            )
+            .unwrap();
+        let reloaded = OfficialSourceRegistry::open(&path).unwrap();
+        assert_eq!(reloaded.records().len(), 1);
+        assert_eq!(
+            reloaded.records()[0].update_status,
+            SourceStatus::Unreachable
+        );
+        assert_eq!(
+            reloaded.records()[0].last_error.as_deref(),
+            Some("synthetic network failure")
+        );
+        assert_eq!(
+            reloaded.activities().last().unwrap().event,
+            "manual-check-failed"
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

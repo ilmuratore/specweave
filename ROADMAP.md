@@ -1,5 +1,11 @@
 # Roadmap
 
+## C2 document and source lifecycle - implementation in review
+- PR #6 groups registered sources by logical document and retains revision history. PR #7 owns cancellable catalog discovery in `studio-app`.
+- Current C2 work adds searchable, sortable, paged source groups; category, producer and state filters; and explicit bounded checks with progress and per-source results. Source verification can be cancelled and its worker is joined on task close. Failures remain in the activity history for retry.
+- Download eligibility requires a direct valid HTTPS artifact URL and excludes HTML, quarantined and irrelevant records. Discovery candidates are explicitly labeled unverified. No automatic download is triggered.
+- Remaining: quarantined revisions remain ineligible for retry, large-registry scaling needs validation, state/filter UI tests remain narrower than application tests, and interactive maintainer acceptance is pending. The C3 visual redesign is not part of this work.
+
 ## 0.1.0-alpha foundation
 - Rust workspace, local-first CLI, schema-versioned SQLite/FTS5 access, backup and integrity primitives.
 - Recursive inventory with streaming SHA256, incremental cache, stable content revisions, limits, progress, cancellation, and checkpoint recovery.
