@@ -1,5 +1,13 @@
 # Tracker
 
+## C0/C1 deep cleanup — in progress
+- Updated base: `01c74d7389dfc84a1b8c8fb2858cb02ffce3eba7`; PR #1, #3, and #4 merge commits are reachable. This work is on `cleanup/c0-c1-codebase`.
+- Refactored the UI module boundary: assistant task orchestration, context filtering, conversation persistence, and citation presentation now live in `crates/studio-ui/src/ai_panel.rs`; settings rendering now lives in `crates/studio-ui/src/settings_panel.rs`. Existing AI privacy, citation, settings migration, appearance, docking, and UI tests remain in place.
+- Current UI/UX work remains deferred. Preserve these maintainer-reported issues for wireframe review: source management is confusing and shows duplicate revisions; terminal needs a dockable tab and reliable shell startup; PDF needs sharper rendering and continuous scrolling; LOG files need opening support; Git needs clearer branch tracking; overall hierarchy, contrast, and text legibility need redesign.
+- The wireframe and acceptance gate applies to library/document history, workspace/editor, reader/search/citations, assistant, Git/terminal, and settings/accessibility. Do not start visual redesign until the maintainer reviews those wireframes.
+- Local environment inventory found ignored `data/`, `target/`, vendor/bootstrap directories, and local logs. None are tracked or staged; all untracked report artifacts are preserved outside this change.
+- Final Windows workspace tests: 125 passed, 0 failed, 2 ignored; one ignored PDFium rendering test requires the PDFium runtime. Final fmt, Clippy, Debug and Release gates pass; see the PR for commands and exact results.
+
 ## P0 bootstrap and preservation
 - Maintainer-reported and previously inspected outcomes (repository transfer/history, Release deployment, copied library, deduplication aliases, migrated production DB and 32,600 legacy labels) remain maintainer-verified, not re-executed by this task.
 - P0 remains **PARTIAL** for administrative completion and historical cleanup. Production library/database and the prototype were not modified in this work.

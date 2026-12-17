@@ -1,13 +1,13 @@
 # SpecWeave Studio — Deep Cleanup and UI/UX Work Plan
 
-Status: audit plan for maintainer review. This document does not claim that code has already been refactored or that the UI has been redesigned.
+Status: C0 inventory is complete and C1 is partially implemented. The UI assistant and settings responsibilities have been extracted into internal modules; this is a code-maintenance refactor, not a UI redesign. See `docs/development/C0-C1-CODE-REVIEW.md` for evidence, remaining boundaries, and the wireframe proposal.
 
 ## Baseline reviewed
 
-- Branch: `a2/native-knowledge-engine`, merge checkpoint `28992ded78da71e2549c1a40afaee7d365ae156f`.
+- Updated base reviewed: `01c74d7389dfc84a1b8c8fb2858cb02ffce3eba7`; PR #1, #3, and #4 are included.
 - Workspace contains 11 Rust crates: core, database, search, workspace, indexer, app, AI, editor, terminal, CLI, and UI.
-- `crates/studio-ui/src/main.rs` is a monolithic entry point with roughly 2,164 added lines in the last consolidation commit.
-- Root contains historical A3–A7.5 reports/design notes alongside project-level documentation. `.gitignore` excludes `/docs/reports/`, although the current reports live at repository root.
+- Before this cleanup, `crates/studio-ui/src/main.rs` contained 6,275 lines. Assistant and settings responsibilities now live in `ai_panel.rs` and `settings_panel.rs`; the remaining module still owns application state, pane dispatch, source/workspace/editor/Git views and task polling.
+- Historical A3–A7.5 project reports now live under `docs/reports/milestones/`; temporary/local reports remain untracked and are not part of this cleanup.
 - A6-R3 and A7.5 are explicitly partial. Live publisher checks, production library reconciliation, real-model answer quality, and interactive acceptance remain unverified.
 - The maintainer reports that the source-management UI is confusing and the broader application UI/UX remains well below target.
 
