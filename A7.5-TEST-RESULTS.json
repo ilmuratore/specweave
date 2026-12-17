@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "task": "A7.5",
+  "date": "2026-12-16",
+  "branch": "a2/native-knowledge-engine",
+  "head": "87dc674313d23b2719aac721e4e94ab478d4356f",
+  "commands": [
+    {"command":"cargo +stable fmt --all -- --check","status":"PASS","exit_code":0},
+    {"command":"cargo +stable clippy --offline --locked --workspace --all-targets -- -D warnings","status":"PASS","exit_code":0},
+    {"command":"cargo +stable test --offline --locked --workspace","status":"PASS","exit_code":0,"passed":125,"failed":0,"ignored":2},
+    {"command":"cargo +stable build --offline --locked --workspace","status":"PASS","exit_code":0},
+    {"command":"cargo +stable build --offline --locked --workspace --release","status":"PASS","exit_code":0},
+    {"command":"git diff --check","status":"PASS","exit_code":0}
+  ],
+  "assistant_test_coverage": {
+    "context_scope_and_limits":"PASS",
+    "patch_traversal_and_stale_hash_rejection":"PASS",
+    "explicit_user_approved_patch_service":"PASS",
+    "conversation_workspace_scope_persistence":"PASS",
+    "prompt_injection_data_handling":"PASS",
+    "citation_identifier_validation":"PASS",
+    "real_model_answer_quality":"NOT_RUN",
+    "claim_entailment":"NOT_IMPLEMENTED",
+    "interactive_gui_acceptance":"NOT_RUN"
+  },
+  "ignored": [
+    {"test":"rust-analyzer integration","reason":"real executable unavailable; installed command is a rustup shim"},
+    {"test":"PDFium renderer","reason":"runtime not configured for test"}
+  ],
+  "runtime": {"ollama":"NOT_PROBED","cloud":"NOT_USED","models_downloaded":false,"production_library_indexed":false},
+  "verdict":"PARTIAL"
+}

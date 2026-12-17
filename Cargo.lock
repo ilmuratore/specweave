@@ -4045,6 +4045,8 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
+ "serde",
+ "serde_json",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -4727,13 +4729,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
+name = "studio-ai"
+version = "0.1.0-alpha"
+dependencies = [
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "studio-core",
+]
+
+[[package]]
 name = "studio-app"
 version = "0.1.0-alpha"
 dependencies = [
  "reqwest",
+ "scraper",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "studio-ai",
  "studio-core",
  "studio-database",
  "studio-editor",
@@ -4822,6 +4838,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "studio-ai",
  "studio-app",
  "studio-editor",
  "studio-terminal",

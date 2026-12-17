@@ -90,6 +90,26 @@ pub struct IndexChunk {
     pub text: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddingChunk {
+    pub source_ref: String,
+    pub stable_label: String,
+    pub library_id: String,
+    pub source_type: String,
+    pub document_id: String,
+    pub title: String,
+    pub producer: Option<String>,
+    pub architecture: Option<String>,
+    pub revision: Option<String>,
+    pub document_sha256: Option<String>,
+    pub path: String,
+    pub locator: String,
+    pub physical_page: Option<u64>,
+    pub printed_page: Option<String>,
+    pub section: Option<String>,
+    pub text: String,
+}
+
 impl StudioStore {
     pub fn create_empty(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
@@ -406,6 +426,135 @@ impl StudioStore {
             &[&limit, &offset],
         )?;
         Ok(rows.iter().map(document_metadata_from_row).collect())
+    }
+
+    /// Returns indexed source chunks for explicit semantic indexing, preserving their source locators.
+    pub fn list_embedding_chunks(
+        &self,
+        limit: u64,
+        offset: u64,
+        library_id: Option<&str>,
+    ) -> Result<Vec<EmbeddingChunk>> {
+        let limit = limit.clamp(1, 1000).to_string();
+        let offset = offset.to_string();
+        let library = library_id.unwrap_or("");
+        let rows = self.database.query(
+            "SELECT c.id,l.label,d.library_id,d.source_type,d.id,coalesce(r.title,d.name),coalesce(p.name,d.producer_raw),arch.name,r.revision,r.sha256,d.source_path,c.locator,pg.page_physical,pg.page_printed,pg.section,c.text FROM document_chunks c JOIN documents d ON d.id=c.document_id JOIN document_revisions r ON r.id=c.revision_id AND d.current_revision_id=r.id JOIN labels l ON l.chunk_id=c.id LEFT JOIN producers p ON p.id=coalesce(r.producer_id,d.producer_id) LEFT JOIN architectures arch ON arch.id=d.architecture_id LEFT JOIN document_pages pg ON pg.revision_id=c.revision_id AND pg.locator=c.locator WHERE c.text IS NOT NULL AND (?3='' OR d.library_id=?3) GROUP BY c.id ORDER BY d.id,c.ordinal,c.id LIMIT ?1 OFFSET ?2",
+            &[&limit,&offset,library],
+        )?;
+        Ok(rows
+            .iter()
+            .map(|row| EmbeddingChunk {
+                source_ref: studio_core::stable_label(
+                    row.text(4).unwrap_or_default(),
+                    row.text(11).unwrap_or_default(),
+                    row.text(1).unwrap_or_default(),
+                ),
+                stable_label: studio_core::stable_label(
+                    row.text(4).unwrap_or_default(),
+                    row.text(11).unwrap_or_default(),
+                    row.text(1).unwrap_or_default(),
+                ),
+                library_id: row.text(2).unwrap_or_default().to_owned(),
+                source_type: row.text(3).unwrap_or("UNKNOWN").to_owned(),
+                document_id: row.text(4).unwrap_or_default().to_owned(),
+                title: row.text(5).unwrap_or_default().to_owned(),
+                producer: row.text(6).map(str::to_owned),
+                architecture: row.text(7).map(str::to_owned),
+                revision: row.text(8).map(str::to_owned),
+                document_sha256: row.text(9).map(str::to_owned),
+                path: row.text(10).unwrap_or_default().to_owned(),
+                locator: row.text(11).unwrap_or_default().to_owned(),
+                physical_page: row.number(12),
+                printed_page: row.text(13).map(str::to_owned),
+                section: row.text(14).map(str::to_owned),
+                text: row.text(15).unwrap_or_default().to_owned(),
+            })
+            .collect())
+    }
+
+    /// Returns neighboring chunks from the same document revision, never crossing a revision
+    /// boundary. Bounds are clamped to keep context expansion small and predictable.
+    pub fn adjacent_embedding_chunks(
+        &self,
+        stable_label: &str,
+        before: u64,
+        after: u64,
+        library_id: Option<&str>,
+    ) -> Result<Vec<EmbeddingChunk>> {
+        let library = library_id.unwrap_or("");
+        let mut center = self.database.query(
+            "SELECT c.document_id,c.revision_id,c.ordinal,l.label,c.locator FROM document_chunks c JOIN labels l ON l.chunk_id=c.id JOIN documents d ON d.id=c.document_id WHERE l.label=?1 AND (?2='' OR d.library_id=?2) LIMIT 1",
+            &[stable_label, library],
+        )?;
+        if center.is_empty()
+            && let Some((document_id, suffix)) = stable_label
+                .strip_prefix("sw:")
+                .and_then(|value| value.split_once(':'))
+            && let Some((locator, _offset)) = suffix.rsplit_once(':')
+        {
+            let candidates = self.database.query(
+                "SELECT c.document_id,c.revision_id,c.ordinal,l.label,c.locator FROM document_chunks c JOIN labels l ON l.chunk_id=c.id JOIN documents d ON d.id=c.document_id WHERE c.document_id=?1 AND replace(c.locator,' ','_')=?2 AND (?3='' OR d.library_id=?3)",
+                &[document_id, locator, library],
+            )?;
+            center = candidates
+                .into_iter()
+                .filter(|row| {
+                    studio_core::stable_label(
+                        row.text(0).unwrap_or_default(),
+                        row.text(4).unwrap_or_default(),
+                        row.text(3).unwrap_or_default(),
+                    ) == stable_label
+                })
+                .collect();
+        }
+        let Some(row) = center.first() else {
+            return Ok(Vec::new());
+        };
+        let document_id = row.text(0).unwrap_or_default();
+        let revision_id = row.text(1).unwrap_or_default();
+        let ordinal = row.number(2).unwrap_or(0);
+        let first = ordinal.saturating_sub(before.min(5)).to_string();
+        let last = ordinal.saturating_add(after.min(5)).to_string();
+        let rows = self.database.query(
+            "SELECT c.id,l.label,d.library_id,d.source_type,d.id,coalesce(r.title,d.name),coalesce(p.name,d.producer_raw),arch.name,r.revision,r.sha256,d.source_path,c.locator,pg.page_physical,pg.page_printed,pg.section,c.text FROM document_chunks c JOIN documents d ON d.id=c.document_id JOIN document_revisions r ON r.id=c.revision_id AND d.current_revision_id=r.id JOIN labels l ON l.chunk_id=c.id LEFT JOIN producers p ON p.id=coalesce(r.producer_id,d.producer_id) LEFT JOIN architectures arch ON arch.id=d.architecture_id LEFT JOIN document_pages pg ON pg.revision_id=c.revision_id AND pg.locator=c.locator WHERE c.document_id=?1 AND c.revision_id=?2 AND c.ordinal BETWEEN ?3 AND ?4 AND c.text IS NOT NULL AND (?5='' OR d.library_id=?5) GROUP BY c.id ORDER BY c.ordinal,c.id",
+            &[document_id, revision_id, &first, &last, library],
+        )?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let document_id = row.text(4).unwrap_or_default();
+                let locator = row.text(11).unwrap_or_default();
+                let label = row.text(1).unwrap_or_default();
+                EmbeddingChunk {
+                    source_ref: studio_core::stable_label(document_id, locator, label),
+                    stable_label: studio_core::stable_label(document_id, locator, label),
+                    library_id: row.text(2).unwrap_or_default().to_owned(),
+                    source_type: row.text(3).unwrap_or("UNKNOWN").to_owned(),
+                    document_id: document_id.to_owned(),
+                    title: row.text(5).unwrap_or_default().to_owned(),
+                    producer: row.text(6).map(str::to_owned),
+                    architecture: row.text(7).map(str::to_owned),
+                    revision: row.text(8).map(str::to_owned),
+                    document_sha256: row.text(9).map(str::to_owned),
+                    path: row.text(10).unwrap_or_default().to_owned(),
+                    locator: locator.to_owned(),
+                    physical_page: row.number(12),
+                    printed_page: row.text(13).map(str::to_owned),
+                    section: row.text(14).map(str::to_owned),
+                    text: row.text(15).unwrap_or_default().to_owned(),
+                }
+            })
+            .collect())
+    }
+
+    pub fn count_embedding_chunks(&self, library_id: Option<&str>) -> Result<u64> {
+        let library = library_id.unwrap_or("");
+        let rows = self.database.query(
+            "SELECT count(*) FROM document_chunks c JOIN documents d ON d.id=c.document_id JOIN document_revisions r ON r.id=c.revision_id AND d.current_revision_id=r.id WHERE c.text IS NOT NULL AND (?1='' OR d.library_id=?1)",
+            &[library],
+        )?;
+        Ok(rows.first().and_then(|row| row.number(0)).unwrap_or(0))
     }
 
     /// Retrieves metadata by stable document ID or library-relative source path.
@@ -1195,5 +1344,72 @@ mod tests {
         cleanup_sqlite(&path);
         cleanup_sqlite(&backup);
         cleanup_sqlite(&restored);
+    }
+
+    #[test]
+    fn adjacent_context_stays_inside_current_document_revision() {
+        if !cfg!(windows) {
+            return;
+        }
+        let path = temp_path("adjacent-context");
+        let _ = fs::remove_file(&path);
+        let store = StudioStore::create_empty(&path).unwrap();
+        let input = IndexDocument {
+            id: "adjacent-doc".into(),
+            library_id: "adjacent-lib".into(),
+            path: "manual.pdf".into(),
+            name: "manual.pdf".into(),
+            format: "pdf".into(),
+            source_type: "SOURCE_DOCUMENT".into(),
+            document_type: "technical_document".into(),
+            sha256: "c".repeat(64),
+            size_bytes: 100,
+            title: "Synthetic manual".into(),
+            producer: Some("Fixture".into()),
+            revision: Some("rev-1".into()),
+            published: None,
+            metadata_json: None,
+            pages: (1..=3)
+                .map(|page| IndexPage {
+                    physical_page: Some(page),
+                    printed_page: Some(page.to_string()),
+                    section: Some("Fixture section".into()),
+                    locator: Some(format!("p{page}")),
+                    text: format!("page {page}"),
+                })
+                .collect(),
+            chunks: (1..=3)
+                .map(|page| IndexChunk {
+                    id: format!("adjacent-chunk-{page}"),
+                    label: format!("adjacent-label-{page}"),
+                    locator: format!("p{page}"),
+                    text: format!("evidence chunk {page}"),
+                })
+                .collect(),
+        };
+        store.index_document(&input).unwrap();
+        let chunks = store
+            .list_embedding_chunks(10, 0, Some("adjacent-lib"))
+            .unwrap();
+        assert_eq!(chunks.len(), 3);
+        let neighbors = store
+            .adjacent_embedding_chunks(&chunks[1].stable_label, 1, 1, Some("adjacent-lib"))
+            .unwrap();
+        assert_eq!(neighbors.len(), 3);
+        assert_eq!(
+            neighbors
+                .iter()
+                .map(|chunk| chunk.revision.as_deref())
+                .collect::<std::collections::BTreeSet<_>>(),
+            [Some("rev-1")].into_iter().collect()
+        );
+        assert!(
+            store
+                .adjacent_embedding_chunks(&chunks[1].stable_label, 1, 1, Some("other-library"))
+                .unwrap()
+                .is_empty()
+        );
+        drop(store);
+        cleanup_sqlite(&path);
     }
 }

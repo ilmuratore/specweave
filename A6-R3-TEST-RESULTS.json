@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "task": "A6-R3",
+  "date": "2026-12-16",
+  "branch": "a2/native-knowledge-engine",
+  "head": "87dc674313d23b2719aac721e4e94ab478d4356f",
+  "toolchain": {"cargo":"1.99.1","rustc":"1.99.1"},
+  "vendor": ".vendor-a5-r1",
+  "checks": [
+    {"command":"cargo +stable fmt --all -- --check","status":"PASS","exit_code":0},
+    {"command":"cargo +stable clippy --offline --locked --workspace --all-targets -- -D warnings","status":"PASS","exit_code":0},
+    {"command":"cargo +stable test --offline --locked --workspace","status":"PASS","exit_code":0,"passed":125,"failed":0,"ignored":2},
+    {"command":"cargo +stable build --offline --locked --workspace","status":"PASS","exit_code":0},
+    {"command":"cargo +stable build --offline --locked --workspace --release","status":"PASS","exit_code":0},
+    {"command":"git diff --check","status":"PASS","exit_code":0,"notes":"Git emitted LF-to-CRLF working-copy normalization warnings only."}
+  ],
+  "test_suites": {
+    "studio_ai": {"passed":16,"failed":0,"ignored":0},
+    "studio_app_unit": {"passed":43,"failed":0,"ignored":0},
+    "application_e2e": {"passed":9,"failed":0,"ignored":0},
+    "studio_cli_unit": {"passed":0,"failed":0,"ignored":0},
+    "cli_indexing": {"passed":1,"failed":0,"ignored":0},
+    "studio_core": {"passed":1,"failed":0,"ignored":0},
+    "studio_database": {"passed":6,"failed":0,"ignored":0},
+    "studio_editor": {"passed":6,"failed":0,"ignored":1},
+    "studio_indexer": {"passed":12,"failed":0,"ignored":0},
+    "studio_search": {"passed":2,"failed":0,"ignored":0},
+    "studio_terminal": {"passed":8,"failed":0,"ignored":0},
+    "studio_ui": {"passed":18,"failed":0,"ignored":1},
+    "studio_workspace": {"passed":3,"failed":0,"ignored":0}
+  },
+  "ignored_tests": [
+    {"name":"real rust-analyzer integration","reason":"requires a real rust-analyzer executable; this environment resolves only a rustup shim"},
+    {"name":"PDFium runtime rendering test","reason":"requires SPECWEAVE_TEST_PDFIUM runtime configuration"}
+  ],
+  "external_checks": {
+    "official_portals": "NOT_VERIFIED",
+    "production_registry": "NOT_ACCESSED",
+    "production_database": "NOT_ACCESSED",
+    "production_library": "NOT_ACCESSED",
+    "interactive_source_registration": "NOT_VERIFIED",
+    "network_download": "NOT_RUN",
+    "linux_macos": "NOT_VERIFIED"
+  },
+  "baseline_comparison": {"previous_reported_pass":106,"current_pass":125,"delta_pass":19,"previous_failed":0,"current_failed":0,"previous_ignored":2,"current_ignored":2},
+  "verdict": "PARTIAL"
+}

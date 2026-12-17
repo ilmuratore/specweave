@@ -4,7 +4,8 @@ use scraper::{Html, Selector};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
-    io::{Cursor, Read},
+    fs::File,
+    io::{Cursor, Read, Seek},
     path::Path,
 };
 use studio_core::{Result, StudioError};
@@ -45,6 +46,10 @@ pub fn parse_path(path: &Path, format: &str, max_bytes: u64) -> Result<ParsedDoc
             "File supera limite parser di {max_bytes} byte"
         )));
     }
+    if format.eq_ignore_ascii_case("zip") {
+        return parse_zip(File::open(path)?, max_bytes)
+            .map_err(|error| StudioError(format!("{} ({})", error.0, path.display())));
+    }
     let bytes = std::fs::read(path)?;
     parse_bytes(
         path.file_name()
@@ -70,7 +75,7 @@ pub fn parse_bytes(
     match format.to_ascii_lowercase().as_str() {
         "pdf" => parse_pdf(bytes, max_bytes),
         "xlsx" | "xls" | "xlsb" | "ods" => parse_workbook(bytes, format),
-        "zip" => parse_zip(bytes, max_bytes),
+        "zip" => parse_zip(Cursor::new(bytes), max_bytes),
         "html" | "htm" => parse_html(bytes),
         "xml" => parse_xml(bytes),
         "json" => parse_json(bytes),
@@ -412,16 +417,20 @@ fn column_name(mut column: u32) -> String {
     name
 }
 
-fn parse_zip(bytes: &[u8], max_bytes: u64) -> Result<ParsedDocument> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes))
-        .map_err(|error| StudioError(format!("ZIP non valido: {error}")))?;
-    if archive.len() > MAX_ARCHIVE_ENTRIES {
-        return Err(StudioError(format!("ZIP oltre {MAX_ARCHIVE_ENTRIES} voci")));
-    }
+fn parse_zip<R: Read + Seek>(reader: R, max_bytes: u64) -> Result<ParsedDocument> {
+    let mut archive =
+        ZipArchive::new(reader).map_err(|error| StudioError(format!("ZIP non valido: {error}")))?;
     let mut pages = Vec::new();
     let mut notes = Vec::new();
     let mut total_uncompressed = 0u64;
-    for index in 0..archive.len() {
+    let entry_limit = archive.len().min(MAX_ARCHIVE_ENTRIES);
+    if archive.len() > entry_limit {
+        notes.push(format!(
+            "Archivio parziale: elaborate {entry_limit} di {} voci per il limite di sicurezza.",
+            archive.len()
+        ));
+    }
+    for index in 0..entry_limit {
         let mut member = archive
             .by_index(index)
             .map_err(|error| StudioError(format!("ZIP entry {index}: {error}")))?;
@@ -457,12 +466,15 @@ fn parse_zip(bytes: &[u8], max_bytes: u64) -> Result<ParsedDocument> {
             ));
             continue;
         }
-        total_uncompressed = total_uncompressed.saturating_add(expected);
-        if total_uncompressed > MAX_ARCHIVE_TOTAL_BYTES || total_uncompressed > max_bytes {
-            return Err(StudioError(
-                "ZIP oltre limite cumulativo di espansione".into(),
+        let next_total = total_uncompressed.saturating_add(expected);
+        if next_total > MAX_ARCHIVE_TOTAL_BYTES || next_total > max_bytes {
+            notes.push(format!(
+                "Elaborazione ZIP interrotta al limite cumulativo prima di: {}",
+                enclosed.display()
             ));
+            break;
         }
+        total_uncompressed = next_total;
         let extension = enclosed
             .extension()
             .and_then(|value| value.to_str())
@@ -764,5 +776,37 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn zip_reports_partial_at_cumulative_limit_and_path_parser_streams_archive_file() {
+        let pattern = (0..16 * 1024)
+            .map(|index| b'a' + ((index * 17 + index / 7) % 26) as u8)
+            .collect::<Vec<_>>();
+        let payload = pattern.repeat(64);
+        let bytes = make_zip(&[
+            ("one.txt", &payload),
+            ("two.txt", &payload),
+            ("three.txt", &payload),
+        ]);
+        assert!(bytes.len() < 128 * 1024);
+        let partial = parse_bytes("bounded.zip", "zip", &bytes, 2 * 1024 * 1024).unwrap();
+        assert_eq!(partial.metadata.state, "PARTIAL");
+        assert_eq!(partial.pages.len(), 2);
+        assert!(
+            partial
+                .metadata
+                .notes
+                .iter()
+                .any(|note| note.contains("limite cumulativo"))
+        );
+
+        let path =
+            std::env::temp_dir().join(format!("specweave-stream-{}.zip", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let streamed = super::parse_path(&path, "zip", 2 * 1024 * 1024).unwrap();
+        assert_eq!(streamed.pages.len(), 2);
+        assert_eq!(streamed.metadata.state, "PARTIAL");
+        std::fs::remove_file(path).unwrap();
     }
 }

@@ -414,27 +414,29 @@ pub fn to_index_document(
     if record.size_bytes > max_text_bytes {
         return Ok(None);
     }
-    let bytes = fs::read(root.join(&record.relative_path))?;
-    if bytes.len() as u64 != record.size_bytes {
+    let path = root.join(&record.relative_path);
+    let (actual_sha256, actual_size) = hash_file(&path, &CancellationToken::default())?;
+    if actual_size != record.size_bytes {
         return Err(StudioError(
             "Il file è cambiato dopo la scansione; ripetere l'indicizzazione".into(),
         ));
     }
-    let actual_sha256 = Sha256::digest(&bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
     if actual_sha256 != record.sha256 {
         return Err(StudioError(
             "File modificato dopo la scansione; ripetere l'indicizzazione".into(),
         ));
     }
-    let parsed = parsers::parse_bytes(
-        &record.original_name,
-        &record.format,
-        &bytes,
-        max_text_bytes,
-    )?;
+    let parsed = if record.format.eq_ignore_ascii_case("zip") {
+        parsers::parse_path(&path, &record.format, max_text_bytes)?
+    } else {
+        let bytes = fs::read(&path)?;
+        parsers::parse_bytes(
+            &record.original_name,
+            &record.format,
+            &bytes,
+            max_text_bytes,
+        )?
+    };
     let mut pages = Vec::new();
     let mut chunks = Vec::new();
     let mut ordinal = 0usize;
@@ -528,6 +530,81 @@ pub fn to_index_document(
         pages,
         chunks,
     }))
+}
+
+/// Indexes one explicitly selected regular file without rescanning a library root.
+/// `stable_identity` identifies a logical source across content revisions; the revision SHA256
+/// remains immutable in the database, and older revisions are not redirected.
+pub fn index_specific_file(
+    store: &StudioStore,
+    root: &Path,
+    library_id: &str,
+    relative_path: &str,
+    stable_identity: &str,
+    max_text_bytes: u64,
+    cancellation: &CancellationToken,
+) -> Result<(String, bool)> {
+    if cancellation.is_cancelled() {
+        return Err(StudioError("INDEXING_CANCELLED".into()));
+    }
+    let root = root.canonicalize()?;
+    let relative = Path::new(relative_path);
+    if relative.is_absolute()
+        || relative.components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err(StudioError(
+            "Percorso relativo di indicizzazione non sicuro".into(),
+        ));
+    }
+    let absolute = root.join(relative);
+    let metadata = fs::symlink_metadata(&absolute)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(StudioError(
+            "Il documento deve essere un file regolare non simbolico".into(),
+        ));
+    }
+    let absolute = absolute.canonicalize()?;
+    if !absolute.starts_with(&root) {
+        return Err(StudioError(
+            "Il documento da indicizzare esce dalla radice".into(),
+        ));
+    }
+    if metadata.len() > max_text_bytes {
+        return Err(StudioError(format!(
+            "Il documento supera il limite di indicizzazione di {max_text_bytes} byte"
+        )));
+    }
+    let (sha256, size_bytes) = hash_file(&absolute, cancellation)?;
+    let format = detect_format(&absolute, &sha256)?;
+    let parser = parser_support(&absolute, &format, size_bytes, max_text_bytes);
+    let record = FileRecord {
+        relative_path: relative_path.replace('\\', "/"),
+        original_name: absolute
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("document")
+            .to_owned(),
+        format,
+        size_bytes,
+        modified_unix_ns: modified_ns(&metadata),
+        sha256,
+        document_id: document_id(stable_identity),
+        parser,
+    };
+    let Some(document) = to_index_document(&root, library_id, &record, max_text_bytes)? else {
+        return Err(StudioError(
+            "Parser non supportato per il documento acquisito".into(),
+        ));
+    };
+    if cancellation.is_cancelled() {
+        return Err(StudioError("INDEXING_CANCELLED".into()));
+    }
+    store.index_document(&document)
 }
 
 /// Shared CLI/desktop indexing workflow. A document write is transactional; cancellation keeps

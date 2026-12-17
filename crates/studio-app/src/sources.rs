@@ -1,16 +1,35 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) mod acquisition;
+pub use acquisition::{
+    AcquisitionEvent, AcquisitionPhase, AcquisitionPolicy, AcquisitionProgress, AcquisitionReport,
+    AcquisitionTask, SourceRevision, SourceVerification, start_source_acquisition,
+    start_source_acquisition_batch, start_source_monitor, start_source_verification,
+};
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum SourceScope {
     Library,
     Workspace,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SourceResourceKind {
+    DownloadableDocument,
+    HtmlDocumentation,
+    Portal,
+    Irrelevant,
+    #[default]
+    Unverified,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -23,14 +42,51 @@ pub enum SourceStatus {
     Unsupported,
     Missing,
     Unreachable,
+    RestrictedAccess,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum MetadataProvenance {
+    SourceAttested,
+    MaintainerEntered,
+    Inferred,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SourceEvidence {
+    pub field: String,
+    pub value: String,
+    pub provenance: MetadataProvenance,
+    pub evidence_url: Option<String>,
+    pub verified_at_unix: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OfficialSource {
     pub id: String,
     pub producer: String,
+    #[serde(default)]
+    pub document_title: Option<String>,
+    #[serde(default)]
+    pub resource_kind: SourceResourceKind,
+    #[serde(default)]
+    pub quarantined: bool,
     pub category: String,
     pub architecture: String,
+    #[serde(default)]
+    pub device_family: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub expected_format: Option<String>,
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
+    #[serde(default)]
+    pub metadata_provenance: BTreeMap<String, MetadataProvenance>,
+    #[serde(default)]
+    pub evidence: Vec<SourceEvidence>,
     pub publication_url: String,
     pub download_url: Option<String>,
     pub document_id: Option<String>,
@@ -42,10 +98,24 @@ pub struct OfficialSource {
     pub last_checked_unix: Option<u64>,
     pub license: Option<String>,
     pub restrictions: Option<String>,
+    #[serde(default)]
+    pub auto_update_authorized: bool,
     pub authenticity_status: SourceStatus,
     pub update_status: SourceStatus,
     pub scope: SourceScope,
     pub last_error: Option<String>,
+}
+
+impl OfficialSource {
+    pub fn can_download(&self) -> bool {
+        !self.quarantined
+            && self.resource_kind == SourceResourceKind::DownloadableDocument
+            && self.download_url.is_some()
+    }
+
+    pub fn auto_update_eligible(&self) -> bool {
+        self.can_download()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -59,6 +129,15 @@ pub struct StagedCandidate {
     pub authenticity: SourceStatus,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SourceActivity {
+    pub source_id: String,
+    pub event: String,
+    pub status: SourceStatus,
+    pub detail: String,
+    pub timestamp_unix: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceError {
     Io(String),
@@ -69,6 +148,11 @@ pub enum SourceError {
     UnsupportedFormat,
     InvalidUtf8,
     NetworkUnsupported,
+    Cancelled,
+    Network(String),
+    UnsafeAddress,
+    RedirectLimit,
+    InvalidResponse(String),
 }
 impl std::fmt::Display for SourceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -88,6 +172,17 @@ impl std::fmt::Display for SourceError {
                 f,
                 "HTTPS checks and downloads are unavailable: no HTTP/TLS client is present in the locked vendored dependencies"
             ),
+            Self::Cancelled => write!(
+                f,
+                "source operation cancelled; resumable staging data preserved when possible"
+            ),
+            Self::Network(error) => write!(f, "HTTPS source operation failed: {error}"),
+            Self::UnsafeAddress => write!(
+                f,
+                "source URL resolves to a local, private, or reserved address"
+            ),
+            Self::RedirectLimit => write!(f, "source exceeded the configured redirect limit"),
+            Self::InvalidResponse(error) => write!(f, "invalid source response: {error}"),
         }
     }
 }
@@ -102,37 +197,135 @@ impl From<std::io::Error> for SourceError {
 struct RegistryData {
     schema_version: u32,
     sources: Vec<OfficialSource>,
+    #[serde(default)]
+    revisions: Vec<SourceRevision>,
+    #[serde(default)]
+    activities: Vec<SourceActivity>,
+    #[serde(default)]
+    categories: Vec<CustomCategory>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CustomCategory {
+    pub id: String,
+    pub label: String,
+    pub parent_id: Option<String>,
 }
 
 #[derive(Debug)]
 pub struct OfficialSourceRegistry {
     path: PathBuf,
     data: RegistryData,
+    baseline_hash: Option<String>,
 }
 
 impl OfficialSourceRegistry {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, SourceError> {
         let path = path.into();
-        let data = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|error| SourceError::Io(format!("invalid registry JSON: {error}")))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => RegistryData {
-                schema_version: 1,
-                sources: vec![],
-            },
-            Err(error) => return Err(error.into()),
+        let (mut data, baseline_hash) = match read_persisted_json(&path) {
+            Ok(Some((bytes, digest))) => {
+                let root: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
+                    registry_error(&path, format!("invalid source registry JSON: {error}"))
+                })?;
+                if !root.get("sources").is_some_and(serde_json::Value::is_array) {
+                    return Err(registry_error(
+                        &path,
+                        "expected source registry schema containing a `sources` array; file was preserved",
+                    ));
+                }
+                let data = serde_json::from_slice(&bytes).map_err(|error| {
+                    registry_error(&path, format!("invalid source registry schema: {error}"))
+                })?;
+                (data, Some(digest))
+            }
+            Ok(None) => (
+                RegistryData {
+                    schema_version: 4,
+                    sources: vec![],
+                    revisions: vec![],
+                    activities: vec![],
+                    categories: vec![],
+                },
+                None,
+            ),
+            Err(error) => {
+                return Err(registry_error(
+                    &path,
+                    format!("cannot read registry: {error}"),
+                ));
+            }
         };
-        if data.schema_version != 1 {
+        if (1..=4).contains(&data.schema_version) {
+            if data.schema_version < 4 {
+                for source in &mut data.sources {
+                    source.auto_update_authorized = false;
+                    let classification = crate::catalog::classify_candidate(
+                        source.document_title.as_deref().unwrap_or(&source.id),
+                        source
+                            .download_url
+                            .as_deref()
+                            .unwrap_or(&source.publication_url),
+                    );
+                    source.resource_kind = match crate::catalog::candidate_resource_kind(
+                        classification,
+                        source.download_url.as_deref(),
+                    ) {
+                        crate::catalog::CandidateResourceKind::DownloadableFile => {
+                            SourceResourceKind::DownloadableDocument
+                        }
+                        crate::catalog::CandidateResourceKind::HtmlDocumentation => {
+                            SourceResourceKind::HtmlDocumentation
+                        }
+                        crate::catalog::CandidateResourceKind::PortalIndex => {
+                            SourceResourceKind::Portal
+                        }
+                        crate::catalog::CandidateResourceKind::Irrelevant => {
+                            SourceResourceKind::Irrelevant
+                        }
+                        _ => SourceResourceKind::Unverified,
+                    };
+                    if source.resource_kind == SourceResourceKind::Irrelevant {
+                        source.quarantined = true;
+                    }
+                }
+            }
+            data.schema_version = 4;
+        } else {
             return Err(SourceError::Io(format!(
-                "unsupported source registry schema {}",
+                "{}: unsupported source registry schema {}",
+                path.display(),
                 data.schema_version
             )));
         }
-        Ok(Self { path, data })
+        let mut registry = Self {
+            path,
+            data,
+            baseline_hash,
+        };
+        if registry.baseline_hash.is_some() && registry.data.schema_version == 4 {
+            // Older records are rewritten only after schema validation and retained backup.
+            let original_version = read_registry_version(&registry.path)?;
+            if original_version < 4 {
+                registry.save()?;
+            }
+        }
+        Ok(registry)
     }
 
     pub fn records(&self) -> &[OfficialSource] {
         &self.data.sources
+    }
+
+    pub fn revisions(&self) -> &[SourceRevision] {
+        &self.data.revisions
+    }
+
+    pub fn activities(&self) -> &[SourceActivity] {
+        &self.data.activities
+    }
+
+    pub fn categories(&self) -> &[CustomCategory] {
+        &self.data.categories
     }
 
     pub fn register(&mut self, source: OfficialSource) -> Result<(), SourceError> {
@@ -142,6 +335,14 @@ impl OfficialSourceRegistry {
         validate_https_url(&source.publication_url)?;
         if let Some(url) = source.download_url.as_deref() {
             validate_https_url(url)?;
+        }
+        if let Some(expected_hash) = source.expected_sha256.as_deref() {
+            validate_sha256(expected_hash)?;
+        }
+        if source.auto_update_authorized && !source.auto_update_eligible() {
+            return Err(SourceError::InvalidResponse(
+                "scheduled updates require a non-quarantined downloadable document with a direct URL".into(),
+            ));
         }
         if self
             .data
@@ -157,6 +358,212 @@ impl OfficialSourceRegistry {
                 .to_lowercase()
                 .cmp(&right.producer.to_lowercase())
                 .then_with(|| left.id.cmp(&right.id))
+        });
+        self.save()
+    }
+
+    pub fn record_activity(
+        &mut self,
+        source_id: &str,
+        event: &str,
+        status: SourceStatus,
+        detail: impl Into<String>,
+    ) -> Result<(), SourceError> {
+        if !self
+            .data
+            .sources
+            .iter()
+            .any(|source| source.id == source_id)
+        {
+            return Err(SourceError::SourceNotFound);
+        }
+        self.data.activities.push(SourceActivity {
+            source_id: source_id.into(),
+            event: event.into(),
+            status,
+            detail: detail.into(),
+            timestamp_unix: now_unix(),
+        });
+        if self.data.activities.len() > 10_000 {
+            self.data
+                .activities
+                .drain(..self.data.activities.len() - 10_000);
+        }
+        self.save()
+    }
+
+    pub fn record_revision(&mut self, revision: SourceRevision) -> Result<(), SourceError> {
+        if !self
+            .data
+            .sources
+            .iter()
+            .any(|source| source.id == revision.source_id)
+        {
+            return Err(SourceError::SourceNotFound);
+        }
+        if let Some(existing) = self.data.revisions.iter_mut().find(|existing| {
+            existing.source_id == revision.source_id && existing.sha256 == revision.sha256
+        }) {
+            existing.active = revision.active;
+            existing.indexing_status = revision.indexing_status;
+            existing.relative_path = revision.relative_path;
+            existing.etag = revision.etag;
+            existing.last_modified = revision.last_modified;
+        } else {
+            self.data.revisions.push(revision);
+        }
+        self.save()
+    }
+
+    pub fn add_category(&mut self, category: CustomCategory) -> Result<(), SourceError> {
+        if category.id.trim().is_empty() || category.label.trim().is_empty() {
+            return Err(SourceError::InvalidResponse(
+                "category ID and label must be non-empty".into(),
+            ));
+        }
+        if self
+            .data
+            .categories
+            .iter()
+            .any(|existing| existing.id == category.id)
+        {
+            return Err(SourceError::DuplicateId);
+        }
+        if category.parent_id.as_ref().is_some_and(|parent| {
+            !self
+                .data
+                .categories
+                .iter()
+                .any(|existing| &existing.id == parent)
+        }) {
+            return Err(SourceError::InvalidResponse(
+                "custom category parent does not exist".into(),
+            ));
+        }
+        self.data.categories.push(category);
+        self.data
+            .categories
+            .sort_by(|left, right| left.id.cmp(&right.id));
+        self.save()
+    }
+
+    pub fn set_auto_update_authorized(
+        &mut self,
+        id: &str,
+        authorized: bool,
+    ) -> Result<(), SourceError> {
+        let source = self
+            .data
+            .sources
+            .iter_mut()
+            .find(|source| source.id == id)
+            .ok_or(SourceError::SourceNotFound)?;
+        if authorized && !source.auto_update_eligible() {
+            return Err(SourceError::InvalidResponse(
+                "scheduled updates are not eligible: source must be a non-quarantined downloadable document with a direct URL".into(),
+            ));
+        }
+        source.auto_update_authorized = authorized;
+        self.save()
+    }
+
+    pub fn set_quarantined(&mut self, id: &str, quarantined: bool) -> Result<(), SourceError> {
+        let source = self
+            .data
+            .sources
+            .iter_mut()
+            .find(|source| source.id == id)
+            .ok_or(SourceError::SourceNotFound)?;
+        source.quarantined = quarantined;
+        if quarantined {
+            source.auto_update_authorized = false;
+        }
+        self.data.activities.push(SourceActivity {
+            source_id: id.to_owned(),
+            event: if quarantined {
+                "quarantine-source"
+            } else {
+                "restore-source"
+            }
+            .into(),
+            status: if quarantined {
+                SourceStatus::Partial
+            } else {
+                SourceStatus::Unverified
+            },
+            detail: if quarantined {
+                "Source excluded from scheduled checks and acquisition; evidence retained."
+            } else {
+                "Source restored for maintainer review; it remains unverified."
+            }
+            .into(),
+            timestamp_unix: now_unix(),
+        });
+        self.save()
+    }
+
+    pub fn set_resource_kind(
+        &mut self,
+        id: &str,
+        resource_kind: SourceResourceKind,
+    ) -> Result<(), SourceError> {
+        let source = self
+            .data
+            .sources
+            .iter_mut()
+            .find(|source| source.id == id)
+            .ok_or(SourceError::SourceNotFound)?;
+        source.resource_kind = resource_kind;
+        if !source.auto_update_eligible() {
+            source.auto_update_authorized = false;
+        }
+        self.data.activities.push(SourceActivity {
+            source_id: id.to_owned(),
+            event: "classify-source".into(),
+            status: SourceStatus::Unverified,
+            detail: format!("Resource class set to {resource_kind:?} by maintainer; technical authenticity remains unverified."),
+            timestamp_unix: now_unix(),
+        });
+        self.save()
+    }
+
+    /// Records a direct artifact URL selected by the maintainer from a validated catalog
+    /// candidate. It never grants scheduled-update authorization.
+    pub fn select_download_artifact(
+        &mut self,
+        id: &str,
+        download_url: &str,
+    ) -> Result<(), SourceError> {
+        validate_https_url(download_url)?;
+        let source = self
+            .data
+            .sources
+            .iter_mut()
+            .find(|source| source.id == id)
+            .ok_or(SourceError::SourceNotFound)?;
+        if source.quarantined {
+            return Err(SourceError::InvalidResponse(
+                "quarantined source cannot be updated from discovery".into(),
+            ));
+        }
+        if source.download_url.as_deref() == Some(download_url)
+            && source.resource_kind == SourceResourceKind::DownloadableDocument
+        {
+            return Ok(());
+        }
+        source.download_url = Some(download_url.to_owned());
+        source.resource_kind = SourceResourceKind::DownloadableDocument;
+        source.auto_update_authorized = false;
+        source.update_status = SourceStatus::Unverified;
+        source.last_error = Some("Maintainer selected a catalog artifact URL; the content remains unverified until downloaded and validated.".into());
+        self.data.activities.push(SourceActivity {
+            source_id: id.into(),
+            event: "select-download-artifact".into(),
+            status: SourceStatus::Unverified,
+            detail:
+                "Direct artifact URL selected explicitly; no scheduled authorization was granted."
+                    .into(),
+            timestamp_unix: now_unix(),
         });
         self.save()
     }
@@ -247,7 +654,6 @@ impl OfficialSourceRegistry {
             .iter_mut()
             .find(|source| source.id == id)
             .ok_or(SourceError::SourceNotFound)?;
-        source.sha256 = Some(sha256.clone());
         source.update_status = SourceStatus::Partial;
         source.last_error = Some(
             "Local candidate staged; online publisher and current revision remain unverified."
@@ -265,43 +671,195 @@ impl OfficialSourceRegistry {
         })
     }
 
-    fn save(&self) -> Result<(), SourceError> {
-        let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent)?;
+    fn save(&mut self) -> Result<(), SourceError> {
+        self.data.schema_version = 4;
         let bytes = serde_json::to_vec_pretty(&self.data)
             .map_err(|error| SourceError::Io(error.to_string()))?;
-        let temp = parent.join(format!(".source-registry-{}.tmp", std::process::id()));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        if self.path.exists() {
-            let backup = parent.join(format!(".source-registry-{}.bak", std::process::id()));
-            fs::rename(&self.path, &backup)?;
-            if let Err(error) = fs::rename(&temp, &self.path) {
-                let _ = fs::rename(&backup, &self.path);
-                let _ = fs::remove_file(&temp);
-                return Err(error.into());
-            }
-            fs::remove_file(backup)?;
-        } else {
-            fs::rename(&temp, &self.path)?;
-        }
+        self.baseline_hash = Some(write_persisted_json(
+            &self.path,
+            &bytes,
+            self.baseline_hash.as_deref(),
+        )?);
         Ok(())
     }
 }
 
-fn validate_https_url(value: &str) -> Result<(), SourceError> {
-    let Some(rest) = value.strip_prefix("https://") else {
-        return Err(SourceError::InvalidUrl);
+pub(crate) fn registry_error(path: &Path, detail: impl std::fmt::Display) -> SourceError {
+    let backups = path
+        .parent()
+        .and_then(|parent| fs::read_dir(parent).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
+        .filter(|name| {
+            name.starts_with(&format!(
+                ".{}.",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )) && name.ends_with(".bak")
+        })
+        .collect::<Vec<_>>();
+    let recovery = if backups.is_empty() {
+        String::new()
+    } else {
+        format!("; retained backups available: {}", backups.join(", "))
     };
-    let authority = rest.split('/').next().unwrap_or_default();
-    if authority.is_empty() || authority.contains('@') || authority.chars().any(char::is_whitespace)
-    {
+    SourceError::Io(format!("{}: {detail}{recovery}", path.display()))
+}
+
+fn read_registry_version(path: &Path) -> Result<u32, SourceError> {
+    let (bytes, _) = read_persisted_json(path)
+        .map_err(|error| registry_error(path, error))?
+        .ok_or_else(|| registry_error(path, "registry disappeared during migration"))?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|error| registry_error(path, error))?;
+    value
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|version| u32::try_from(version).ok())
+        .ok_or_else(|| registry_error(path, "schema_version is absent or invalid"))
+}
+
+pub(crate) fn read_persisted_json(path: &Path) -> std::io::Result<Option<(Vec<u8>, String)>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let _lock = RegistryFileLock::acquire(path)?;
+    match fs::read(path) {
+        Ok(bytes) => {
+            let digest = digest_bytes(&bytes);
+            Ok(Some((bytes, digest)))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn write_persisted_json(
+    path: &Path,
+    bytes: &[u8],
+    expected_hash: Option<&str>,
+) -> Result<String, SourceError> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|error| registry_error(path, error))?;
+    let _lock = RegistryFileLock::acquire(path)
+        .map_err(|error| registry_error(path, format!("cannot acquire writer lock: {error}")))?;
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .map_err(|error| registry_error(path, format!("refusing invalid JSON write: {error}")))?;
+    let current = match fs::read(path) {
+        Ok(existing) => Some(digest_bytes(&existing)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(registry_error(path, error)),
+    };
+    if current.as_deref() != expected_hash {
+        return Err(registry_error(
+            path,
+            "concurrent update detected; reload before writing",
+        ));
+    }
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let suffix = format!("{}-{nonce}", std::process::id());
+    let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temp = parent.join(format!(".{file_name}.{suffix}.tmp"));
+    let backup = parent.join(format!(".{file_name}.{suffix}.bak"));
+    let result = (|| -> std::io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        let had_prior = path.exists();
+        if had_prior {
+            fs::rename(path, &backup)?;
+        }
+        if let Err(error) = fs::rename(&temp, path) {
+            if had_prior {
+                let _ = fs::rename(&backup, path);
+            }
+            return Err(error);
+        }
+        if let Some(parent) = path.parent()
+            && let Ok(directory) = File::open(parent)
+        {
+            let _ = directory.sync_all();
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temp);
+        return Err(registry_error(
+            path,
+            format!("atomic persistence failed; prior backup retained when created: {error}"),
+        ));
+    }
+    Ok(digest_bytes(bytes))
+}
+
+fn digest_bytes(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+struct RegistryFileLock {
+    path: PathBuf,
+}
+
+impl RegistryFileLock {
+    fn acquire(registry: &Path) -> std::io::Result<Self> {
+        let lock_path = PathBuf::from(format!("{}.lock", registry.display()));
+        let started = std::time::Instant::now();
+        loop {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(mut file) => {
+                    writeln!(file, "pid={}", std::process::id())?;
+                    file.sync_all()?;
+                    return Ok(Self { path: lock_path });
+                }
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::AlreadyExists
+                        && started.elapsed() < std::time::Duration::from_secs(3) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+impl Drop for RegistryFileLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn validate_https_url(value: &str) -> Result<(), SourceError> {
+    let url = reqwest::Url::parse(value).map_err(|_| SourceError::InvalidUrl)?;
+    if url.scheme() != "https" || url.host_str().is_none() {
         return Err(SourceError::InvalidUrl);
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(SourceError::InvalidUrl);
+    }
+    Ok(())
+}
+
+fn validate_sha256(value: &str) -> Result<(), SourceError> {
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(SourceError::InvalidResponse(
+            "SHA256 must contain exactly 64 hexadecimal characters".into(),
+        ));
     }
     Ok(())
 }
@@ -378,7 +936,36 @@ fn detect_format(name: &std::ffi::OsStr, signature: &[u8]) -> Result<String, Sou
         extension.as_str()
     } else if matches!(
         extension.as_str(),
-        "txt" | "md" | "html" | "xml" | "json" | "csv"
+        "txt"
+            | "md"
+            | "markdown"
+            | "html"
+            | "htm"
+            | "xml"
+            | "json"
+            | "csv"
+            | "rs"
+            | "c"
+            | "h"
+            | "cc"
+            | "cpp"
+            | "hpp"
+            | "asm"
+            | "s"
+            | "toml"
+            | "yaml"
+            | "yml"
+            | "ps1"
+            | "py"
+            | "sh"
+            | "bat"
+            | "js"
+            | "ts"
+            | "go"
+            | "java"
+            | "cs"
+            | "sql"
+            | "cmake"
     ) {
         "text"
     } else {
@@ -417,8 +1004,17 @@ mod tests {
         OfficialSource {
             id: "vendor-doc-1".into(),
             producer: "Example Vendor".into(),
+            document_title: None,
+            resource_kind: SourceResourceKind::DownloadableDocument,
+            quarantined: false,
             category: "CPU".into(),
             architecture: "x86_64".into(),
+            device_family: None,
+            version: None,
+            expected_format: Some("pdf".into()),
+            expected_sha256: None,
+            metadata_provenance: BTreeMap::new(),
+            evidence: Vec::new(),
             publication_url: "https://vendor.invalid/spec".into(),
             download_url: Some("https://vendor.invalid/spec.pdf".into()),
             document_id: None,
@@ -430,11 +1026,192 @@ mod tests {
             last_checked_unix: None,
             license: None,
             restrictions: None,
+            auto_update_authorized: false,
             authenticity_status: SourceStatus::Unverified,
             update_status: SourceStatus::Unverified,
             scope: SourceScope::Library,
             last_error: None,
         }
+    }
+
+    #[test]
+    fn html_sources_cannot_be_scheduled_and_explicit_artifact_selection_is_idempotent() {
+        let root = std::env::temp_dir().join(format!(
+            "specweave-source-eligibility-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("sources.json");
+        let mut registry = OfficialSourceRegistry::open(&path).unwrap();
+        let mut html = record();
+        html.id = "html-doc".into();
+        html.resource_kind = SourceResourceKind::HtmlDocumentation;
+        html.download_url = None;
+        registry.register(html).unwrap();
+        assert!(
+            registry
+                .set_auto_update_authorized("html-doc", true)
+                .is_err()
+        );
+        registry
+            .select_download_artifact("html-doc", "https://docs.example.invalid/manual.pdf")
+            .unwrap();
+        let bytes = fs::read(&path).unwrap();
+        OfficialSourceRegistry::open(&path)
+            .unwrap()
+            .select_download_artifact("html-doc", "https://docs.example.invalid/manual.pdf")
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let migrated = OfficialSourceRegistry::open(path).unwrap();
+        assert!(migrated.records()[0].can_download());
+        assert!(!migrated.records()[0].auto_update_authorized);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn legacy_auto_update_permission_is_not_carried_forward_without_current_eligibility() {
+        let root = std::env::temp_dir().join(format!(
+            "specweave-source-legacy-eligibility-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("sources.json");
+        let mut legacy_source = record();
+        legacy_source.auto_update_authorized = true;
+        let mut value = serde_json::to_value(RegistryData {
+            schema_version: 3,
+            sources: vec![legacy_source],
+            revisions: vec![],
+            activities: vec![],
+            categories: vec![],
+        })
+        .unwrap();
+        value["sources"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("resource_kind");
+        value["sources"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("quarantined");
+        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let migrated = OfficialSourceRegistry::open(&path).unwrap();
+        assert_eq!(
+            migrated.records()[0].resource_kind,
+            SourceResourceKind::DownloadableDocument
+        );
+        assert!(!migrated.records()[0].auto_update_authorized);
+        assert!(fs::read_dir(&root).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "bak")
+        }));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn catalog_json_is_rejected_as_source_registry_without_mutating_the_file() {
+        let root = temp();
+        let path = root.join("registry.json");
+        let bytes = br#"{"schema_version":1,"catalogs":[],"candidates":[],"reports":[]}"#;
+        fs::write(&path, bytes).unwrap();
+        let error = OfficialSourceRegistry::open(&path).unwrap_err().to_string();
+        assert!(error.contains(&path.display().to_string()));
+        assert!(error.contains("sources"));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stale_registry_instance_cannot_overwrite_a_concurrent_update() {
+        let root = temp();
+        let path = root.join("sources.json");
+        let mut first = OfficialSourceRegistry::open(&path).unwrap();
+        let mut stale = OfficialSourceRegistry::open(&path).unwrap();
+        first.register(record()).unwrap();
+        first.check_network("vendor-doc-1").unwrap();
+        let mut other = record();
+        other.id = "another-source".into();
+        let error = stale.register(other).unwrap_err().to_string();
+        assert!(error.contains("concurrent update detected"));
+        let reopened = OfficialSourceRegistry::open(&path).unwrap();
+        assert_eq!(reopened.records().len(), 1);
+        assert_eq!(reopened.records()[0].id, "vendor-doc-1");
+        assert!(fs::read_dir(&root).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "bak")
+        }));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn schema_migration_is_validated_backed_up_and_repeatable() {
+        let root = temp();
+        let path = root.join("sources.json");
+        fs::write(
+            &path,
+            br#"{"schema_version":2,"sources":[],"revisions":[],"activities":[],"categories":[]}"#,
+        )
+        .unwrap();
+        let registry = OfficialSourceRegistry::open(&path).unwrap();
+        assert_eq!(registry.data.schema_version, 4);
+        let migrated: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(migrated["schema_version"], 4);
+        let backups = fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "bak"))
+            .count();
+        assert_eq!(backups, 1);
+        let _ = OfficialSourceRegistry::open(&path).unwrap();
+        let after = fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "bak"))
+            .count();
+        assert_eq!(after, backups);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn source_schema_migration_preserves_custom_categories_and_activity_arrays() {
+        let root = temp();
+        let path = root.join("sources.json");
+        let legacy = serde_json::json!({
+            "schema_version": 2,
+            "sources": [],
+            "revisions": [],
+            "activities": [],
+            "categories": [{"id":"custom-bus","label":"Custom bus","parent_id":null}]
+        });
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let registry = OfficialSourceRegistry::open(&path).unwrap();
+        assert_eq!(registry.categories()[0].id, "custom-bus");
+        let current: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(current["schema_version"], 4);
+        assert_eq!(current["categories"][0]["id"], "custom-bus");
+        assert!(current["activities"].as_array().unwrap().is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn truncated_registry_fails_with_path_and_is_not_reinitialized() {
+        let root = temp();
+        let path = root.join("sources.json");
+        let bytes = b"{\"schema_version\":2,\"sources\":[";
+        fs::write(&path, bytes).unwrap();
+        let error = OfficialSourceRegistry::open(&path).unwrap_err().to_string();
+        assert!(error.contains(&path.display().to_string()));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let _ = fs::remove_dir_all(root);
     }
     #[test]
     fn registry_persists_unverified_source_and_records_network_limitation() {

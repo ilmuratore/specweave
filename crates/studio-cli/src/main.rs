@@ -1,7 +1,9 @@
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use std::{path::PathBuf, process::ExitCode};
-use studio_app::{CancellationToken, DEFAULT_MAX_TEXT_BYTES, ScanConfig, StudioApplication};
+use studio_app::{
+    CancellationToken, CoverageQuery, DEFAULT_MAX_TEXT_BYTES, ScanConfig, StudioApplication,
+};
 use studio_core::{DocumentMetadata, Result, StudioError};
 
 #[derive(Debug, Parser)]
@@ -78,6 +80,32 @@ enum Command {
         cache: PathBuf,
         #[arg(long, default_value_t = DEFAULT_MAX_TEXT_BYTES)]
         max_text_bytes: u64,
+    },
+    AuditLibrary {
+        root: PathBuf,
+        #[arg(long)]
+        cache: PathBuf,
+    },
+    Catalogs {
+        #[arg(long)]
+        registry: PathBuf,
+    },
+    DiscoverCatalog {
+        #[arg(long)]
+        registry: PathBuf,
+        catalog_id: String,
+    },
+    CatalogCoverage {
+        #[arg(long)]
+        registry: PathBuf,
+        #[arg(long)]
+        producer: Option<String>,
+        #[arg(long)]
+        category: Option<String>,
+        #[arg(long)]
+        device_family: Option<String>,
+        #[arg(long)]
+        workspace_id: Option<String>,
     },
 }
 
@@ -300,6 +328,53 @@ fn run(cli: Cli) -> Result<()> {
                     }
                 },
             )?;
+            print_json(&report)?;
+        }
+        Command::AuditLibrary { root, cache } => {
+            let application = connect(cli.database)?;
+            let config = ScanConfig::new(root, cache);
+            let report = application.audit_library(&config, &CancellationToken::default())?;
+            print_json(&report)?;
+        }
+        Command::Catalogs { registry } => {
+            print_json(
+                &StudioApplication::official_catalogs(registry)
+                    .map_err(|error| StudioError(error.to_string()))?,
+            )?;
+        }
+        Command::DiscoverCatalog {
+            registry,
+            catalog_id,
+        } => {
+            let database = required_database(cli.database)?;
+            let report = StudioApplication::discover_official_catalog(
+                registry,
+                &catalog_id,
+                database,
+                &studio_app::AcquisitionPolicy::default(),
+            )
+            .map_err(|error| StudioError(error.to_string()))?;
+            print_json(&report)?;
+        }
+        Command::CatalogCoverage {
+            registry,
+            producer,
+            category,
+            device_family,
+            workspace_id,
+        } => {
+            let report = StudioApplication::official_catalog_coverage(
+                registry,
+                CoverageQuery {
+                    producer,
+                    category,
+                    architecture: None,
+                    device_family,
+                    workspace_id,
+                    excluded_candidate_ids: Vec::new(),
+                },
+            )
+            .map_err(|error| StudioError(error.to_string()))?;
             print_json(&report)?;
         }
     }

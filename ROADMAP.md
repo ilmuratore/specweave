@@ -15,8 +15,15 @@
 - Implemented an eframe/egui and egui_dock desktop shell with real database inventory/search/label navigation, settings, Git workspace status, and cancellable background indexing.
 - GUI build and startup smoke are recorded locally. PDF graphical rendering, editor/source symbol navigation, richer archive browsing, and interactive usability/accessibility review remain incomplete.
 
+## A6: official sources and updates — PARTIAL
+- Implemented the Rust source registry, metadata provenance, revision/activity history, conditional HTTPS checks, bounded staged acquisition, integrity/format validation, quarantine, explicit incremental indexing, and optional in-process periodic checks.
+- A scheduled download requires explicit per-source authorization. Authenticity and technical currency remain UNVERIFIED unless supported by source evidence; matching HTTP validators establish only endpoint state.
+- ZIP member indexing is file-backed, bounded and progressive; limit exhaustion is reported as PARTIAL.
+- Implemented application API: bounded context-pack candidates with persistent labels and citations. GUI export is not yet available.
+- Not implemented: vendor portal discovery/connectors, a catalog of missing documents, desktop notifications, configurable archive safety ceilings, and full production-library reindex. A7 AI work is not started.
+
 ## Later
-- Official source discovery and update monitoring, extension interfaces, semantic search, AI integrations, and MCP are not implemented.
+- Extension interfaces, semantic search, AI integrations, and MCP are not implemented.
 - Cross-platform builds must be independently tested before claiming portability. Every feature remains incomplete until exercised by its acceptance checks.
 
 ### A3-R1
@@ -27,9 +34,14 @@ Shared native application services now back both CLI and GUI, with synthetic app
 - Added local official-source registry and integrity-checked local staging groundwork. No remote verification/download, automated discovery, activation, scheduled checks, or notifications are implemented.
 - A4-R2 adds PDFium rendering, native dialogs, syntect highlighting, and serialized egui_dock state. Real rust-analyzer integration remains blocked by the missing toolchain executable; TOML and PowerShell syntax grammars are absent from this syntect bundle; interactive acceptance is pending.
 
-## A6 groundwork (partial; not started as a full phase)
-- Persistent source metadata and explicit unsupported network status are available through `studio-app`.
-- Source authenticity, current revision, licensing, safe HTTPS download, activation/revision history, reindex orchestration, periodic monitoring, and maintainer notifications remain unimplemented.
+## Historical A6 groundwork
+- This section describes the earlier A4 baseline. The current A6 status and implementation scope are recorded below.
+
+## A6-R1 — catalog discovery and library audit (partial)
+
+- Configurable generic HTML and JSON-feed connectors, persistent candidate/discovery records, status classification, filtered coverage reports, and explicit source registration are implemented.
+- The real-library audit and isolated archive reindex workflows are available through the CLI/PowerShell scripts. No production promotion is automatic.
+- Vendor-specific semantic adapters, complete official coverage, persistent desktop notifications, bulk candidate download from the discovery view, successful native portal checks, and complete archive attribution remain incomplete or unverified. A7 is not started.
 
 ### A4-R1 IDE layout and editor corrections — implemented; maintainer graphical review pending
 - Added traditional File/Edit/View/Project/Windows/Help menus, compact navigation, persistent lazy project tree, manual refresh, and editor-only default dock layout.
@@ -44,10 +56,37 @@ Shared native application services now back both CLI and GUI, with synthetic app
 - PDFium page rendering, bundled syntect grammars, serialized dock state, and native dialogs are implemented locally. Remaining limitations: no geometry-based PDF match highlight, plain-text fallback for TOML/PowerShell, and real rust-analyzer binary unavailable. Reader text fallback remains available.
 - Do not begin A5 before the maintainer completes interactive acceptance of document navigation and appearance controls.
 
-## A5: Git workspace and terminal foundation — PARTIAL
+## A5: Git workspace and terminal foundation — ACCEPTED WITH LIMITATIONS
 - `studio-workspace` provides explicit local Git operations: clone/open, branch listing and switching/creation, status, diff, selective stage/unstage, commit, history, remotes, and user-triggered fetch/pull/push. The GUI has a Version Control pane; remote URL add is exposed, while editing/removing remotes remains API-only.
 - A4-R3 stabilization adds dirty-document confirmation on main-window close, explicit opening for `.log`, `.txt`, and extensionless UTF-8 files, bounded read-only tails for large logs, and uniform editor backgrounds. Small TOML and PowerShell grammars supplement the bundled syntect grammars.
-- Integrated terminal is BLOCKED pending maintainer execution of `scripts/Bootstrap-Terminal-Vendor.ps1`; no command-runner substitute is used. Editor auxiliary windows are not implemented, and interactive maintainer acceptance remains pending.
+- Native integrated PTY terminal is implemented after maintainer dependency bootstrap. Windows automated tests pass; Linux remains unverified. Editor auxiliary windows remain unimplemented.
 - A5-R1 moves clone/fetch/pull/push into a cancellable, timed worker. UI progress is indeterminate; direct Git-child cancellation is implemented, but descendant credential-helper cancellation is not guaranteed.
 - PDFium now reads native bookmark outlines and follows physical page destinations. The synthetic runtime test passed. Rendering accounts for zoom/DPI, with bounded output and texture cache; thumbnails, continuous mode, internal links, selectable text, geometry search highlights, and active-render cancellation remain unimplemented.
-- Windows offline locked fmt, Clippy, workspace tests, Debug/Release builds, `git diff --check`, and the targeted PDFium test pass on the current checkout. Two runtime-dependent tests remain ignored by default; real rust-analyzer is blocked by a rustup shim. Linux and interactive GUI review are unverified. A6 has not started.
+- The maintainer accepted A5 with limitations. Windows offline gates passed at 55 tests, 2 runtime tests ignored; a separate historical count of 64 could not be reconciled from retained reports. Real rust-analyzer remains unavailable, Linux is unverified, and interactive GUI details remain subject to the maintainer's stated acceptance scope.
+
+## A7.1–A7.3 — implemented with limits
+
+- Provider-independent local AI contracts, Ollama and OpenAI-compatible adapters, model listing, batch embeddings, streaming generation, and cancellable semantic indexing are implemented.
+- SQLite exact-cosine vector storage is a separate sidecar with schema versioning, identity/dimension checks, stable labels, model/version/strategy keys, and retained inactive historical records.
+- FTS5 and vector results are fused with workspace and metadata filters; RAG packs reserve a heuristic context/output budget and validate or remove unknown citation markers.
+- A minimal docked AI pane supports provider configuration, explicit embedding indexing, questions, streamed answers, cancellation, and source navigation.
+- A7.4 and A7.5 are partial; see the current tracker entries. A8, automatic model installation, cloud credential UI, approximate vector indexes, and MCP are not started.
+
+## A6-R2 — stabilization (implemented with external checks pending)
+
+- Separated the source registry from catalog/discovery persistence, added versioned non-destructive migration, atomic writes with retained backups, collision checks, and stale-writer rejection.
+- Discovery now classifies and deduplicates candidates and only reports MISSING for sufficiently identified, in-scope technical publications. Explicit selection is required before batch acquisition/indexing.
+- Real official-portal coverage, production registry repair, and real-library audit remain pending maintainer execution.
+
+## A7.4 — retrieval and strict technical RAG (partial)
+
+- Added bounded subtopic retrieval, same-revision adjacent context, model digest/context-window observability, context inspection, readable navigable citations, and a stricter answer contract.
+- Identifier-valid citations do not establish semantic support. No verified source-backed technical evaluation set or real-model quality run was completed in this environment. Multi-turn history is bounded in memory only; persistence/export and semantic entailment checks remain open.
+
+## A6-R3 — PARTIAL
+- Added source resource-kind and logical-revision grouping, explicit exclusion/quarantine handling, safer artifact selection, path diagnostics, acquisition-state distinction, and local file/database/catalog/source reconciliation API.
+- Remaining: verify actual vendor portals and selected registration on the maintainer machine; implement full separated source-management views and taxonomy filters; exercise complete reconciliation against an isolated copy of the real library; improve revision comparison for non-numeric versions without inventing order.
+
+## A7.5 — PARTIAL
+- Added ASK/ANALYZE/EDIT mode controls, bounded opt-in open-file context, workspace-scoped persisted conversations and Markdown export, context inspection, and explicit hash-checked patch preview/application.
+- Remaining: structured workspace/module/diff/test/log context, richer conversation list/resume, semantic citation support evaluation, real Ollama quality run, and interactive maintainer acceptance. No A8 work started.

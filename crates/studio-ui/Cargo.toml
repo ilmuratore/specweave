@@ -17,6 +17,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 studio-app.workspace = true
+studio-ai.workspace = true
 studio-editor.workspace = true
 studio-terminal.workspace = true
 studio-workspace.workspace = true
