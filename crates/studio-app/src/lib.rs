@@ -10,9 +10,10 @@ pub mod catalog;
 pub mod sources;
 pub use catalog::{
     CandidateClassification, CandidateResourceKind, CatalogCandidate, CatalogConnector,
-    CatalogDefinition, CatalogDiscoveryReport, CatalogMatchStatus, CatalogRegistry, CoverageQuery,
-    CoverageReport, LogicalDocumentGroup, RevisionOrdering, build_coverage_report,
-    discover_catalog, group_logical_documents,
+    CatalogDefinition, CatalogDiscoveryEvent, CatalogDiscoveryPhase, CatalogDiscoveryReport,
+    CatalogDiscoveryTask, CatalogMatchStatus, CatalogRegistry, CoverageQuery, CoverageReport,
+    LogicalDocumentGroup, RevisionOrdering, build_coverage_report, discover_catalog,
+    group_logical_documents,
 };
 pub use sources::{
     AcquisitionEvent, AcquisitionPhase, AcquisitionPolicy, AcquisitionProgress, AcquisitionReport,
@@ -173,6 +174,55 @@ impl StudioApplication {
             offset += count;
         }
         discover_catalog(registry_path.as_ref(), catalog_id, &documents, policy)
+    }
+
+    /// Starts catalog discovery in an application-owned cancellable worker.
+    pub fn start_official_catalog_discovery(
+        registry_path: impl Into<PathBuf>,
+        catalog_id: impl Into<String>,
+        database_path: impl Into<PathBuf>,
+        policy: AcquisitionPolicy,
+    ) -> CatalogDiscoveryTask {
+        let registry_path = registry_path.into();
+        let catalog_id = catalog_id.into();
+        let database_path = database_path.into();
+        CatalogDiscoveryTask::start(move |cancellation, sender| {
+            let _ = sender.send(crate::CatalogDiscoveryEvent::Progress(
+                crate::CatalogDiscoveryPhase::LoadingLocalIndex,
+            ));
+            if cancellation.is_cancelled() {
+                return Err(SourceError::Cancelled.to_string());
+            }
+            let store = StudioStore::open_read_only(&database_path)
+                .map_err(|error| format!("database open failed: {error}"))?;
+            let mut documents = Vec::new();
+            let mut offset = 0;
+            loop {
+                if cancellation.is_cancelled() {
+                    return Err(SourceError::Cancelled.to_string());
+                }
+                let batch = store
+                    .list_documents(500, offset)
+                    .map_err(|error| format!("database query failed: {error}"))?;
+                let count = batch.len() as u64;
+                documents.extend(batch);
+                if count < 500 {
+                    break;
+                }
+                offset += count;
+            }
+            catalog::discover_catalog_with_cancellation(
+                &registry_path,
+                &catalog_id,
+                &documents,
+                &policy,
+                &cancellation,
+                |phase| {
+                    let _ = sender.send(crate::CatalogDiscoveryEvent::Progress(phase));
+                },
+            )
+            .map_err(|error| error.to_string())
+        })
     }
 
     /// Registers a discovered candidate for explicit manual acquisition. It never authorizes

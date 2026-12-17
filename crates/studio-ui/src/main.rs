@@ -13,10 +13,10 @@ use std::{
 };
 use studio_app::{
     AcquisitionEvent, AcquisitionPolicy, AcquisitionProgress, AcquisitionReport, AcquisitionTask,
-    CancellationToken, CatalogCandidate, CatalogDiscoveryReport, DEFAULT_MAX_TEXT_BYTES,
-    IndexOperationReport, IndexProgress, InventorySummary, MetadataProvenance, OfficialSource,
-    ScanConfig, SearchHit, SourceEvidence, SourceResourceKind, SourceScope, SourceStatus,
-    StudioApplication, WorkspaceStatus,
+    CancellationToken, CatalogCandidate, CatalogDiscoveryEvent, CatalogDiscoveryPhase,
+    CatalogDiscoveryTask, DEFAULT_MAX_TEXT_BYTES, IndexOperationReport, IndexProgress,
+    InventorySummary, MetadataProvenance, OfficialSource, ScanConfig, SearchHit, SourceEvidence,
+    SourceResourceKind, SourceScope, SourceStatus, StudioApplication, WorkspaceStatus,
 };
 use studio_editor::{DEFAULT_MAX_EDITOR_BYTES, EditorDocument, LineEnding};
 use studio_terminal::{
@@ -556,7 +556,7 @@ struct StudioState {
     source_filter_category: String,
     catalog_candidates: Vec<CatalogCandidate>,
     catalog_selected: BTreeMap<String, bool>,
-    catalog_discovery_receiver: Option<Receiver<Result<CatalogDiscoveryReport, String>>>,
+    catalog_discovery_task: Option<CatalogDiscoveryTask>,
     catalog_discovery_message: Option<String>,
     open_file_dialog: bool,
     open_file_path: String,
@@ -714,7 +714,7 @@ impl StudioApp {
                 source_filter_category: "__all__".into(),
                 catalog_candidates: Vec::new(),
                 catalog_selected: BTreeMap::new(),
-                catalog_discovery_receiver: None,
+                catalog_discovery_task: None,
                 catalog_discovery_message: None,
                 open_file_dialog: false,
                 open_file_path: String::new(),
@@ -1612,35 +1612,69 @@ impl StudioState {
     }
 
     fn poll_catalog_discovery(&mut self, context: &egui::Context) {
-        let Some(receiver) = &self.catalog_discovery_receiver else {
+        let Some(task) = &self.catalog_discovery_task else {
             return;
         };
-        match receiver.try_recv() {
-            Ok(Ok(report)) => {
-                self.catalog_discovery_message = Some(format!(
-                    "{}: {:?}; {} candidate(s). {}",
-                    report.catalog_id, report.status, report.candidates, report.detail
-                ));
-                if let Ok(candidates) = StudioApplication::discovered_catalog_candidates(
-                    &self.settings.catalog_registry_path,
-                ) {
-                    self.catalog_candidates = candidates;
+        let mut events = Vec::new();
+        loop {
+            match task.try_recv() {
+                Ok(event) => events.push(event),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    events.push(CatalogDiscoveryEvent::Completed(Err(
+                        "catalog discovery worker stopped unexpectedly".into(),
+                    )));
+                    break;
                 }
-                self.catalog_discovery_receiver = None;
-                context.request_repaint();
             }
-            Ok(Err(error)) => {
-                self.catalog_discovery_message = Some(format!("SOURCE_UNREACHABLE: {error}"));
-                self.catalog_discovery_receiver = None;
-                context.request_repaint();
+        }
+        let mut completed = false;
+        for event in events {
+            match event {
+                CatalogDiscoveryEvent::Progress(phase) => {
+                    if !task.is_cancelled() {
+                        self.catalog_discovery_message = Some(match phase {
+                            CatalogDiscoveryPhase::LoadingLocalIndex => {
+                                "Lettura dell’indice locale…".into()
+                            }
+                            CatalogDiscoveryPhase::FetchingCatalog => {
+                                "Consultazione del catalogo…".into()
+                            }
+                            CatalogDiscoveryPhase::RecordingCandidates => {
+                                "Registrazione dei candidati…".into()
+                            }
+                        });
+                    }
+                }
+                CatalogDiscoveryEvent::Completed(Ok(report)) => {
+                    self.catalog_discovery_message = Some(format!(
+                        "{}: {:?}; {} candidate(s). {}",
+                        report.catalog_id, report.status, report.candidates, report.detail
+                    ));
+                    if let Ok(candidates) = StudioApplication::discovered_catalog_candidates(
+                        &self.settings.catalog_registry_path,
+                    ) {
+                        self.catalog_candidates = candidates;
+                    }
+                    completed = true;
+                }
+                CatalogDiscoveryEvent::Completed(Err(error)) => {
+                    self.catalog_discovery_message =
+                        Some(format!("Discovery non completata: {error}"));
+                    completed = true;
+                }
             }
-            Err(TryRecvError::Disconnected) => {
-                self.catalog_discovery_message =
-                    Some("Catalog discovery worker stopped unexpectedly.".into());
-                self.catalog_discovery_receiver = None;
-                context.request_repaint();
-            }
-            Err(TryRecvError::Empty) => context.request_repaint_after(Duration::from_millis(100)),
+        }
+        if completed {
+            self.catalog_discovery_task = None;
+            context.request_repaint();
+        } else if task.is_finished() {
+            self.catalog_discovery_message =
+                Some("Catalog discovery worker finished without a completion event.".into());
+            self.catalog_discovery_task = None;
+            context.request_repaint();
+        } else {
+            context.request_repaint_after(Duration::from_millis(100));
         }
     }
 
@@ -3915,23 +3949,34 @@ impl StudioTabViewer<'_> {
                             ui.hyperlink_to(&selected.catalog_url, &selected.catalog_url);
                             if let Some(note) = &selected.access_note { ui.weak(note); }
                         }
-                        if ui.add_enabled(self.state.catalog_discovery_receiver.is_none(), egui::Button::new(if self.state.english { "Discover this catalog" } else { "Esplora questo catalogo" })).clicked() {
+                        if ui.add_enabled(self.state.catalog_discovery_task.is_none(), egui::Button::new(if self.state.english { "Discover this catalog" } else { "Esplora questo catalogo" })).clicked() {
                             let database_path = self.state.application.as_ref().and_then(|app| app.database_path().ok().map(Path::to_path_buf));
                             if let Some(database_path) = database_path {
                                 let registry_path = PathBuf::from(&self.state.settings.catalog_registry_path);
                                 let catalog_id = self.state.source_catalog_id.clone();
-                                let (sender, receiver) = mpsc::channel();
-                                self.state.catalog_discovery_receiver = Some(receiver);
+                                self.state.catalog_discovery_task = Some(StudioApplication::start_official_catalog_discovery(
+                                    registry_path,
+                                    catalog_id,
+                                    database_path,
+                                    AcquisitionPolicy::default(),
+                                ));
                                 self.state.catalog_discovery_message = Some("Discovery in corso…".into());
-                                thread::spawn(move || {
-                                    let result = StudioApplication::discover_official_catalog(&registry_path, &catalog_id, database_path, &AcquisitionPolicy::default()).map_err(|error| error.to_string());
-                                    let _ = sender.send(result);
-                                });
                             } else {
                                 self.state.catalog_discovery_message = Some("Collega un database Studio prima di confrontare la copertura locale.".into());
                             }
                         }
                         if let Some(message) = &self.state.catalog_discovery_message { ui.label(message); }
+                        if let Some(task) = &self.state.catalog_discovery_task
+                            && ui.small_button(if self.state.english {
+                                "Cancel discovery"
+                            } else {
+                                "Annulla discovery"
+                            }).clicked()
+                        {
+                            task.cancel();
+                            self.state.catalog_discovery_message =
+                                Some("Annullamento della discovery in corso…".into());
+                        }
                         if let Ok(reports) = StudioApplication::official_catalog_reports(&self.state.settings.catalog_registry_path) {
                             for report in reports.iter().rev().take(6) {
                                 ui.weak(format!("{} · {:?} · {} candidate(s) · {}", report.catalog_id, report.status, report.candidates, report.detail));
@@ -4313,6 +4358,8 @@ impl StudioTabViewer<'_> {
                     .clicked()
                 {
                     operation.cancel();
+                    self.state.source_message =
+                        Some("Annullamento dell’operazione in corso…".into());
                 }
                 if let Some(progress) = &self.state.source_progress {
                     let fraction = progress
