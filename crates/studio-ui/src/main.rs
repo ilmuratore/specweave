@@ -4480,11 +4480,10 @@ fn metric(ui: &mut egui::Ui, label: &str, value: String) {
 
 fn source_document_summary(
     group: &studio_app::RegisteredDocumentGroup,
-    indexed_documents: &[studio_app::DocumentMetadata],
+    matches: &[&studio_app::DocumentMetadata],
     library_root: &Path,
     local_lookup_available: bool,
 ) -> SourceDocumentSummary {
-    let matches = studio_app::match_registered_local_documents(group, indexed_documents);
     let indexed = !matches.is_empty();
     let identity_match_available = group.sources.iter().any(|source| {
         source
@@ -4849,22 +4848,29 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
             Vec::new()
         }
     };
+    let local_documents_by_group =
+        studio_app::match_registered_local_documents_by_group(&groups, &indexed_documents);
     let library_root = PathBuf::from(&state.settings.library_root);
     let mut visible_groups = groups
         .iter()
         .filter(|group| {
-            (state.source_filter_producer == "__all__"
-                || group.producer == state.source_filter_producer)
-                && (state.source_filter_category == "__all__"
-                    || group.category == state.source_filter_category)
-                && source_group_matches_search(group, &state.source_search)
+            source_group_matches_filters(
+                group,
+                &state.source_filter_producer,
+                &state.source_filter_category,
+                &state.source_search,
+            )
         })
         .map(|group| {
+            let local_matches = local_documents_by_group
+                .get(&group.identity)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
             (
                 group,
                 source_document_summary(
                     group,
-                    &indexed_documents,
+                    local_matches,
                     &library_root,
                     local_lookup_available,
                 ),
@@ -4979,8 +4985,9 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
         }
     });
     let page_size = 40usize;
-    let page_count = visible_groups.len().div_ceil(page_size).max(1);
-    state.source_page = state.source_page.min(page_count - 1);
+    let (page, page_count, page_start, page_end) =
+        source_page_window(visible_groups.len(), state.source_page, page_size);
+    state.source_page = page;
     ui.horizontal(|ui| {
         ui.label(format!(
             "{} logical document(s) · page {}/{} · max {} rows",
@@ -5008,11 +5015,11 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
     if visible_groups.is_empty() {
         ui.weak("No registered source documents match these filters.");
     }
-    let page_start = state.source_page * page_size;
-    let page_end = (page_start + page_size).min(visible_groups.len());
     for (group, summary) in &visible_groups[page_start..page_end] {
-        let local_documents =
-            studio_app::match_registered_local_documents(group, &indexed_documents);
+        let local_documents = local_documents_by_group
+            .get(&group.identity)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         let indexed = !local_documents.is_empty();
         let has_local_match_evidence = group.sources.iter().any(|source| {
             source
@@ -5310,6 +5317,30 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
     }
 }
 
+fn source_group_matches_filters(
+    group: &studio_app::RegisteredDocumentGroup,
+    producer: &str,
+    category: &str,
+    query: &str,
+) -> bool {
+    (producer == "__all__" || group.producer == producer)
+        && (category == "__all__" || group.category == category)
+        && source_group_matches_search(group, query)
+}
+
+fn source_page_window(
+    item_count: usize,
+    requested_page: usize,
+    page_size: usize,
+) -> (usize, usize, usize, usize) {
+    let page_size = page_size.max(1);
+    let page_count = item_count.div_ceil(page_size).max(1);
+    let page = requested_page.min(page_count - 1);
+    let start = page * page_size;
+    let end = (start + page_size).min(item_count);
+    (page, page_count, start, end)
+}
+
 fn local_integrity_summary(
     group: &studio_app::RegisteredDocumentGroup,
     local_hashes: &[&str],
@@ -5604,6 +5635,43 @@ fn terminal_egui_color(color: TerminalColor, default: egui::Color32) -> egui::Co
 #[cfg(test)]
 mod docking_tests {
     use super::*;
+
+    #[test]
+    fn source_filters_and_page_windows_keep_results_bounded_and_stable() {
+        let group = studio_app::RegisteredDocumentGroup {
+            identity: "publication:acme|doc-17".into(),
+            title: "Network Adapter Reference".into(),
+            producer: "Acme Systems".into(),
+            category: "Network".into(),
+            architecture: Some("x86_64".into()),
+            device_family: Some("Falcon".into()),
+            sources: Vec::new(),
+            revisions: Vec::new(),
+            alternate_urls: Vec::new(),
+            remote_revision: None,
+            remote_revision_verified: false,
+            revision_ordering: studio_app::RevisionOrdering::Unknown,
+        };
+        assert!(source_group_matches_filters(
+            &group,
+            "Acme Systems",
+            "Network",
+            "Falcon"
+        ));
+        assert!(!source_group_matches_filters(
+            &group,
+            "Other Vendor",
+            "Network",
+            "Falcon"
+        ));
+        assert!(!source_group_matches_filters(
+            &group, "__all__", "Storage", "Falcon"
+        ));
+        assert_eq!(source_page_window(0, 0, 40), (0, 1, 0, 0));
+        assert_eq!(source_page_window(101, 0, 40), (0, 3, 0, 40));
+        assert_eq!(source_page_window(101, 2, 40), (2, 3, 80, 101));
+        assert_eq!(source_page_window(101, 99, 40), (2, 3, 80, 101));
+    }
 
     #[test]
     fn source_state_filters_select_only_the_matching_document_state() {

@@ -1,11 +1,14 @@
 # Roadmap
 
-## C2 document and source lifecycle - implementation in review
-- PR #6 groups registered sources by logical document and retains revision history. PR #7 owns cancellable catalog discovery in `studio-app`.
-- Current C2 work adds searchable, sortable, paged source groups; category, producer and state filters; and explicit bounded checks with progress and per-source results. Source verification can be cancelled and its worker is joined on task close. Failures remain in the activity history for retry.
-- Download eligibility requires a direct valid HTTPS artifact URL and excludes HTML, quarantined and irrelevant records. Discovery candidates are explicitly labeled unverified. No automatic download is triggered.
-- Source-registry saves preserve unknown JSON fields recursively without changing the registered schema.
-- Remaining: quarantined revisions remain ineligible for retry, large-registry scaling needs validation, state/filter UI tests remain narrower than application tests, and interactive maintainer acceptance is pending. The C3 visual redesign is not part of this work.
+## C2 document/source lifecycle — merged; scale checked
+- PR #6 added logical source grouping and revision history; PR #7 moved catalog discovery behind a cancellable application task; PR #8 completed source lifecycle actions and persistence compatibility.
+- Synthetic Release measurements exposed quadratic scans in source/revision grouping and local document matching. Shared indexes reduced 50k-document runs from 19.073 s / 134.540 s to 0.256 s / 0.073 s respectively. The reproducible dataset, command, full 10k/50k results, and environment limits are recorded in `docs/development/active/C2-C3-WIREFRAMES.md`.
+- The library view now computes source matches once per group set and reuses them for document summaries and visible detail rows. Identity/hash matching semantics, revision history, ambiguous ordering, and per-source selection remain covered by regressions.
+- Interactive acceptance is still pending. No production library, registry, database, or portal was used in scale tests.
+
+## C3 — wireframes ready for maintainer review
+- Six static low-fidelity proposals cover workspace/editor, logical-document library, search/reader, assistant modes, official sources, and settings/accessibility. See `docs/development/active/C3-WIREFRAMES.html` and the accompanying acceptance notes in `docs/development/active/C2-C3-WIREFRAMES.md`.
+- Maintainer review is required before visual implementation. Focus order, 44 px controls, contrast, independent scaling, explicit error recovery, and `Verified` / `Unknown` / `Ambiguous` labels are included in the proposal.
 
 ## 0.1.0-alpha foundation
 - Rust workspace, local-first CLI, schema-versioned SQLite/FTS5 access, backup and integrity primitives.

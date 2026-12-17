@@ -131,6 +131,13 @@ pub fn group_registered_sources(
     sources: &[OfficialSource],
     revisions: &[SourceRevision],
 ) -> Vec<RegisteredDocumentGroup> {
+    let mut revisions_by_source = std::collections::HashMap::<&str, Vec<&SourceRevision>>::new();
+    for revision in revisions {
+        revisions_by_source
+            .entry(revision.source_id.as_str())
+            .or_default()
+            .push(revision);
+    }
     let mut groups = BTreeMap::<String, Vec<OfficialSource>>::new();
     for source in sources {
         let identity = if let (Some(producer), Some(document_id)) = (
@@ -168,9 +175,10 @@ pub fn group_registered_sources(
                 .iter()
                 .map(|source| source.id.as_str())
                 .collect::<std::collections::BTreeSet<_>>();
-            let mut retained_revisions = revisions
+            let mut retained_revisions = source_ids
                 .iter()
-                .filter(|revision| source_ids.contains(revision.source_id.as_str()))
+                .filter_map(|source_id| revisions_by_source.get(source_id))
+                .flat_map(|source_revisions| source_revisions.iter().copied())
                 .cloned()
                 .collect::<Vec<_>>();
             retained_revisions.sort_by(|left, right| {
@@ -309,6 +317,66 @@ pub fn match_registered_local_documents<'a>(
     matches.sort_by(|left, right| left.path.cmp(&right.path));
     matches.dedup_by(|left, right| left.path == right.path);
     matches
+}
+
+/// Matches local indexed documents for all logical groups using shared publication-ID and hash
+/// indexes, avoiding a full local-document scan for every group in the library view.
+pub fn match_registered_local_documents_by_group<'a>(
+    groups: &[RegisteredDocumentGroup],
+    indexed: &'a [crate::DocumentMetadata],
+) -> BTreeMap<String, Vec<&'a crate::DocumentMetadata>> {
+    let mut by_publication_id = std::collections::HashMap::<&str, Vec<usize>>::new();
+    let mut by_hash = std::collections::HashMap::<&str, Vec<usize>>::new();
+    for (index, document) in indexed.iter().enumerate() {
+        if let Some(publication_id) = document.publication_id.as_deref() {
+            by_publication_id
+                .entry(publication_id)
+                .or_default()
+                .push(index);
+        }
+        if let Some(hash) = document.sha256.as_deref() {
+            by_hash.entry(hash).or_default().push(index);
+        }
+    }
+
+    groups
+        .iter()
+        .map(|group| {
+            let mut matching_indices = std::collections::BTreeSet::new();
+            for source in &group.sources {
+                if let Some(publication_id) = source.document_id.as_deref()
+                    && let Some(documents) = by_publication_id.get(publication_id)
+                {
+                    matching_indices.extend(documents.iter().copied());
+                }
+            }
+            for hash in group
+                .revisions
+                .iter()
+                .map(|revision| revision.sha256.as_str())
+                .chain(
+                    group
+                        .sources
+                        .iter()
+                        .filter_map(|source| source.sha256.as_deref()),
+                )
+                .filter(|hash| {
+                    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+            {
+                if let Some(documents) = by_hash.get(hash) {
+                    matching_indices.extend(documents.iter().copied());
+                }
+            }
+            let mut matches = matching_indices
+                .into_iter()
+                .map(|index| &indexed[index])
+                .collect::<Vec<_>>();
+            matches.sort_by(|left, right| left.path.cmp(&right.path));
+            matches.dedup_by(|left, right| left.path == right.path);
+            (group.identity.clone(), matches)
+        })
+        .collect()
 }
 
 impl OfficialSource {
@@ -1584,6 +1652,191 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["by-hash.pdf", "by-id.pdf"]
         );
+    }
+
+    fn scale_fixture(
+        logical_documents: usize,
+    ) -> (
+        Vec<OfficialSource>,
+        Vec<SourceRevision>,
+        Vec<crate::DocumentMetadata>,
+    ) {
+        let producers = [
+            "Acme Systems",
+            "Northstar Silicon",
+            "Vector Devices",
+            "Orion Labs",
+            "Pioneer Components",
+            "Summit Hardware",
+            "BluePeak Tech",
+            "Redwood Logic",
+            "Aster Micro",
+            "Cobalt Group",
+            "Nova Compute",
+            "Meridian Electronics",
+        ];
+        let categories = [
+            "CPU", "Chipset", "Network", "Storage", "Graphics", "Platform",
+        ];
+        let mut sources = Vec::with_capacity(logical_documents * 2);
+        let mut revisions = Vec::with_capacity(logical_documents / 2);
+        let mut indexed = Vec::with_capacity(logical_documents);
+        for index in 0..logical_documents {
+            let id = format!("source-{index:05}-r2");
+            let document_id = format!("DOC-{index:05}");
+            let producer = producers[index % producers.len()];
+            let category = categories[(index / 3) % categories.len()];
+            let title = format!("{} {} Technical Reference", producer, index % 1200);
+            let mut current = record();
+            current.id = id.clone();
+            current.producer = producer.into();
+            current.category = category.into();
+            current.architecture = if index % 3 == 0 { "x86_64" } else { "arm64" }.into();
+            current.device_family = Some(format!("Family {}", index % 48));
+            current.document_title = Some(title.clone());
+            current.document_id = Some(document_id.clone());
+            current.revision = Some("2".into());
+            current.publication_url = format!("https://docs.example.invalid/{document_id}");
+            current.download_url =
+                Some(format!("https://cdn.example.invalid/{document_id}-r2.pdf"));
+            current.update_status = if index % 4 == 0 {
+                SourceStatus::Verified
+            } else {
+                SourceStatus::Unverified
+            };
+            if index % 4 == 0 {
+                current
+                    .metadata_provenance
+                    .insert("revision".into(), MetadataProvenance::SourceAttested);
+            }
+            sources.push(current.clone());
+
+            if index % 5 == 0 {
+                let mut older = current.clone();
+                older.id = format!("source-{index:05}-r1");
+                older.revision = Some("1".into());
+                older.publication_url = format!("https://archive.example.invalid/{document_id}");
+                older.download_url =
+                    Some(format!("https://cdn.example.invalid/{document_id}-r1.pdf"));
+                older.update_status = SourceStatus::Unverified;
+                sources.push(older.clone());
+                let mut historical = revision(&older.id, "1", 'a');
+                historical.active = false;
+                historical.sha256 = format!("{:064x}", index + 100_000);
+                revisions.push(historical);
+            }
+            let mut active = revision(&id, "2", 'b');
+            active.active = true;
+            let hash = format!("{index:064x}");
+            active.sha256 = hash.clone();
+            revisions.push(active);
+            indexed.push(crate::DocumentMetadata {
+                id: format!("indexed-{index:05}"),
+                path: format!("library/{category}/{document_id}.pdf"),
+                name: format!("{document_id}.pdf"),
+                format: Some("pdf".into()),
+                size_bytes: Some(64 * 1024),
+                sha256: Some(hash),
+                source_type: Some("SOURCE_DOCUMENT".into()),
+                title,
+                producer: producer.into(),
+                publication_id: Some(document_id),
+                revision: Some("2".into()),
+                published: None,
+                architecture: Some("x86_64".into()),
+                family: Some(format!("Family {}", index % 48)),
+                doc_type: Some(category.into()),
+                license: None,
+                restrictions: None,
+                status: None,
+                metadata_json: None,
+            });
+        }
+        (sources, revisions, indexed)
+    }
+
+    #[test]
+    #[ignore = "manual Release scale benchmark; set SPECWEAVE_SCALE_COUNTS=10000,50000"]
+    fn benchmark_registered_library_grouping_and_matching_release() {
+        let counts =
+            std::env::var("SPECWEAVE_SCALE_COUNTS").unwrap_or_else(|_| "10000,50000".into());
+        for count in counts
+            .split(',')
+            .filter_map(|value| value.trim().parse::<usize>().ok())
+        {
+            let (sources, revisions, indexed) = scale_fixture(count);
+            let grouping_started = std::time::Instant::now();
+            let groups = group_registered_sources(&sources, &revisions);
+            let grouping_elapsed = grouping_started.elapsed();
+            let matching_started = std::time::Instant::now();
+            let matched = match_registered_local_documents_by_group(&groups, &indexed)
+                .values()
+                .map(Vec::len)
+                .sum::<usize>();
+            let matching_elapsed = matching_started.elapsed();
+            println!(
+                "scale logical={count} sources={} revisions={} indexed={} groups={} matched={} grouping_ms={} indexed_match_ms={}",
+                sources.len(),
+                revisions.len(),
+                indexed.len(),
+                groups.len(),
+                matched,
+                grouping_elapsed.as_millis(),
+                matching_elapsed.as_millis()
+            );
+            assert_eq!(groups.len(), count);
+            assert_eq!(matched, count);
+        }
+    }
+
+    #[test]
+    fn indexed_group_matcher_matches_reference_results_for_large_library() {
+        let (sources, revisions, indexed) = scale_fixture(10_000);
+        let groups = group_registered_sources(&sources, &revisions);
+        let batch = match_registered_local_documents_by_group(&groups, &indexed);
+        assert_eq!(groups.len(), 10_000);
+        assert_eq!(batch.len(), groups.len());
+        for group in &groups {
+            let expected = match_registered_local_documents(group, &indexed)
+                .into_iter()
+                .map(|document| document.path.as_str())
+                .collect::<Vec<_>>();
+            let actual = batch[&group.identity]
+                .iter()
+                .map(|document| document.path.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected, "{}", group.identity);
+        }
+        let historical = groups
+            .iter()
+            .find(|group| group.identity.ends_with("doc-00000"))
+            .expect("synthetic document group exists");
+        assert_eq!(historical.sources.len(), 2);
+        assert_eq!(historical.revisions.len(), 2);
+        assert_eq!(historical.alternate_urls.len(), 4);
+    }
+
+    #[test]
+    fn grouped_history_with_incomparable_revisions_never_selects_a_remote_latest() {
+        let mut first = record();
+        first.document_id = Some("DOC-AMBIGUOUS".into());
+        first.document_title = Some("Synthetic reference".into());
+        first.revision = Some("Rev-A".into());
+        let mut second = first.clone();
+        second.id = "vendor-doc-rev-b".into();
+        second.revision = Some("2026-03".into());
+        second.publication_url = "https://vendor.invalid/archive".into();
+        second.download_url = Some("https://cdn.vendor.invalid/archive.pdf".into());
+        let groups =
+            group_registered_sources(&[first, second], &[revision("vendor-doc-1", "1", 'a')]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(
+            groups[0].revision_ordering,
+            crate::RevisionOrdering::Ambiguous
+        );
+        assert_eq!(groups[0].remote_revision, None);
+        assert_eq!(groups[0].revisions.len(), 1);
+        assert_eq!(groups[0].alternate_urls.len(), 4);
     }
 
     #[test]
