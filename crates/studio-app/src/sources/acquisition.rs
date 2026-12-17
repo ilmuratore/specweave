@@ -183,9 +183,7 @@ impl AcquisitionTask {
 impl Drop for AcquisitionTask {
     fn drop(&mut self) {
         self.cancellation.cancel();
-        if let Some(worker) = self.worker.take()
-            && worker.is_finished()
-        {
+        if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
     }
@@ -1347,7 +1345,11 @@ pub(crate) fn fetch_catalog_page(
     url: &str,
     allowed_domains: &[String],
     policy: &AcquisitionPolicy,
+    cancellation: &CancellationToken,
 ) -> Result<(u16, String, String), SourceError> {
+    if cancellation.is_cancelled() {
+        return Err(SourceError::Cancelled);
+    }
     policy.validate()?;
     let placeholder = OfficialSource {
         id: "catalog-discovery".into(),
@@ -1389,6 +1391,9 @@ pub(crate) fn fetch_catalog_page(
         0,
         Some(allowed_domains),
     )?;
+    if cancellation.is_cancelled() {
+        return Err(SourceError::Cancelled);
+    }
     let status = response.status().as_u16();
     let content_type = response
         .headers()
@@ -1411,7 +1416,21 @@ pub(crate) fn fetch_catalog_page(
         return Err(SourceError::TooLarge(4 * 1024 * 1024));
     }
     let mut bytes = Vec::new();
-    response.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    let mut response = response.take(4 * 1024 * 1024 + 1);
+    let mut chunk = [0; 16 * 1024];
+    loop {
+        if cancellation.is_cancelled() {
+            return Err(SourceError::Cancelled);
+        }
+        let count = response.read(&mut chunk)?;
+        if count == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+        if bytes.len() > 4 * 1024 * 1024 {
+            return Err(SourceError::TooLarge(4 * 1024 * 1024));
+        }
+    }
     if bytes.len() > 4 * 1024 * 1024 {
         return Err(SourceError::TooLarge(4 * 1024 * 1024));
     }
@@ -1868,6 +1887,62 @@ fn now_unix() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acquisition_task_delivers_progress_and_terminal_results() {
+        let task = start_task(|_, sender| {
+            sender
+                .send(AcquisitionEvent::Progress(AcquisitionProgress {
+                    source_id: "synthetic-source".into(),
+                    downloaded_bytes: 4,
+                    total_bytes: Some(4),
+                    resumed_from_bytes: 0,
+                    phase: AcquisitionPhase::Indexing,
+                }))
+                .unwrap();
+            Ok(AcquisitionReport {
+                source_id: "synthetic-source".into(),
+                status: SourceStatus::Verified,
+                sha256: Some("a".repeat(64)),
+                relative_path: Some("fixture/synthetic.pdf".into()),
+                bytes: 4,
+                resumed_from_bytes: 0,
+                detail: "synthetic completion".into(),
+            })
+        });
+        assert!(matches!(
+            task.receiver.recv_timeout(Duration::from_secs(2)).unwrap(),
+            AcquisitionEvent::Progress(AcquisitionProgress {
+                phase: AcquisitionPhase::Indexing,
+                ..
+            })
+        ));
+        assert!(matches!(
+            task.receiver.recv_timeout(Duration::from_secs(2)).unwrap(),
+            AcquisitionEvent::Completed(Ok(AcquisitionReport { .. }))
+        ));
+
+        let task = start_task(|_, _| Err("synthetic acquisition error".into()));
+        assert_eq!(
+            task.receiver.recv_timeout(Duration::from_secs(2)).unwrap(),
+            AcquisitionEvent::Completed(Err("synthetic acquisition error".into()))
+        );
+    }
+
+    #[test]
+    fn acquisition_task_drop_cancels_and_joins_running_worker() {
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_stopped = stopped.clone();
+        let task = start_task(move |cancellation, _| {
+            while !cancellation.is_cancelled() {
+                thread::sleep(Duration::from_millis(2));
+            }
+            worker_stopped.store(true, std::sync::atomic::Ordering::Release);
+            Err("cancelled fixture".into())
+        });
+        drop(task);
+        assert!(stopped.load(std::sync::atomic::Ordering::Acquire));
+    }
 
     #[test]
     fn catalog_redirects_are_limited_to_configured_official_domains() {

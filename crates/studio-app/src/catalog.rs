@@ -5,15 +5,97 @@
 
 use crate::sources::acquisition::fetch_catalog_page;
 use crate::sources::{read_persisted_json, registry_error, write_persisted_json};
-use crate::{AcquisitionPolicy, DocumentMetadata, MetadataProvenance, SourceError};
+use crate::{
+    AcquisitionPolicy, CancellationToken, DocumentMetadata, MetadataProvenance, SourceError,
+};
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, TryRecvError},
+    thread::{self, JoinHandle},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogDiscoveryPhase {
+    LoadingLocalIndex,
+    FetchingCatalog,
+    RecordingCandidates,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatalogDiscoveryEvent {
+    Progress(CatalogDiscoveryPhase),
+    Completed(Result<CatalogDiscoveryReport, String>),
+}
+
+/// Owns the discovery worker; dropping the handle requests cancellation and joins it.
+pub struct CatalogDiscoveryTask {
+    receiver: Receiver<CatalogDiscoveryEvent>,
+    cancellation: CancellationToken,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl CatalogDiscoveryTask {
+    pub fn cancel(&self) {
+        self.cancellation.cancel();
+    }
+
+    pub fn try_recv(&self) -> Result<CatalogDiscoveryEvent, TryRecvError> {
+        self.receiver.try_recv()
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.worker.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancellation.is_cancelled()
+    }
+
+    pub(crate) fn start(
+        operation: impl FnOnce(
+            CancellationToken,
+            &mpsc::Sender<CatalogDiscoveryEvent>,
+        ) -> Result<CatalogDiscoveryReport, String>
+        + Send
+        + 'static,
+    ) -> Self {
+        let cancellation = CancellationToken::default();
+        let worker_cancellation = cancellation.clone();
+        let (sender, receiver) = mpsc::channel();
+        let completion_sender = sender.clone();
+        let worker = thread::Builder::new()
+            .name("specweave-catalog-discovery".into())
+            .spawn(move || {
+                let result = operation(worker_cancellation, &sender);
+                let _ = sender.send(CatalogDiscoveryEvent::Completed(result));
+            })
+            .ok();
+        if worker.is_none() {
+            let _ = completion_sender.send(CatalogDiscoveryEvent::Completed(Err(
+                "could not start catalog discovery worker".into(),
+            )));
+        }
+        Self {
+            receiver,
+            cancellation,
+            worker,
+        }
+    }
+}
+
+impl Drop for CatalogDiscoveryTask {
+    fn drop(&mut self) {
+        self.cancellation.cancel();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -435,6 +517,27 @@ pub fn discover_catalog(
     local_documents: &[DocumentMetadata],
     policy: &AcquisitionPolicy,
 ) -> Result<CatalogDiscoveryReport, SourceError> {
+    discover_catalog_with_cancellation(
+        registry_path,
+        catalog_id,
+        local_documents,
+        policy,
+        &CancellationToken::default(),
+        |_| {},
+    )
+}
+
+pub(crate) fn discover_catalog_with_cancellation(
+    registry_path: &Path,
+    catalog_id: &str,
+    local_documents: &[DocumentMetadata],
+    policy: &AcquisitionPolicy,
+    cancellation: &CancellationToken,
+    mut progress: impl FnMut(CatalogDiscoveryPhase),
+) -> Result<CatalogDiscoveryReport, SourceError> {
+    if cancellation.is_cancelled() {
+        return Err(SourceError::Cancelled);
+    }
     let mut registry = CatalogRegistry::open(registry_path)?;
     let catalog = registry
         .catalogs()
@@ -443,21 +546,32 @@ pub fn discover_catalog(
         .cloned()
         .ok_or(SourceError::SourceNotFound)?;
     let checked_at = now_unix();
-    let (http_status, content_type, body) =
-        match fetch_catalog_page(&catalog.catalog_url, &catalog.allowed_domains, policy) {
-            Ok(response) => response,
-            Err(error) => {
-                let report = CatalogDiscoveryReport {
-                    catalog_id: catalog.id,
-                    status: CatalogMatchStatus::SourceUnreachable,
-                    checked_at_unix: checked_at,
-                    candidates: 0,
-                    detail: error.to_string(),
-                };
-                registry.record_discovery(report.clone(), Vec::new())?;
-                return Ok(report);
+    progress(CatalogDiscoveryPhase::FetchingCatalog);
+    let (http_status, content_type, body) = match fetch_catalog_page(
+        &catalog.catalog_url,
+        &catalog.allowed_domains,
+        policy,
+        cancellation,
+    ) {
+        Ok(response) => response,
+        Err(error) => {
+            if cancellation.is_cancelled() || error == SourceError::Cancelled {
+                return Err(SourceError::Cancelled);
             }
-        };
+            let report = CatalogDiscoveryReport {
+                catalog_id: catalog.id,
+                status: CatalogMatchStatus::SourceUnreachable,
+                checked_at_unix: checked_at,
+                candidates: 0,
+                detail: error.to_string(),
+            };
+            registry.record_discovery(report.clone(), Vec::new())?;
+            return Ok(report);
+        }
+    };
+    if cancellation.is_cancelled() {
+        return Err(SourceError::Cancelled);
+    }
     if http_status == 401 || http_status == 403 {
         let report = CatalogDiscoveryReport {
             catalog_id: catalog.id,
@@ -522,6 +636,10 @@ pub fn discover_catalog(
             parsed.len()
         ),
     };
+    if cancellation.is_cancelled() {
+        return Err(SourceError::Cancelled);
+    }
+    progress(CatalogDiscoveryPhase::RecordingCandidates);
     registry.record_discovery(report.clone(), parsed)?;
     Ok(report)
 }
@@ -1616,7 +1734,131 @@ fn default_catalogs() -> Vec<CatalogDefinition> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+
+    fn wait_for_completion(task: &CatalogDiscoveryTask) -> CatalogDiscoveryEvent {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match task.try_recv() {
+                Ok(event @ CatalogDiscoveryEvent::Completed(_)) => return event,
+                Ok(_) | Err(TryRecvError::Empty) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                Err(TryRecvError::Disconnected) => panic!("task disconnected before completion"),
+                other => panic!("task timed out: {other:?}"),
+            }
+        }
+    }
+
+    fn wait_for_event(task: &CatalogDiscoveryTask) -> CatalogDiscoveryEvent {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match task.try_recv() {
+                Ok(event) => return event,
+                Err(TryRecvError::Empty) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                Err(TryRecvError::Disconnected) => panic!("task disconnected before event"),
+                other => panic!("task timed out: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn catalog_task_reports_progress_and_completion_or_error() {
+        let report = || CatalogDiscoveryReport {
+            catalog_id: "synthetic".into(),
+            status: CatalogMatchStatus::Unverified,
+            checked_at_unix: 1,
+            candidates: 2,
+            detail: "synthetic fixture".into(),
+        };
+        let success = CatalogDiscoveryTask::start(move |_, sender| {
+            sender
+                .send(CatalogDiscoveryEvent::Progress(
+                    CatalogDiscoveryPhase::LoadingLocalIndex,
+                ))
+                .unwrap();
+            sender
+                .send(CatalogDiscoveryEvent::Progress(
+                    CatalogDiscoveryPhase::FetchingCatalog,
+                ))
+                .unwrap();
+            Ok(report())
+        });
+        assert_eq!(
+            wait_for_event(&success),
+            CatalogDiscoveryEvent::Progress(CatalogDiscoveryPhase::LoadingLocalIndex)
+        );
+        assert_eq!(
+            wait_for_event(&success),
+            CatalogDiscoveryEvent::Progress(CatalogDiscoveryPhase::FetchingCatalog)
+        );
+        assert_eq!(
+            wait_for_completion(&success),
+            CatalogDiscoveryEvent::Completed(Ok(report()))
+        );
+
+        let failure = CatalogDiscoveryTask::start(|_, _| Err("synthetic failure".into()));
+        assert_eq!(
+            wait_for_completion(&failure),
+            CatalogDiscoveryEvent::Completed(Err("synthetic failure".into()))
+        );
+    }
+
+    #[test]
+    fn catalog_task_propagates_cancel_and_drop_joins_worker() {
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_stopped = stopped.clone();
+        let task = CatalogDiscoveryTask::start(move |cancellation, sender| {
+            sender
+                .send(CatalogDiscoveryEvent::Progress(
+                    CatalogDiscoveryPhase::FetchingCatalog,
+                ))
+                .unwrap();
+            while !cancellation.is_cancelled() {
+                thread::sleep(Duration::from_millis(2));
+            }
+            worker_stopped.store(true, std::sync::atomic::Ordering::Release);
+            Err(SourceError::Cancelled.to_string())
+        });
+        assert_eq!(
+            wait_for_event(&task),
+            CatalogDiscoveryEvent::Progress(CatalogDiscoveryPhase::FetchingCatalog)
+        );
+        task.cancel();
+        assert_eq!(
+            wait_for_completion(&task),
+            CatalogDiscoveryEvent::Completed(Err(SourceError::Cancelled.to_string()))
+        );
+        drop(task);
+        assert!(stopped.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn cancelled_discovery_stops_before_registry_or_network_access() {
+        let root = std::env::temp_dir().join(format!(
+            "specweave-catalog-cancel-{}-{}",
+            std::process::id(),
+            now_unix()
+        ));
+        let cancellation = CancellationToken::default();
+        cancellation.cancel();
+        let error = discover_catalog_with_cancellation(
+            &root,
+            "synthetic",
+            &[],
+            &AcquisitionPolicy::default(),
+            &cancellation,
+            |_| panic!("cancelled discovery must not report progress"),
+        )
+        .unwrap_err();
+        assert_eq!(error, SourceError::Cancelled);
+        assert!(!root.exists());
+    }
 
     fn catalog() -> CatalogDefinition {
         CatalogDefinition {
