@@ -9,14 +9,15 @@ use std::{
     sync::Arc,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use studio_app::{
     AcquisitionEvent, AcquisitionPolicy, AcquisitionProgress, AcquisitionReport, AcquisitionTask,
     CancellationToken, CatalogCandidate, CatalogDiscoveryEvent, CatalogDiscoveryPhase,
     CatalogDiscoveryTask, DEFAULT_MAX_TEXT_BYTES, IndexOperationReport, IndexProgress,
     InventorySummary, MetadataProvenance, OfficialSource, ScanConfig, SearchHit, SourceEvidence,
-    SourceResourceKind, SourceScope, SourceStatus, StudioApplication, WorkspaceStatus,
+    SourceRegistrySnapshot, SourceResourceKind, SourceScope, SourceStatus, StudioApplication,
+    WorkspaceStatus,
 };
 use studio_editor::{DEFAULT_MAX_EDITOR_BYTES, EditorDocument, LineEnding};
 use studio_terminal::{
@@ -30,10 +31,12 @@ use syntect::{
 };
 mod ai_panel;
 mod menu_bar;
+mod navigation;
 mod pdf_reader;
 mod settings_panel;
 mod workspace_tree;
 use menu_bar::MenuAction;
+use navigation::Pane;
 use pdf_reader::{MAX_PAGE_WIDTH, PdfOutlineEntry, PdfRenderService, RenderEvent};
 use studio_workspace::{GitRemoteAction, GitRemoteTask, GitTaskEvent};
 use workspace_tree::{TreeAction, WorkspaceTree};
@@ -66,87 +69,6 @@ fn main() -> eframe::Result {
         options,
         Box::new(|context| Ok(Box::new(StudioApp::new(context)))),
     )
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-enum Pane {
-    Dashboard,
-    Library,
-    Search,
-    Reader,
-    Archives,
-    Workspace,
-    Editor,
-    Tasks,
-    Settings,
-    Sources,
-    VersionControl,
-    Ai,
-}
-
-impl Pane {
-    const ALL: [Self; 12] = [
-        Self::Dashboard,
-        Self::Library,
-        Self::Search,
-        Self::Reader,
-        Self::Archives,
-        Self::Workspace,
-        Self::Editor,
-        Self::Tasks,
-        Self::Settings,
-        Self::Sources,
-        Self::VersionControl,
-        Self::Ai,
-    ];
-    const DEFAULT_LAYOUT: [Self; 1] = [Self::Editor];
-
-    fn title(self, english: bool) -> &'static str {
-        match (self, english) {
-            (Self::Dashboard, false) => "Panoramica",
-            (Self::Library, false) => "Biblioteca",
-            (Self::Search, false) => "Ricerca",
-            (Self::Reader, false) => "Lettore",
-            (Self::Archives, false) => "Archivi",
-            (Self::Workspace, false) => "Workspace",
-            (Self::Editor, false) => "Editor",
-            (Self::Tasks, false) => "Attivita",
-            (Self::Settings, false) => "Impostazioni",
-            (Self::Sources, false) => "Fonti ufficiali",
-            (Self::VersionControl, false) => "Controllo versione",
-            (Self::Ai, false) => "IA",
-            (Self::Dashboard, true) => "Dashboard",
-            (Self::Library, true) => "Library",
-            (Self::Search, true) => "Search",
-            (Self::Reader, true) => "Reader",
-            (Self::Archives, true) => "Archives",
-            (Self::Workspace, true) => "Workspace",
-            (Self::Editor, true) => "Editor",
-            (Self::Tasks, true) => "Tasks",
-            (Self::Settings, true) => "Settings",
-            (Self::Sources, true) => "Sources",
-            (Self::VersionControl, true) => "Version Control",
-            (Self::Ai, true) => "AI",
-        }
-    }
-
-    fn from_id(id: &str) -> Option<Self> {
-        Some(match id {
-            "Dashboard" => Self::Dashboard,
-            "Library" => Self::Library,
-            "Search" => Self::Search,
-            "Reader" => Self::Reader,
-            "Archives" => Self::Archives,
-            "Workspace" => Self::Workspace,
-            "Editor" => Self::Editor,
-            "Tasks" => Self::Tasks,
-            "Settings" => Self::Settings,
-            "Sources" => Self::Sources,
-            "VersionControl" => Self::VersionControl,
-            "Ai" => Self::Ai,
-            _ => return None,
-        })
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +111,8 @@ struct UserSettings {
     reader_font_size: u16,
     #[serde(default)]
     high_contrast: bool,
+    #[serde(default)]
+    large_controls: bool,
     #[serde(default = "default_pdfium_path")]
     pdfium_path: String,
     #[serde(default = "default_pdf_zoom")]
@@ -309,6 +233,7 @@ impl Default for UserSettings {
             editor_font_size: default_editor_font_size(),
             reader_font_size: default_reader_font_size(),
             high_contrast: false,
+            large_controls: false,
             pdfium_path: default_pdfium_path(),
             pdf_zoom: default_pdf_zoom(),
             pdf_last_pages: BTreeMap::new(),
@@ -528,6 +453,40 @@ struct SourceDocumentSummary {
     update_label: String,
 }
 
+struct SourceRegistryView {
+    snapshot: SourceRegistrySnapshot,
+    summaries: Vec<SourceDocumentSummary>,
+    local_lookup_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SourceRegistryViewKey {
+    registry_path: PathBuf,
+    database_path: PathBuf,
+    library_path: PathBuf,
+}
+
+struct SourceRegistryViewCache {
+    key: SourceRegistryViewKey,
+    result: Result<Arc<SourceRegistryView>, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SourceFilterKey {
+    producer: String,
+    category: String,
+    query: String,
+    status: SourceDocumentFilter,
+    sort: SourceDocumentSort,
+}
+
+struct SourceFilteredRows {
+    key: SourceFilterKey,
+    group_indices: Arc<[usize]>,
+    source_ids: Arc<[String]>,
+    library_source_ids: Arc<[String]>,
+}
+
 struct StudioApp {
     state: StudioState,
     dock: DockState<Pane>,
@@ -584,9 +543,13 @@ struct StudioState {
     source_message: Option<String>,
     source_operation: Option<AcquisitionTask>,
     source_monitor: Option<AcquisitionTask>,
+    source_monitor_due: Option<Instant>,
+    source_monitor_interval_hours: u16,
     source_progress: Option<AcquisitionProgress>,
     source_report: Option<AcquisitionReport>,
     source_operation_error: Option<String>,
+    source_registry_view: Option<SourceRegistryViewCache>,
+    source_filtered_rows: Option<SourceFilteredRows>,
     source_catalog_id: String,
     source_filter_producer: String,
     source_filter_category: String,
@@ -642,7 +605,6 @@ struct StudioState {
     terminal_manager: TerminalManager,
     terminal_shells: Vec<ShellProfile>,
     terminal_shell_index: usize,
-    terminal_visible: bool,
     terminal_selected: Option<TerminalSessionId>,
     terminal_input: String,
     terminal_history: Vec<String>,
@@ -747,9 +709,13 @@ impl StudioApp {
                 source_message: None,
                 source_operation: None,
                 source_monitor: None,
+                source_monitor_due: None,
+                source_monitor_interval_hours: 0,
                 source_progress: None,
                 source_report: None,
                 source_operation_error: None,
+                source_registry_view: None,
+                source_filtered_rows: None,
                 source_catalog_id: "intel-cpu".into(),
                 source_filter_producer: "__all__".into(),
                 source_filter_category: "__all__".into(),
@@ -805,7 +771,6 @@ impl StudioApp {
                 terminal_manager: TerminalManager::default(),
                 terminal_shells: discover_shells(),
                 terminal_shell_index: 0,
-                terminal_visible: false,
                 terminal_selected: None,
                 terminal_input: String::new(),
                 terminal_history: Vec::new(),
@@ -942,10 +907,11 @@ impl StudioApp {
             }
             MenuAction::RefreshExplorer => self.state.refresh_tree(),
             MenuAction::IndexWorkspace => self.state.start_workspace_index(),
-            MenuAction::TerminalNew => self.state.start_terminal(),
-            MenuAction::TerminalToggle => {
-                self.state.terminal_visible = !self.state.terminal_visible
+            MenuAction::TerminalNew => {
+                self.state.start_terminal();
+                self.nav(Pane::Terminal);
             }
+            MenuAction::TerminalToggle => self.nav(Pane::Terminal),
             MenuAction::About => self.state.about_dialog = true,
             MenuAction::Pane(id) => {
                 if let Some(pane) = Pane::from_id(id) {
@@ -1050,6 +1016,10 @@ fn nonempty_option(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
+fn source_monitor_due(now: Instant, interval_hours: u16) -> Option<Instant> {
+    (interval_hours > 0).then(|| now + Duration::from_secs(u64::from(interval_hours) * 60 * 60))
+}
+
 fn configured_extensions(value: &str) -> Vec<String> {
     value
         .split(',')
@@ -1060,6 +1030,92 @@ fn configured_extensions(value: &str) -> Vec<String> {
 }
 
 impl StudioState {
+    fn ensure_source_registry_view(&mut self, force: bool) {
+        let key = SourceRegistryViewKey {
+            registry_path: PathBuf::from(&self.settings.source_registry_path),
+            database_path: PathBuf::from(&self.settings.database_path),
+            library_path: PathBuf::from(&self.settings.library_root),
+        };
+        let is_current = self
+            .source_registry_view
+            .as_ref()
+            .is_some_and(|cached| cached.key == key);
+        if !force && is_current {
+            return;
+        }
+        self.source_filtered_rows = None;
+        let view = StudioApplication::source_registry_snapshot(&key.registry_path)
+            .map_err(|error| error.to_string())
+            .map(|snapshot| {
+                let local_lookup = self.application.as_ref().map(|application| {
+                    application.local_documents_for_source_groups(&snapshot.groups)
+                });
+                let (indexed, available, error) = match local_lookup {
+                    Some(Ok(documents)) => (documents, true, None),
+                    Some(Err(error)) => (Vec::new(), false, Some(error.to_string())),
+                    None => (Vec::new(), false, Some("database is not connected".into())),
+                };
+                let matches = studio_app::match_registered_local_documents_by_group(
+                    &snapshot.groups,
+                    &indexed,
+                );
+                let index_by_id = indexed
+                    .iter()
+                    .enumerate()
+                    .map(|(index, document)| (document.id.as_str(), index))
+                    .collect::<BTreeMap<_, _>>();
+                let local_document_indices = matches
+                    .into_iter()
+                    .map(|(identity, documents)| {
+                        let indices = documents
+                            .iter()
+                            .filter_map(|document| index_by_id.get(document.id.as_str()).copied())
+                            .collect::<Vec<_>>();
+                        (identity, indices)
+                    })
+                    .collect::<BTreeMap<_, _>>();
+                let library_root = key.library_path.clone();
+                let summaries = snapshot
+                    .groups
+                    .iter()
+                    .map(|group| {
+                        let local_matches = local_document_indices
+                            .get(&group.identity)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|index| indexed.get(*index))
+                            .collect::<Vec<_>>();
+                        source_document_summary(group, &local_matches, &library_root, available)
+                    })
+                    .collect();
+                Arc::new(SourceRegistryView {
+                    snapshot,
+                    summaries,
+                    local_lookup_error: error,
+                })
+            });
+        self.source_registry_view = Some(SourceRegistryViewCache { key, result: view });
+    }
+
+    fn invalidate_source_registry_view(&mut self) {
+        self.source_registry_view = None;
+        self.source_filtered_rows = None;
+    }
+
+    fn selected_source_can_download(&self, source_id: &str) -> bool {
+        self.source_registry_view
+            .as_ref()
+            .and_then(|cached| cached.result.as_ref().ok())
+            .is_some_and(|snapshot| {
+                snapshot
+                    .snapshot
+                    .sources
+                    .iter()
+                    .find(|source| source.id == source_id)
+                    .is_some_and(OfficialSource::can_download)
+            })
+    }
+
     fn source_acquisition_policy(&self) -> AcquisitionPolicy {
         let mut policy = AcquisitionPolicy::default();
         policy.max_download_bytes =
@@ -1072,6 +1128,8 @@ impl StudioState {
     fn stop_source_monitor(&mut self) {
         if let Some(monitor) = self.source_monitor.take() {
             monitor.cancel();
+            let hours = self.settings.source_check_interval_hours;
+            self.source_monitor_due = source_monitor_due(Instant::now(), hours);
         }
     }
 
@@ -1102,7 +1160,7 @@ impl StudioState {
                 self.terminal_last_sizes.remove(&id);
                 self.terminal_scrollback_offset = 0;
                 self.terminal_error = None;
-                self.terminal_visible = true;
+                self.requested_pane = Some(Pane::Terminal);
             }
             Err(error) => self.terminal_error = Some(error),
         }
@@ -1351,6 +1409,7 @@ impl StudioState {
                     self.settings.editor_font_size = settings.editor_font_size.clamp(10, 32);
                     self.settings.reader_font_size = settings.reader_font_size.clamp(10, 36);
                     self.settings.high_contrast = settings.high_contrast;
+                    self.settings.large_controls = settings.large_controls;
                     self.settings.pdf_zoom = if settings.pdf_zoom.is_finite() {
                         settings.pdf_zoom.clamp(0.5, 4.0)
                     } else {
@@ -1427,6 +1486,7 @@ impl StudioState {
             cancellation.cancel();
         }
         self.application = None;
+        self.invalidate_source_registry_view();
         self.database_summary = None;
         self.results.clear();
         self.selected = None;
@@ -1582,6 +1642,9 @@ impl StudioState {
                         context.request_repaint();
                     }
                     if let Some(report) = message.report {
+                        if report.is_ok() {
+                            self.invalidate_source_registry_view();
+                        }
                         match report {
                             Ok(report) => self.scan_report = Some(report),
                             Err(error) => self.scan_error = Some(error),
@@ -1644,6 +1707,7 @@ impl StudioState {
                     }
                     self.source_operation = None;
                     self.source_progress = None;
+                    self.invalidate_source_registry_view();
                     context.request_repaint();
                 }
             }
@@ -1726,11 +1790,25 @@ impl StudioState {
 
     fn sync_source_monitor(&mut self, context: &egui::Context) {
         let hours = self.settings.source_check_interval_hours;
+        if self.source_monitor_interval_hours != hours {
+            self.stop_source_monitor();
+            self.source_monitor_interval_hours = hours;
+            self.source_monitor_due = source_monitor_due(Instant::now(), hours);
+        }
         if hours == 0 || self.source_operation.is_some() {
             self.stop_source_monitor();
             return;
         }
         if self.source_monitor.is_none() {
+            let now = Instant::now();
+            let due = *self
+                .source_monitor_due
+                .get_or_insert_with(|| now + Duration::from_secs(u64::from(hours) * 60 * 60));
+            if now < due {
+                context.request_repaint_after(Duration::from_secs(60));
+                return;
+            }
+            self.source_monitor_due = None;
             let root = std::env::current_exe()
                 .ok()
                 .and_then(|path| path.parent().map(Path::to_path_buf))
@@ -1752,6 +1830,8 @@ impl StudioState {
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         self.source_monitor = None;
+                        self.source_monitor_due =
+                            Some(Instant::now() + Duration::from_secs(u64::from(hours) * 60 * 60));
                         break;
                     }
                 }
@@ -1759,6 +1839,7 @@ impl StudioState {
             for event in events {
                 match event {
                     AcquisitionEvent::Verification(verification) => {
+                        self.invalidate_source_registry_view();
                         self.source_message = Some(format!(
                             "Scheduled check {}: {:?}. {}",
                             verification.source_id, verification.status, verification.detail
@@ -1767,7 +1848,12 @@ impl StudioState {
                     AcquisitionEvent::Progress(progress) => {
                         self.source_progress = Some(progress);
                     }
-                    AcquisitionEvent::Completed(_) => {}
+                    AcquisitionEvent::Completed(_) => {
+                        self.invalidate_source_registry_view();
+                        self.source_monitor = None;
+                        self.source_monitor_due =
+                            Some(Instant::now() + Duration::from_secs(u64::from(hours) * 60 * 60));
+                    }
                 }
             }
             context.request_repaint_after(Duration::from_secs(1));
@@ -1860,6 +1946,25 @@ impl eframe::App for StudioApp {
         } else {
             None
         };
+        if self.state.settings.large_controls {
+            style.spacing.interact_size.y = style.spacing.interact_size.y.max(44.0);
+            style.spacing.button_padding = style.spacing.button_padding.max(egui::vec2(12.0, 8.0));
+        }
+        if self.state.settings.high_contrast {
+            style.visuals.selection.bg_fill = if self.state.dark {
+                egui::Color32::from_rgb(0, 96, 192)
+            } else {
+                egui::Color32::from_rgb(0, 55, 150)
+            };
+            style.visuals.selection.stroke = egui::Stroke::new(
+                2.0,
+                if self.state.dark {
+                    egui::Color32::WHITE
+                } else {
+                    egui::Color32::BLACK
+                },
+            );
+        }
         context.set_style_of(theme, style);
         self.state.poll_scan(&context);
         self.state.poll_source_operation(&context);
@@ -1941,32 +2046,17 @@ impl eframe::App for StudioApp {
                     }
                 });
             });
-        if self.state.terminal_visible {
-            egui::Panel::bottom("integrated-terminal")
-                .resizable(true)
-                .default_size(220.0)
-                .show(ui, |ui| {
-                    let mut viewer = StudioTabViewer {
-                        state: &mut self.state,
-                    };
-                    viewer.terminal_panel(ui);
-                });
-        }
         egui::Panel::left("navigation")
-            .default_size(52.0)
+            .default_size(190.0)
             .resizable(false)
             .show(ui, |ui| {
-                ui.add_space(6.0);
-                for (pane, icon) in Pane::ALL.into_iter().zip([
-                    "⌂", "▤", "⌕", "▧", "▣", "W", "</>", "◷", "⚙", "↗", "Git", "AI",
-                ]) {
-                    if ui
-                        .add_sized([34.0, 34.0], egui::Button::new(icon))
-                        .on_hover_text(pane.title(self.state.english))
-                        .clicked()
-                    {
-                        self.nav(pane);
-                    }
+                ui.add_space(8.0);
+                ui.heading("SpecWeave");
+                ui.separator();
+                if let Some(pane) = navigation::show(ui, self.state.english, |pane| {
+                    self.dock.find_tab(&pane).is_some()
+                }) {
+                    self.nav(pane);
                 }
             });
         egui::Panel::left("project-explorer")
@@ -2223,6 +2313,7 @@ impl TabViewer for StudioTabViewer<'_> {
             Pane::Sources => self.sources(ui),
             Pane::VersionControl => self.version_control(ui),
             Pane::Ai => ai_panel::ai_panel(ui, self.state),
+            Pane::Terminal => self.terminal_panel(ui),
         }
     }
 
@@ -2989,16 +3080,6 @@ impl StudioTabViewer<'_> {
                 .clicked()
             {
                 self.state.start_terminal();
-            }
-            if ui
-                .button(if self.state.english {
-                    "Hide"
-                } else {
-                    "Nascondi"
-                })
-                .clicked()
-            {
-                self.state.terminal_visible = false;
             }
         });
         if let Some(error) = &self.state.terminal_error {
@@ -3950,6 +4031,24 @@ impl StudioTabViewer<'_> {
     }
 
     fn sources(&mut self, ui: &mut egui::Ui) {
+        self.state.ensure_source_registry_view(false);
+        ui.horizontal(|ui| {
+            ui.heading(if self.state.english {
+                "Sources"
+            } else {
+                "Fonti"
+            });
+            if ui
+                .button(if self.state.english {
+                    "Refresh registry"
+                } else {
+                    "Aggiorna registro"
+                })
+                .clicked()
+            {
+                self.state.ensure_source_registry_view(true);
+            }
+        });
         ui.collapsing("Advanced source configuration and discovery", |ui| {
         ui.heading(if self.state.english {
             "Official sources and updates"
@@ -4066,7 +4165,7 @@ impl StudioTabViewer<'_> {
                     for id in register_ids.clone() {
                         if let Some(candidate) = self.state.catalog_candidates.iter().find(|candidate| candidate.id == id) {
                             match StudioApplication::register_discovered_candidate(&self.state.settings.source_registry_path, candidate, self.state.source_scope) {
-                                Ok(()) => { self.state.source_id = candidate.id.clone(); self.state.source_message = Some(format!("{} registrato come UNVERIFIED; download pianificati disabilitati.", candidate.title)); }
+                                Ok(()) => { self.state.source_id = candidate.id.clone(); self.state.source_message = Some(format!("{} registrato come UNVERIFIED; download pianificati disabilitati.", candidate.title)); self.state.invalidate_source_registry_view(); }
                                 Err(error) => self.state.source_message = Some(error.to_string()),
                             }
                         }
@@ -4292,6 +4391,7 @@ impl StudioTabViewer<'_> {
                         }
                         .into(),
                     );
+                    self.state.invalidate_source_registry_view();
                     self.state.save_settings();
                 }
                 Err(error) => self.state.source_message = Some(error.to_string()),
@@ -4307,10 +4407,8 @@ impl StudioTabViewer<'_> {
         });
         if ui
             .add_enabled(
-                selected_source_can_download(
-                    &self.state.settings.source_registry_path,
-                    self.state.source_id.trim(),
-                ),
+                self.state
+                    .selected_source_can_download(self.state.source_id.trim()),
                 egui::Button::new(if self.state.english {
                     "Stage candidate for selected source"
                 } else {
@@ -4365,10 +4463,9 @@ impl StudioTabViewer<'_> {
         if ui
             .add_enabled(
                 self.state.source_operation.is_none()
-                    && selected_source_can_download(
-                        &self.state.settings.source_registry_path,
-                        self.state.source_id.trim(),
-                    ),
+                    && self
+                        .state
+                        .selected_source_can_download(self.state.source_id.trim()),
                 egui::Button::new(if self.state.english {
                     "Download, validate and index"
                 } else {
@@ -4445,27 +4542,30 @@ impl StudioTabViewer<'_> {
         ui.separator();
         });
         render_registered_source_groups(ui, self.state);
-        match StudioApplication::official_source_activities(
-            &self.state.settings.source_registry_path,
-        ) {
-            Ok(activities) if !activities.is_empty() => {
+        match self.state.source_registry_view.as_ref() {
+            Some(SourceRegistryViewCache {
+                result: Ok(view), ..
+            }) if !view.snapshot.activities.is_empty() => {
                 ui.separator();
                 ui.strong(if self.state.english {
                     "Recent source activity"
                 } else {
                     "Attività recenti"
                 });
-                for activity in activities.iter().rev().take(10) {
+                for activity in view.snapshot.activities.iter().rev().take(10) {
                     ui.small(format!(
                         "{} · {:?} · {} · {}",
                         activity.source_id, activity.status, activity.event, activity.detail
                     ));
                 }
             }
-            Ok(_) => {}
-            Err(error) => {
+            Some(SourceRegistryViewCache { result: Ok(_), .. }) => {}
+            Some(SourceRegistryViewCache {
+                result: Err(error), ..
+            }) => {
                 ui.colored_label(egui::Color32::LIGHT_RED, error.to_string());
             }
+            None => {}
         }
         ui.weak("Automatic discovery, scheduled checks/downloads, missing-reference catalog, notifications, and retrying an indexing failure from quarantine remain incomplete. HTTPS transport and file integrity do not authenticate the publisher.");
     }
@@ -4714,15 +4814,19 @@ fn start_source_verification_batch(state: &mut StudioState, source_ids: Vec<Stri
 }
 
 fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
-    let groups = match StudioApplication::registered_source_documents(
-        &state.settings.source_registry_path,
-    ) {
-        Ok(groups) => groups,
+    state.ensure_source_registry_view(false);
+    let Some(cache) = state.source_registry_view.as_ref() else {
+        ui.weak("Source registry has not been loaded.");
+        return;
+    };
+    let view = match &cache.result {
+        Ok(view) => Arc::clone(view),
         Err(error) => {
-            ui.colored_label(egui::Color32::LIGHT_RED, error.to_string());
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
             return;
         }
     };
+    let groups = &view.snapshot.groups;
     let producers = groups
         .iter()
         .map(|group| group.producer.clone())
@@ -4832,102 +4936,58 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
     if filters_changed {
         state.source_page = 0;
     }
-    let local_lookup = state
-        .application
-        .as_ref()
-        .map(|application| application.local_documents_for_source_groups(&groups));
-    let local_lookup_available = local_lookup.as_ref().is_some_and(Result::is_ok);
-    let indexed_documents = match local_lookup {
-        Some(Ok(documents)) => documents,
-        Some(Err(error)) => {
-            ui.weak(format!("Stato locale non verificato: {error}"));
-            Vec::new()
-        }
-        None => {
-            ui.weak("Stato locale non verificato: database non disponibile.");
-            Vec::new()
-        }
+    if let Some(error) = &view.local_lookup_error {
+        ui.weak(format!("Stato locale non verificato: {error}"));
+    }
+    let filter_key = SourceFilterKey {
+        producer: state.source_filter_producer.clone(),
+        category: state.source_filter_category.clone(),
+        query: state.source_search.clone(),
+        status: state.source_filter_status,
+        sort: state.source_sort_order,
     };
-    let local_documents_by_group =
-        studio_app::match_registered_local_documents_by_group(&groups, &indexed_documents);
-    let library_root = PathBuf::from(&state.settings.library_root);
-    let mut visible_groups = groups
-        .iter()
-        .filter(|group| {
-            source_group_matches_filters(
-                group,
-                &state.source_filter_producer,
-                &state.source_filter_category,
-                &state.source_search,
-            )
-        })
-        .map(|group| {
-            let local_matches = local_documents_by_group
-                .get(&group.identity)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            (
-                group,
-                source_document_summary(
-                    group,
-                    local_matches,
-                    &library_root,
-                    local_lookup_available,
-                ),
-            )
-        })
-        .filter(|(_, summary)| source_status_filter_matches(state.source_filter_status, summary))
-        .collect::<Vec<_>>();
-    visible_groups.sort_by(|(left, left_state), (right, right_state)| {
-        match state.source_sort_order {
-            SourceDocumentSort::CategoryProducerTitle => left
-                .category
-                .cmp(&right.category)
-                .then_with(|| left.producer.cmp(&right.producer))
-                .then_with(|| left.title.cmp(&right.title)),
-            SourceDocumentSort::ProducerTitle => left
-                .producer
-                .cmp(&right.producer)
-                .then_with(|| left.title.cmp(&right.title)),
-            SourceDocumentSort::UpdatesFirst => right_state
-                .has_update
-                .cmp(&left_state.has_update)
-                .then_with(|| left.producer.cmp(&right.producer))
-                .then_with(|| left.title.cmp(&right.title)),
-            SourceDocumentSort::RecentlyChecked => right
-                .sources
-                .iter()
-                .filter_map(|source| source.last_checked_unix)
-                .max()
-                .cmp(
-                    &left
-                        .sources
-                        .iter()
-                        .filter_map(|source| source.last_checked_unix)
-                        .max(),
-                )
-                .then_with(|| left.producer.cmp(&right.producer))
-                .then_with(|| left.title.cmp(&right.title)),
-        }
-    });
-    let filtered_source_ids = visible_groups
-        .iter()
-        .flat_map(|(group, _)| group.sources.iter().map(|source| source.id.clone()))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    let library_source_ids = visible_groups
-        .iter()
-        .flat_map(|(group, _)| {
-            group
-                .sources
-                .iter()
-                .filter(|source| source.scope == SourceScope::Library)
-                .map(|source| source.id.clone())
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
+    let filtered_rows_current = state
+        .source_filtered_rows
+        .as_ref()
+        .is_some_and(|cached| cached.key == filter_key);
+    if !filtered_rows_current {
+        let group_indices = filtered_source_group_indices(groups, &view.summaries, &filter_key);
+        let source_ids = group_indices
+            .iter()
+            .flat_map(|index| {
+                groups[*index]
+                    .sources
+                    .iter()
+                    .map(|source| source.id.clone())
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let library_source_ids = group_indices
+            .iter()
+            .flat_map(|index| {
+                groups[*index]
+                    .sources
+                    .iter()
+                    .filter(|source| source.scope == SourceScope::Library)
+                    .map(|source| source.id.clone())
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        state.source_filtered_rows = Some(SourceFilteredRows {
+            key: filter_key,
+            group_indices: Arc::from(group_indices),
+            source_ids: Arc::from(source_ids),
+            library_source_ids: Arc::from(library_source_ids),
+        });
+    }
+    let Some(cached_rows) = state.source_filtered_rows.as_ref() else {
+        return;
+    };
+    let filtered_rows = Arc::clone(&cached_rows.group_indices);
+    let filtered_source_ids = Arc::clone(&cached_rows.source_ids);
+    let library_source_ids = Arc::clone(&cached_rows.library_source_ids);
     state.source_check_selected.retain(|id| {
         groups
             .iter()
@@ -4964,7 +5024,7 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
             )
             .clicked()
         {
-            start_source_verification_batch(state, filtered_source_ids.clone(), "Filtri correnti");
+            start_source_verification_batch(state, filtered_source_ids.to_vec(), "Filtri correnti");
         }
         let library_valid = !library_source_ids.is_empty() && library_source_ids.len() <= 32;
         if ui
@@ -4979,19 +5039,19 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
         {
             start_source_verification_batch(
                 state,
-                library_source_ids.clone(),
+                library_source_ids.to_vec(),
                 "Fonti della biblioteca filtrate",
             );
         }
     });
     let page_size = 40usize;
     let (page, page_count, page_start, page_end) =
-        source_page_window(visible_groups.len(), state.source_page, page_size);
+        source_page_window(filtered_rows.len(), state.source_page, page_size);
     state.source_page = page;
     ui.horizontal(|ui| {
         ui.label(format!(
             "{} logical document(s) · page {}/{} · max {} rows",
-            visible_groups.len(),
+            filtered_rows.len(),
             state.source_page + 1,
             page_count,
             page_size
@@ -5012,64 +5072,14 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
             state.source_page += 1;
         }
     });
-    if visible_groups.is_empty() {
+    if filtered_rows.is_empty() {
         ui.weak("No registered source documents match these filters.");
     }
-    for (group, summary) in &visible_groups[page_start..page_end] {
-        let local_documents = local_documents_by_group
-            .get(&group.identity)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let indexed = !local_documents.is_empty();
-        let has_local_match_evidence = group.sources.iter().any(|source| {
-            source
-                .document_id
-                .as_deref()
-                .is_some_and(|id| !id.trim().is_empty())
-                || source.sha256.as_deref().is_some_and(|hash| {
-                    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                })
-        }) || group.revisions.iter().any(|revision| {
-            revision.sha256.len() == 64
-                && revision.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
-        });
-        let local_present = local_lookup_available
-            && (local_documents
-                .iter()
-                .any(|document| safe_local_file_exists(&library_root, &document.path))
-                || group.revisions.iter().any(|revision| {
-                    safe_local_file_exists(&library_root, &revision.relative_path)
-                }));
-        let indexing = if !local_lookup_available {
-            "Stato indice non verificato"
-        } else if indexed {
-            if group
-                .revisions
-                .iter()
-                .any(|revision| revision.indexing_status == SourceStatus::Partial)
-            {
-                "Parzialmente indicizzato"
-            } else {
-                "Indicizzato"
-            }
-        } else if local_present {
-            "Da indicizzare"
-        } else if !has_local_match_evidence {
-            "Stato indice non determinabile"
-        } else {
-            "Non indicizzato"
-        };
-        let local_presence = if !local_lookup_available {
-            "Presenza locale non verificata"
-        } else if local_present {
-            "Presente localmente"
-        } else if !has_local_match_evidence {
-            "Presenza locale non determinabile (ID/hash assenti)"
-        } else if indexed {
-            "Record indicizzato, file locale mancante"
-        } else {
-            "Documento locale mancante"
-        };
+    for index in &filtered_rows[page_start..page_end] {
+        let group = &groups[*index];
+        let summary = &view.summaries[*index];
+        let indexing = summary.indexing_label;
+        let local_presence = summary.local_presence_label;
         let remote_revision = if group.remote_revision_verified {
             format!(
                 "Revisione remota verificata: {} (metadati fonte e controllo remoto)",
@@ -5211,6 +5221,7 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
                                     Ok(()) => {
                                         state.source_message =
                                             Some(format!("{}: autorizzazione aggiornata.", source.id));
+                                        state.invalidate_source_registry_view();
                                     }
                                     Err(error) => state.source_message = Some(error.to_string()),
                                 }
@@ -5317,6 +5328,62 @@ fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
     }
 }
 
+fn filtered_source_group_indices(
+    groups: &[studio_app::RegisteredDocumentGroup],
+    summaries: &[SourceDocumentSummary],
+    key: &SourceFilterKey,
+) -> Vec<usize> {
+    let mut indices = (0..groups.len())
+        .filter(|index| {
+            summaries.get(*index).is_some_and(|summary| {
+                source_group_matches_filters(
+                    &groups[*index],
+                    &key.producer,
+                    &key.category,
+                    &key.query,
+                ) && source_status_filter_matches(key.status, summary)
+            })
+        })
+        .collect::<Vec<_>>();
+    indices.sort_by(|left_index, right_index| {
+        let left = &groups[*left_index];
+        let right = &groups[*right_index];
+        let left_state = &summaries[*left_index];
+        let right_state = &summaries[*right_index];
+        match key.sort {
+            SourceDocumentSort::CategoryProducerTitle => left
+                .category
+                .cmp(&right.category)
+                .then_with(|| left.producer.cmp(&right.producer))
+                .then_with(|| left.title.cmp(&right.title)),
+            SourceDocumentSort::ProducerTitle => left
+                .producer
+                .cmp(&right.producer)
+                .then_with(|| left.title.cmp(&right.title)),
+            SourceDocumentSort::UpdatesFirst => right_state
+                .has_update
+                .cmp(&left_state.has_update)
+                .then_with(|| left.producer.cmp(&right.producer))
+                .then_with(|| left.title.cmp(&right.title)),
+            SourceDocumentSort::RecentlyChecked => right
+                .sources
+                .iter()
+                .filter_map(|source| source.last_checked_unix)
+                .max()
+                .cmp(
+                    &left
+                        .sources
+                        .iter()
+                        .filter_map(|source| source.last_checked_unix)
+                        .max(),
+                )
+                .then_with(|| left.producer.cmp(&right.producer))
+                .then_with(|| left.title.cmp(&right.title)),
+        }
+    });
+    indices
+}
+
 fn source_group_matches_filters(
     group: &studio_app::RegisteredDocumentGroup,
     producer: &str,
@@ -5384,13 +5451,6 @@ fn safe_local_file_exists(root: &Path, path: &str) -> bool {
     candidate
         .canonicalize()
         .is_ok_and(|candidate| candidate.starts_with(root) && candidate.is_file())
-}
-
-fn selected_source_can_download(registry_path: &str, source_id: &str) -> bool {
-    StudioApplication::official_sources(registry_path)
-        .ok()
-        .and_then(|sources| sources.into_iter().find(|source| source.id == source_id))
-        .is_some_and(|source| source.can_download())
 }
 
 fn visible_catalog_candidates<'a>(
@@ -5671,6 +5731,65 @@ mod docking_tests {
         assert_eq!(source_page_window(101, 0, 40), (0, 3, 0, 40));
         assert_eq!(source_page_window(101, 2, 40), (2, 3, 80, 101));
         assert_eq!(source_page_window(101, 99, 40), (2, 3, 80, 101));
+    }
+
+    #[test]
+    fn large_source_filter_result_matches_reference_and_has_stable_page_windows() {
+        let groups = (0..10_000)
+            .map(|index| studio_app::RegisteredDocumentGroup {
+                identity: format!("doc-{index:05}"),
+                title: format!("Document {index:05}"),
+                producer: if index % 4 == 0 { "Acme" } else { "Other" }.into(),
+                category: if index % 3 == 0 { "Network" } else { "Storage" }.into(),
+                architecture: Some("x86_64".into()),
+                device_family: Some(format!("Family {}", index % 20)),
+                sources: Vec::new(),
+                revisions: Vec::new(),
+                alternate_urls: Vec::new(),
+                remote_revision: None,
+                remote_revision_verified: false,
+                revision_ordering: studio_app::RevisionOrdering::Unknown,
+            })
+            .collect::<Vec<_>>();
+        let summaries = (0..groups.len())
+            .map(|_| SourceDocumentSummary {
+                local_present: false,
+                identity_match_available: true,
+                has_update: false,
+                has_problem: false,
+                unverified: true,
+                present_and_updated: false,
+                local_presence_label: "Documento locale mancante",
+                indexing_label: "Non indicizzato",
+                local_revision_label: "Revisione locale ignota".into(),
+                integrity_label: "Non determinabile".into(),
+                remote_revision_label: "Revisione remota ignota".into(),
+                update_label: "Verifica richiesta".into(),
+            })
+            .collect::<Vec<_>>();
+        let key = SourceFilterKey {
+            producer: "Acme".into(),
+            category: "Network".into(),
+            query: "Document".into(),
+            status: SourceDocumentFilter::All,
+            sort: SourceDocumentSort::CategoryProducerTitle,
+        };
+        let actual = filtered_source_group_indices(&groups, &summaries, &key);
+        let expected = (0..groups.len())
+            .filter(|index| index % 12 == 0)
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.len(), 834);
+        assert_eq!(source_page_window(actual.len(), 0, 40), (0, 21, 0, 40));
+        assert_eq!(source_page_window(actual.len(), 20, 40), (20, 21, 800, 834));
+    }
+
+    #[test]
+    fn scheduled_source_monitor_waits_until_the_configured_interval() {
+        let now = Instant::now();
+        let due = source_monitor_due(now, 24).expect("enabled schedule has a due time");
+        assert!(due >= now + Duration::from_secs(24 * 60 * 60));
+        assert!(source_monitor_due(now, 0).is_none());
     }
 
     #[test]
@@ -6016,7 +6135,7 @@ mod docking_tests {
         sorted.sort_by_key(|pane| format!("{pane:?}"));
         sorted.dedup();
         assert_eq!(sorted.len(), Pane::ALL.len());
-        assert_eq!(Pane::ALL.len(), 12);
+        assert_eq!(Pane::ALL.len(), 13);
     }
 
     #[test]
@@ -6027,6 +6146,7 @@ mod docking_tests {
             editor_font_size: 19,
             reader_font_size: 22,
             high_contrast: true,
+            large_controls: true,
             pdf_zoom: 2.0,
             pdf_last_pages: BTreeMap::from([("doc-1".into(), 17)]),
             ..UserSettings::default()
@@ -6038,6 +6158,7 @@ mod docking_tests {
         assert_eq!(decoded.editor_font_size, 19);
         assert_eq!(decoded.reader_font_size, 22);
         assert!(decoded.high_contrast);
+        assert!(decoded.large_controls);
         assert_eq!(decoded.pdf_zoom, 2.0);
         assert_eq!(decoded.pdf_last_pages.get("doc-1"), Some(&17));
 
@@ -6060,6 +6181,7 @@ mod docking_tests {
         assert_eq!(decoded.editor_font_size, 15);
         assert_eq!(decoded.reader_font_size, 17);
         assert!(!decoded.high_contrast);
+        assert!(!decoded.large_controls);
         assert_eq!(decoded.pdf_zoom, 1.0);
         assert!(decoded.pdf_last_pages.is_empty());
     }

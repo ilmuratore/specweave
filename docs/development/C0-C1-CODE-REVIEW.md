@@ -1,5 +1,7 @@
 # C0/C1 code and repository review
 
+Historical audit snapshot: findings below were recorded at base `01c74d7389dfc84a1b8c8fb2858cb02ffce3eba7`, before PR #5-#9. They are evidence for that review point, not a current audit of the post-PR #9 tree. Current operational status is maintained in `TRACKER.md` and `ROADMAP.md`; this historical review is retained intact.
+
 Base reviewed: `01c74d7389dfc84a1b8c8fb2858cb02ffce3eba7`. The repository has 11 crates and 94 tracked files. PR #1, #3, and #4 merge commits are ancestors of this base. A scan of 396 unique reachable Git blobs found no blobs above 10 MiB, no obvious binary/data paths, and no high-confidence credential patterns. The sole private-key marker is a literal in the UI's sensitive-context regression test; no armored key block was found. The tracked tree contains no PDF, database, model, runtime DLL/executable, `.env`, token/secret-named file, or other obvious private-data artifact. The local checkout also contains ignored `data/`, `target/`, vendor/bootstrap directories and logs, plus untracked reports and test evidence. Those local files were preserved and excluded from this change. No history rewrite was attempted.
 
 ## Architecture and findings

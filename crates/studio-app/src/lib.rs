@@ -19,9 +19,9 @@ pub use catalog::{
 pub use sources::{
     AcquisitionEvent, AcquisitionPhase, AcquisitionPolicy, AcquisitionProgress, AcquisitionReport,
     AcquisitionTask, CustomCategory, MetadataProvenance, OfficialSource, OfficialSourceRegistry,
-    RegisteredDocumentGroup, SourceActivity, SourceError, SourceEvidence, SourceResourceKind,
-    SourceRevision, SourceScope, SourceStatus, SourceVerification, StagedCandidate,
-    group_registered_sources, match_registered_local_documents,
+    RegisteredDocumentGroup, SourceActivity, SourceError, SourceEvidence, SourceRegistrySnapshot,
+    SourceResourceKind, SourceRevision, SourceScope, SourceStatus, SourceVerification,
+    StagedCandidate, group_registered_sources, match_registered_local_documents,
     match_registered_local_documents_by_group, start_source_acquisition_batch,
     start_source_revision_reindex, start_source_verification_batch,
 };
@@ -127,6 +127,18 @@ impl StudioApplication {
         path: impl Into<PathBuf>,
     ) -> std::result::Result<Vec<OfficialSource>, SourceError> {
         Ok(OfficialSourceRegistry::open(path)?.records().to_vec())
+    }
+
+    /// Opens and groups the source registry once for a UI refresh or application query.
+    pub fn source_registry_snapshot(
+        path: impl Into<PathBuf>,
+    ) -> std::result::Result<SourceRegistrySnapshot, SourceError> {
+        let registry = OfficialSourceRegistry::open(path)?;
+        Ok(SourceRegistrySnapshot {
+            sources: registry.records().to_vec(),
+            groups: group_registered_sources(registry.records(), registry.revisions()),
+            activities: registry.activities().to_vec(),
+        })
     }
 
     pub fn official_catalogs(

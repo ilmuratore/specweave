@@ -1,9 +1,18 @@
 # Roadmap
 
+## Current status after PR #9 merge
+- Base: `14dc49008575ee3fd22d22f905f2e626614cd521`. PR #5 delivered the C1 cleanup line; PRs #6-#8 completed logical source grouping, cancellable discovery, and the C2 lifecycle; PR #9 merged scale optimizations and the six C3 wireframe proposals.
+- The present completion/UX work keeps C2 identity, status, history, source-specific actions, and bounded pagination. Source registry parsing, local matching, summaries, and filter/sort ordering are cached between explicit state changes; the 10k synthetic filter regression protects result equivalence and stable pagination.
+- Workspace navigation is now grouped and text-labeled; Terminal is a dockable tab whose sessions retain the selected workspace directory. Large controls and high-contrast selection/focus affordances are configurable. Maintainer interaction approval remains pending.
+- Scheduled source monitoring waits until the configured interval elapses after application start/cancellation; per-source auto-update authorization remains required. Git status now parses NUL-delimited paths, including spaces, Unicode, tabs/newlines, and rename records.
+- The configured stable Rust toolchain contains the official `rust-analyzer`; LSP startup and Windows file-URI handling were corrected and the synthetic hover/definition/diagnostics test passed when explicitly run. PDFium drawing remains conditional on its compatible local runtime. Continuous PDF scroll, selection, thumbnails, geometry highlights, and active-render cancellation remain open.
+- The maintainer's comparison build/test output was not supplied, so this checkout's baseline is recorded independently. Linux/macOS, visual acceptance, live portals, production library, real-model RAG quality, and packaging are not verified in this work.
+
 ## C2 document/source lifecycle — merged; scale checked
 - PR #6 added logical source grouping and revision history; PR #7 moved catalog discovery behind a cancellable application task; PR #8 completed source lifecycle actions and persistence compatibility.
 - Synthetic Release measurements exposed quadratic scans in source/revision grouping and local document matching. Shared indexes reduced 50k-document runs from 19.073 s / 134.540 s to 0.256 s / 0.073 s respectively. The reproducible dataset, command, full 10k/50k results, and environment limits are recorded in `docs/development/active/C2-C3-WIREFRAMES.md`.
 - The library view now computes source matches once per group set and reuses them for document summaries and visible detail rows. Identity/hash matching semantics, revision history, ambiguous ordering, and per-source selection remain covered by regressions.
+- A repeat Release run on this branch with 10k/50k logical documents (12k/60k source and revision records) measured grouping at 40/245 ms and indexed matching at 10/74 ms. Reproduction command and dataset generator are documented in `TRACKER.md` and `docs/development/active/C2-C3-WIREFRAMES.md`; timings are host-specific.
 - Interactive acceptance is still pending. No production library, registry, database, or portal was used in scale tests.
 
 ## C3 — wireframes ready for maintainer review

@@ -281,6 +281,14 @@ impl StudioTabViewer<'_> {
                 "Testo ad alto contrasto"
             },
         );
+        ui.checkbox(
+            &mut self.state.settings.large_controls,
+            if self.state.english {
+                "Large controls (minimum 44 px target height)"
+            } else {
+                "Controlli grandi (altezza minima 44 px)"
+            },
+        );
         if ui
             .button(if self.state.english {
                 "Reset appearance"
@@ -294,6 +302,7 @@ impl StudioTabViewer<'_> {
             self.state.settings.editor_font_size = default_editor_font_size();
             self.state.settings.reader_font_size = default_reader_font_size();
             self.state.settings.high_contrast = false;
+            self.state.settings.large_controls = false;
         }
         ui.separator();
         ui.label(if self.state.english {
@@ -301,6 +310,10 @@ impl StudioTabViewer<'_> {
         } else {
             "Stati parser"
         });
-        ui.label("PDF: text parsing available; graphical rendering NOT CONNECTED. ZIP: bounded member text parsing; nested archives PARTIAL. XLSX: values and formulas, no formula recalculation.");
+        ui.label(if self.state.english {
+            "PDF: text extraction and PDFium rendering when a compatible runtime is configured; OCR, protected files and selectable PDF text are unsupported. ZIP: bounded member text parsing; nested archives are partial. XLSX: values and formulas, without formula recalculation."
+        } else {
+            "PDF: estrazione testo e rendering PDFium se è configurato un runtime compatibile; OCR, file protetti e selezione del testo PDF non sono supportati. ZIP: parsing limitato dei file interni; archivi annidati parziali. XLSX: valori e formule senza ricalcolo."
+        });
     }
 }

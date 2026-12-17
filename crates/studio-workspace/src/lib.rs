@@ -296,31 +296,7 @@ impl GitRepository {
             &self.root,
             &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
         )?;
-        let entries: Vec<&str> = output.split('\0').collect();
-        let mut changes = Vec::new();
-        let mut index = 0;
-        while index < entries.len() {
-            let entry = entries[index];
-            index += 1;
-            if entry.len() < 4 {
-                continue;
-            }
-            let index_status = entry.as_bytes()[0] as char;
-            let worktree_status = entry.as_bytes()[1] as char;
-            changes.push(GitChange {
-                path: entry[3..].to_owned(),
-                index_status,
-                worktree_status,
-                conflicted: matches!(
-                    (index_status, worktree_status),
-                    ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D')
-                ),
-            });
-            if matches!(index_status, 'R' | 'C') || matches!(worktree_status, 'R' | 'C') {
-                index += 1;
-            }
-        }
-        Ok(changes)
+        Ok(parse_porcelain_status(&output))
     }
     pub fn diff(&self, relative_path: &Path, staged: bool) -> Result<String> {
         let path = self.safe_relative(relative_path)?;
@@ -537,6 +513,34 @@ fn git(path: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+fn parse_porcelain_status(output: &str) -> Vec<GitChange> {
+    let entries: Vec<&str> = output.split('\0').collect();
+    let mut changes = Vec::new();
+    let mut index = 0;
+    while index < entries.len() {
+        let entry = entries[index];
+        index += 1;
+        if entry.len() < 4 || !entry.is_char_boundary(3) {
+            continue;
+        }
+        let index_status = entry.as_bytes()[0] as char;
+        let worktree_status = entry.as_bytes()[1] as char;
+        changes.push(GitChange {
+            path: entry[3..].to_owned(),
+            index_status,
+            worktree_status,
+            conflicted: matches!(
+                (index_status, worktree_status),
+                ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D')
+            ),
+        });
+        if matches!(index_status, 'R' | 'C') || matches!(worktree_status, 'R' | 'C') {
+            index += 1;
+        }
+    }
+    changes
+}
+
 pub fn inspect_git_workspace(path: impl AsRef<Path>) -> Result<WorkspaceStatus> {
     let selected = path.as_ref();
     let root = git(selected, &["rev-parse", "--show-toplevel"])?;
@@ -577,31 +581,21 @@ pub fn inspect_git_workspace(path: impl AsRef<Path>) -> Result<WorkspaceStatus> 
         .map_or((None, None), |(ahead, behind)| (Some(ahead), Some(behind)));
     let status = git(
         root_path,
-        &[
-            "-c",
-            "core.quotepath=false",
-            "status",
-            "--porcelain=v1",
-            "--untracked-files=all",
-        ],
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
     )?;
     let mut modified = Vec::new();
     let mut staged = Vec::new();
     let mut untracked = Vec::new();
-    for line in status.lines() {
-        if line.len() < 4 {
-            continue;
-        }
-        let state = &line[..2];
-        let file = line[3..].to_owned();
-        if state.contains('?') {
+    for change in parse_porcelain_status(&status) {
+        if change.index_status == '?' || change.worktree_status == '?' {
+            let file = change.path;
             untracked.push(file);
         } else {
-            if state.as_bytes()[0] != b' ' {
-                staged.push(file.clone());
+            if change.index_status != ' ' {
+                staged.push(change.path.clone());
             }
-            if state.as_bytes()[1] != b' ' {
-                modified.push(file);
+            if change.worktree_status != ' ' {
+                modified.push(change.path);
             }
         }
     }
@@ -623,7 +617,7 @@ pub fn inspect_git_workspace(path: impl AsRef<Path>) -> Result<WorkspaceStatus> 
 mod tests {
     use super::{
         GitRemoteAction, GitRemoteTask, GitRepository, GitTaskEvent, inspect_git_workspace,
-        redact_http_userinfo,
+        parse_porcelain_status, redact_http_userinfo,
     };
     use std::{
         fs,
@@ -645,6 +639,18 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn nul_delimited_git_status_preserves_special_paths_and_renames() {
+        let output =
+            " M directory/space and é\nname.log\0R  renamed file.txt\0old file.txt\0?? new\tfile\0";
+        let changes = parse_porcelain_status(output);
+        assert_eq!(changes.len(), 3);
+        assert_eq!(changes[0].path, "directory/space and é\nname.log");
+        assert_eq!(changes[1].path, "renamed file.txt");
+        assert_eq!(changes[1].index_status, 'R');
+        assert_eq!(changes[2].path, "new\tfile");
     }
 
     #[test]
