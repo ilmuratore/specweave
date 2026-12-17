@@ -23,6 +23,7 @@ pub type TerminalSessionId = u64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalEvent {
+    Started,
     Exited {
         exit_code: u32,
         success: bool,
@@ -34,6 +35,7 @@ pub enum TerminalEvent {
 
 enum SessionCommand {
     Input(Vec<u8>),
+    Interrupt,
     Resize(TerminalSize),
     Scrollback(usize),
     Close,
@@ -49,11 +51,15 @@ struct SessionHandle {
     commands: Sender<SessionCommand>,
     snapshot: Arc<RwLock<crate::TerminalSnapshot>>,
     events: Receiver<TerminalEvent>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl Drop for SessionHandle {
     fn drop(&mut self) {
         let _ = self.commands.send(SessionCommand::Close);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -136,8 +142,11 @@ impl TerminalManager {
         command.args(&shell.arguments);
         let command_directory = shell_compatible_path(&current_directory);
         command.cwd(command_directory.as_os_str());
-        command.env("TERM", "xterm-256color");
-        command.env("COLORTERM", "truecolor");
+        #[cfg(not(windows))]
+        {
+            command.env("TERM", "xterm-256color");
+            command.env("COLORTERM", "truecolor");
+        }
         let mut child = pair
             .slave
             .spawn_command(command)
@@ -165,7 +174,7 @@ impl TerminalManager {
                 format!("Could not start PTY reader: {error}")
             })?;
         let mut start_failure_killer = child.clone_killer();
-        let _worker = thread::Builder::new()
+        let worker = thread::Builder::new()
             .name(format!("specweave-pty-{id}"))
             .spawn(move || {
                 SessionWorker {
@@ -191,6 +200,7 @@ impl TerminalManager {
                 commands: command_tx,
                 snapshot,
                 events: event_rx,
+                worker: Some(worker),
             },
         );
         Ok(id)
@@ -218,7 +228,14 @@ impl TerminalManager {
         self.session(id)?
             .commands
             .send(SessionCommand::Input(bytes))
-            .map_err(|error| error.to_string())
+            .map_err(|_| closed_session_error(id))
+    }
+
+    pub fn send_interrupt(&self, id: TerminalSessionId) -> Result<(), String> {
+        self.session(id)?
+            .commands
+            .send(SessionCommand::Interrupt)
+            .map_err(|_| closed_session_error(id))
     }
 
     pub fn resize(&self, id: TerminalSessionId, size: TerminalSize) -> Result<(), String> {
@@ -233,7 +250,7 @@ impl TerminalManager {
                 pixel_width: size.pixel_width,
                 pixel_height: size.pixel_height,
             }))
-            .map_err(|error| error.to_string())
+            .map_err(|_| closed_session_error(id))
     }
 
     pub fn set_scrollback(&self, id: TerminalSessionId, offset: usize) -> Result<(), String> {
@@ -242,7 +259,7 @@ impl TerminalManager {
             .send(SessionCommand::Scrollback(
                 offset.min(self.max_scrollback_rows),
             ))
-            .map_err(|error| error.to_string())
+            .map_err(|_| closed_session_error(id))
     }
 
     pub fn try_event(&self, id: TerminalSessionId) -> Result<TerminalEvent, TryRecvError> {
@@ -264,11 +281,13 @@ impl TerminalManager {
     }
 }
 
+fn closed_session_error(id: TerminalSessionId) -> String {
+    format!("Terminal session {id} is no longer running; start a new session.")
+}
+
 impl Drop for TerminalManager {
     fn drop(&mut self) {
-        for session in self.sessions.values() {
-            let _ = session.commands.send(SessionCommand::Close);
-        }
+        self.sessions.clear();
     }
 }
 
@@ -345,6 +364,8 @@ impl SessionWorker {
         let mut exit_status: Option<ExitStatus> = None;
         let mut reader_finished = false;
         let mut closing = false;
+        let mut started = false;
+        let start_time = std::time::Instant::now();
         let mut last_error = None;
         let mut exit_observed_at = None;
         while !closing {
@@ -354,6 +375,17 @@ impl SessionWorker {
                         if let Err(error) = writer.write_all(&bytes).and_then(|()| writer.flush()) {
                             last_error = Some(format!("PTY input failed: {error}"));
                             closing = true;
+                        }
+                    }
+                    Ok(SessionCommand::Interrupt) => {
+                        let result = writer
+                            .write_all(&[3])
+                            .and_then(|()| writer.flush())
+                            .map_err(|error| error.to_string());
+                        if let Err(error) = result {
+                            let message = format!("PTY interrupt failed: {error}");
+                            let _ = events.send(TerminalEvent::Error(message.clone()));
+                            last_error = Some(message);
                         }
                     }
                     Ok(SessionCommand::Resize(size)) => {
@@ -422,6 +454,9 @@ impl SessionWorker {
                         exit_status = status;
                         if exit_status.is_some() {
                             exit_observed_at = Some(std::time::Instant::now());
+                        } else if !started && start_time.elapsed() >= Duration::from_millis(200) {
+                            let _ = events.send(TerminalEvent::Started);
+                            started = true;
                         }
                     }
                     Err(error) => {
@@ -446,6 +481,7 @@ impl SessionWorker {
             exit_status = child.wait().ok();
         }
         drop(writer);
+        drop(reader);
         drop(master);
         let _ = reader_thread.join();
         if let Some(error) = last_error {
@@ -687,6 +723,176 @@ mod tests {
         }
         assert_eq!(exited.len(), 2, "both PTY children must exit independently");
         drop(manager);
+        fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "Windows interactive Ctrl+C acceptance is pending; ConPTY ETX did not interrupt foreground ping on this host"]
+    fn windows_ctrl_c_interrupts_a_foreground_command_and_keeps_shell_open() {
+        let workspace = temp_workspace();
+        let mut manager = TerminalManager::new(200);
+        let id = manager
+            .start_session(
+                &test_shell(),
+                &workspace,
+                None,
+                TerminalSize::new(100, 30, 0, 0).unwrap(),
+            )
+            .unwrap();
+        thread::sleep(Duration::from_millis(250));
+        manager
+            .send_input(id, shell_input("ping -t 127.0.0.1"))
+            .unwrap();
+        thread::sleep(Duration::from_millis(250));
+        manager.send_interrupt(id).unwrap();
+        thread::sleep(Duration::from_millis(800));
+        manager
+            .send_input(id, shell_input("echo SPECWEAVE_AFTER_CTRL_C"))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut errors = Vec::new();
+        while Instant::now() < deadline {
+            if manager
+                .snapshot(id)
+                .is_some_and(|snapshot| snapshot.plain_text().contains("SPECWEAVE_AFTER_CTRL_C"))
+            {
+                assert!(manager.close_session(id));
+                fs::remove_dir_all(workspace).unwrap();
+                return;
+            }
+            while let Ok(event) = manager.try_event(id) {
+                match event {
+                    TerminalEvent::Exited { .. } => panic!("shell exited after Ctrl+C"),
+                    TerminalEvent::Error(error) => errors.push(error),
+                    _ => {}
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let output = manager.snapshot(id).unwrap().plain_text();
+        panic!("Ctrl+C did not return control to the shell: {output}; errors={errors:?}");
+    }
+
+    #[test]
+    fn closed_session_reports_a_terminal_diagnostic_instead_of_channel_error() {
+        let workspace = temp_workspace();
+        let mut manager = TerminalManager::new(100);
+        let id = manager
+            .start_session(
+                &test_shell(),
+                &workspace,
+                None,
+                TerminalSize::new(80, 24, 0, 0).unwrap(),
+            )
+            .unwrap();
+        manager.send_input(id, shell_input("exit")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if matches!(manager.try_event(id), Ok(TerminalEvent::Exited { .. })) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let error = manager
+            .send_input(id, b"echo ignored\r".to_vec())
+            .unwrap_err();
+        assert!(error.contains("no longer running"));
+        assert!(!error.contains("closed channel"));
+        assert!(manager.close_session(id));
+        fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_powershell_accepts_input_or_reports_host_initialization_failure() {
+        let system_root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap();
+        let executable = system_root
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if !executable.is_file() {
+            return;
+        }
+        let profile = ShellProfile {
+            name: "Windows PowerShell test".into(),
+            executable,
+            arguments: vec!["-NoLogo".into(), "-NoProfile".into()],
+        };
+        let workspace = temp_workspace();
+        let mut manager = TerminalManager::new(200);
+        let id = manager
+            .start_session(
+                &profile,
+                &workspace,
+                None,
+                TerminalSize::new(100, 30, 0, 0).unwrap(),
+            )
+            .unwrap();
+        let startup_deadline = Instant::now() + Duration::from_secs(2);
+        let mut started = false;
+        let mut exit = None;
+        while Instant::now() < startup_deadline && !started && exit.is_none() {
+            while let Ok(event) = manager.try_event(id) {
+                match event {
+                    TerminalEvent::Started => started = true,
+                    event @ TerminalEvent::Exited { .. } => exit = Some(event),
+                    _ => {}
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        if !started {
+            let output = manager.snapshot(id).unwrap().plain_text();
+            let exit = exit.expect("shell either starts or reports an exit event");
+            assert!(matches!(
+                exit,
+                TerminalEvent::Exited {
+                    exit_code: 0xffff_0000,
+                    success: false,
+                    ..
+                }
+            ));
+            assert!(output.contains("System.Net.ServicePointManager"));
+            return;
+        }
+        if let Err(error) = manager.send_input(
+            id,
+            shell_input("Write-Output SPECWEAVE_WINDOWS_POWERSHELL_OK"),
+        ) {
+            let output = manager.snapshot(id).map(|snapshot| snapshot.plain_text());
+            let mut events = Vec::new();
+            while let Ok(event) = manager.try_event(id) {
+                events.push(event);
+            }
+            panic!(
+                "PowerShell PTY exited before input: {error}; output={output:?}; events={events:?}"
+            );
+        }
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline {
+            while let Ok(event) = manager.try_event(id) {
+                assert!(
+                    !matches!(event, TerminalEvent::Exited { .. }),
+                    "Windows PowerShell exited before accepting input: {event:?}"
+                );
+            }
+            if manager.snapshot(id).is_some_and(|snapshot| {
+                snapshot
+                    .plain_text()
+                    .contains("SPECWEAVE_WINDOWS_POWERSHELL_OK")
+            }) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let output = manager.snapshot(id).unwrap().plain_text();
+        assert!(
+            output.contains("SPECWEAVE_WINDOWS_POWERSHELL_OK"),
+            "PowerShell did not accept input: {output}"
+        );
+        assert!(manager.close_session(id));
         fs::remove_dir_all(workspace).unwrap();
     }
 

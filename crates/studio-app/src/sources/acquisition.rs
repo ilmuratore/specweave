@@ -2605,6 +2605,65 @@ mod tests {
     }
 
     #[test]
+    fn catalog_http_403_is_recorded_as_restricted_without_retry_or_candidates() {
+        let root = batch_temp();
+        let url = serve_once(|_request, mut stream| {
+            stream
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+        });
+        let catalog = crate::catalog::CatalogDefinition {
+            id: "restricted-fixture".into(),
+            producer: "Synthetic Producer".into(),
+            category: "Test".into(),
+            architecture: None,
+            device_family: None,
+            workspace_id: None,
+            catalog_url: url,
+            allowed_domains: vec!["127.0.0.1".into()],
+            connector: crate::catalog::CatalogConnector::HtmlAnchors,
+            access_note: None,
+            enabled: true,
+        };
+        let registry_path = root.join("catalogs.json");
+        fs::write(
+            &registry_path,
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 3,
+                "catalogs": [catalog],
+                "candidates": [],
+                "reports": [],
+                "excluded_candidate_ids": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let report = crate::catalog::discover_catalog(
+            &registry_path,
+            "restricted-fixture",
+            &[],
+            &loopback_policy(),
+        )
+        .unwrap();
+        assert_eq!(
+            report.status,
+            crate::catalog::CatalogMatchStatus::RestrictedAccess
+        );
+        assert!(report.detail.contains("HTTP 403"));
+        assert!(
+            report
+                .detail
+                .contains("no access restrictions were bypassed")
+        );
+        let registry = crate::catalog::CatalogRegistry::open(&registry_path).unwrap();
+        assert_eq!(registry.reports(), &[report]);
+        assert!(registry.candidates().is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn html_publication_without_download_url_is_checked_as_partial_not_acquisition_error() {
         let root = batch_temp();
         let url = serve_once(|request, mut stream| {

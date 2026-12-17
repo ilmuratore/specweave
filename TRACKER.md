@@ -1,5 +1,22 @@
 # Tracker
 
+## Follow-up after PR #10 — terminal, discovery, workspace/editor, shortcuts
+
+- Base verified locally: `eb474da2c59372317f07b0a4ed7770ebcec3936d` (PR #10 merged).
+- Windows ConPTY reproduction: Windows PowerShell reports `System.Net.ServicePointManager` and exits with `0xFFFF0000` before the PTY reports Started. `-NoProfile` and omitting `TERM`/`COLORTERM` did not resolve it. The UI now reports startup failure explicitly and preserves `cmd.exe` as an available shell. Manual PowerShell acceptance remains OPEN.
+- Shell choices now distinguish PowerShell 7 (`pwsh`), Windows PowerShell, and Command Prompt; terminal rename, multiple sessions, workspace start directory, resizing, close, and closed-channel reporting are covered by tests. Foreground Ctrl+C did not interrupt `ping` through ConPTY ETX on this host. The Windows interactive test is intentionally ignored pending a reliable PTY control-event implementation and maintainer rerun; Ctrl+C is NOT ACCEPTED.
+- Catalog task panic payloads are returned as explicit errors. Synthetic HTTP 403 discovery is classified as restricted access with no candidate registration or retry. Default AMD, NVIDIA, and Radeon GPUOpen catalog links were corrected; user-saved catalog settings are not migrated or overwritten. No vendor portal was live-tested.
+- Workspace exposes already-open editor files and reactivates an existing tab when opening a file again. Dock pane IDs/layout persistence are unchanged. Ctrl+F goes to global search except when editor text is focused, where editor Find wins.
+- Checks on this branch: `cargo +stable fmt --all -- --check` PASS; `cargo +stable clippy --offline --locked --workspace --all-targets -- -D warnings` PASS; `cargo +stable test --offline --locked --workspace` PASS (166 passed, 0 failed, 4 ignored); Debug and Release offline workspace builds PASS; `git diff --check` PASS. Ignored tests: Release scale benchmark, configured rust-analyzer integration, PDFium runtime, and Windows interactive Ctrl+C. The Windows Ctrl+C test was explicitly attempted before being ignored and did not interrupt a foreground `ping`.
+- GUI interaction was NOT RUN. The Windows PowerShell PTY diagnostic test passed by reproducing and checking the failure branch; it did not establish a working interactive PowerShell session. Check catalog 403 behavior is synthetic loopback only.
+
+### Remaining acceptance
+
+- Windows manual: launch each available shell; type and execute a command; verify workspace directory, two sessions, rename, resize, close, and Ctrl+C returning from a foreground command. For Windows PowerShell, record the exact .NET startup diagnostic; do not mark PASS unless input works. Check `pwsh` separately if installed.
+- Workspace/editor: open two files from the tree, re-open the first and confirm tab reuse, edit/save/dirty close, then restore a previously saved dock layout.
+- Search: Ctrl+F from normal UI opens global search and runs the current query; Ctrl+F with editor text focus opens editor Find without stealing to global search.
+- Discovery: a 403 shows access restriction independently of worker panic/error; no retries or acquisition are attempted.
+
 ## Current status after PR #9 merge
 - Current base verified for this work: `14dc49008575ee3fd22d22f905f2e626614cd521`; PRs #5-#9 are part of the current application line. The six C3 wireframes are reviewed as input, but maintainer visual approval is still pending.
 - Baseline on Windows / Rust 1.99.1 before edits: fmt, Clippy, Debug and Release build PASS; workspace tests 153 passed, 0 failed, 3 ignored. The maintainer's just-completed PC results were not included in the task context, so a numeric comparison is unavailable.

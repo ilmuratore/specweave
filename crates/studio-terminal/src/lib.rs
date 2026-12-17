@@ -38,17 +38,21 @@ pub struct ShellProfile {
 pub fn discover_shells() -> Vec<ShellProfile> {
     let candidates: &[(&str, &[&str], &[&str])] = if cfg!(windows) {
         &[
-            ("PowerShell 7", &["pwsh.exe", "pwsh"], &["-NoLogo"]),
+            (
+                "PowerShell 7 (pwsh)",
+                &["pwsh.exe", "pwsh"],
+                &["-NoLogo", "-NoProfile"],
+            ),
             (
                 "Windows PowerShell",
                 &["powershell.exe", "powershell"],
-                &["-NoLogo"],
+                &["-NoLogo", "-NoProfile"],
             ),
             ("Command Prompt", &["cmd.exe", "cmd"], &[]),
         ]
     } else {
         &[
-            ("PowerShell 7", &["pwsh"], &["-NoLogo"]),
+            ("PowerShell 7 (pwsh)", &["pwsh"], &["-NoLogo", "-NoProfile"]),
             ("Bash", &["bash"], &["-i"]),
             ("Zsh", &["zsh"], &["-i"]),
             ("Fish", &["fish"], &[]),
