@@ -1,11 +1,11 @@
 # Tracker
 
-## C2 document and source lifecycle - implementation in review
-- PR #6 is merged and supplies logical-document grouping, revision history, producer/category filters, and deterministic revision ordering. PR #7 is merged and gives catalog discovery a cancellable `studio-app` task.
-- This branch extends the source registry view with state/search/sort filters, bounded 40-document pages, exact-source selection, and explicit verification batches capped at 32 source IDs. Batch outcomes are reported per source, cancellation propagates through the verification service, and task drop joins its worker.
-- Verification failures are retained in the source registry activity history. Acquisition is available only for non-quarantined downloadable records with a valid direct HTTPS URL. Catalog candidate revisions are labeled as unverified candidates.
-- No registry schema change is intended. Unknown forward-compatible fields are preserved when source state is saved. Verification and acquisition tests use synthetic fixtures and a loopback-only test policy; production libraries, registries, databases and vendor portals were not accessed.
-- Remaining C2 limits: GUI rows are paged but summary matching is computed for the full registry; quarantined revisions remain ineligible for retry; interactive GUI acceptance remains pending. Do not treat HTTPS validators or file hashes as publisher authentication.
+## C2 document/source lifecycle and C3 wireframe handoff
+- PRs #6, #7, and #8 are merged. C2 retains logical document grouping, source-specific actions, revision history, bounded verification batches, cancellation, hash-checked re-index retry, and forward-compatible source-registry JSON fields.
+- Scale run on Windows / Rust 1.99.1 Release with synthetic 10k and 50k logical-document sets: the base implementation measured grouping at 583 ms / 19,073 ms and per-group local matching at 1,032 ms / 134,540 ms. The shared source/revision and ID/hash indexes measured 43 ms / 256 ms grouping and 10 ms / 73 ms matching. Measurements and reproduction command are in `docs/development/active/C2-C3-WIREFRAMES.md`; CPU/RAM inventory was unavailable because WMI access was denied.
+- The optimized matcher is checked against reference results for 10,000 logical documents. Filter, page-window, revision-history, and ambiguous-order regressions use synthetic data. Interactive GUI acceptance remains pending; no claim of maintainer acceptance is made.
+- Six static C3 proposals are in `docs/development/active/C3-WIREFRAMES.html`, with review rules and acceptance checklist in `docs/development/active/C2-C3-WIREFRAMES.md`. All six wireframes await maintainer review before visual implementation.
+- No production library, registry, database, model, or live vendor portal was accessed. HTTPS and hashes remain separate from publisher authenticity.
 
 ## C0/C1 deep cleanup — in progress
 - Updated base: `01c74d7389dfc84a1b8c8fb2858cb02ffce3eba7`; PR #1, #3, and #4 merge commits are reachable. This work is on `cleanup/c0-c1-codebase`.
