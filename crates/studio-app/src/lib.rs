@@ -21,7 +21,8 @@ pub use sources::{
     AcquisitionTask, CustomCategory, MetadataProvenance, OfficialSource, OfficialSourceRegistry,
     RegisteredDocumentGroup, SourceActivity, SourceError, SourceEvidence, SourceResourceKind,
     SourceRevision, SourceScope, SourceStatus, SourceVerification, StagedCandidate,
-    group_registered_sources, match_registered_local_documents, start_source_acquisition_batch,
+    group_registered_sources, match_registered_local_documents,
+    match_registered_local_documents_by_group, start_source_acquisition_batch,
     start_source_revision_reindex, start_source_verification_batch,
 };
 use studio_indexer::{ParserSupport, index_library, scan};
