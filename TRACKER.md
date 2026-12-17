@@ -4,7 +4,7 @@
 - PR #6 is merged and supplies logical-document grouping, revision history, producer/category filters, and deterministic revision ordering. PR #7 is merged and gives catalog discovery a cancellable `studio-app` task.
 - This branch extends the source registry view with state/search/sort filters, bounded 40-document pages, exact-source selection, and explicit verification batches capped at 32 source IDs. Batch outcomes are reported per source, cancellation propagates through the verification service, and task drop joins its worker.
 - Verification failures are retained in the source registry activity history. Acquisition is available only for non-quarantined downloadable records with a valid direct HTTPS URL. Catalog candidate revisions are labeled as unverified candidates.
-- No registry schema change is intended. Verification and acquisition tests use synthetic fixtures and a loopback-only test policy; production libraries, registries, databases and vendor portals were not accessed.
+- No registry schema change is intended. Unknown forward-compatible fields are preserved when source state is saved. Verification and acquisition tests use synthetic fixtures and a loopback-only test policy; production libraries, registries, databases and vendor portals were not accessed.
 - Remaining C2 limits: GUI rows are paged but summary matching is computed for the full registry; quarantined revisions remain ineligible for retry; interactive GUI acceptance remains pending. Do not treat HTTPS validators or file hashes as publisher authentication.
 
 ## C0/C1 deep cleanup — in progress
