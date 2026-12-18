@@ -15,8 +15,7 @@ studio-editor.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "rustls"] }
-scraper.workspace = true
 
 [dev-dependencies]
 zip.workspace = true
+lopdf.workspace = true

@@ -1,5 +1,29 @@
 # Tracker
 
+## PowerShell 7 follow-up on PR #12
+- Root cause of the false SKIP: Windows App Execution Alias paths under `WindowsApps\\Microsoft.PowerShell_8wekyb3d8bbwe` are valid files but Rust `canonicalize()` returns `None` for the alias. Discovery previously discarded that result. `Get-Command`/`where.exe` found the alias, and the Rust process PATH included its directory.
+- Discovery now searches the nested PowerShell WindowsApps directory and preserves the absolute alias path after `is_file()` succeeds. It keeps `pwsh.exe` distinct from `powershell.exe`. `SPECWEAVE_PWSH_PATH` provides a deterministic explicit override for tests/diagnostics while normal PATH/install discovery remains active.
+- The PTY preserves inherited `PATH` and prepends the selected executable directory. The `pwsh` profile uses `-NoLogo -NoProfile` and verifies the actual major version before a private OSC readiness marker permits the UI to report `Running`; the shell remains interactive. A version guard failure exits with code 70 and leaves original process output visible.
+- Windows maintainer-host evidence: PowerShell 7.7.1 starts directly and under ConPTY. Both the explicit absolute path and automatic PATH resolution passed; PTY output contained `PS7_VERSION=7.7.1` and `PS7-PTY-OK`. Windows PowerShell 5.1 remains separately tested and reproduces `4294901760` with `System.Net.ServicePointManager` under ConPTY.
+- `Get-Command` found the per-user package alias; `where.exe` returned that alias and the WindowsApps root alias. Rust PATH lookup selected the package alias; `canonicalize()` returned `None`, demonstrating the original failure. The app PATH was not stale in this run.
+- Final Windows stable gates for this change: 100 tests passed, 0 failed, 3 ignored; fmt, Clippy, Debug/Release offline builds, and `git diff --check` passed. The dedicated PowerShell 7 PTY test passed with and without the explicit override.
+
+## Current status after PR #11 merge (supersedes earlier active discovery items)
+- Base: `64a8db247cdc2c6e6f239288095295a9fe5b8bf2`; the current change is isolated on `feature/library-manifest-remove-discovery`.
+- Product decision: web catalog discovery, HTML candidate extraction, candidate registration, source downloads/updates, and scheduled acquisition have been removed from the application and CLI. Old `Sources` dock IDs still deserialize and route to Library only for saved-layout compatibility. Obsolete settings are retained as opaque JSON fields during saves; no registry, library file, database, or user data is migrated or deleted.
+- Curated manifest implementation: versioned JSON schema, release notes, added/updated/removed/replaced entries, previous-entry references, code repository commits, optional package URLs, safe local path validation, PDF signature and parser checks, SHA-256 comparison, and previous-release revision comparison. SHA-256 confirms only byte agreement with the manifest, not producer authenticity. Synthetic fixture tests only.
+- Workspace/Editor convergence from PR #11 is retained. Terminal commands now enter through the focused terminal surface and are sent to the selected running PTY session; the separate command-entry field is removed. Keyboard mapping and single-line paste rejection have regression tests. Windows GUI typing/paste/Backspace/Enter/Ctrl+C acceptance was not performed in this environment and remains pending maintainer confirmation.
+- `pwsh` detection is distinct from Windows PowerShell and `cmd.exe`; when absent, UI text says it was not found on PATH or in standard install directories. The PowerShell 7 PTY requirement passed on this maintainer host in the follow-up above. Windows PowerShell .NET `ServicePointManager` still fails under ConPTY as a separate compatibility issue.
+- Discovery-related app modules, UI controls/state, settings controls, and CLI commands were deleted after reference search. Historical audit text below is retained as history and is not an active product requirement. The legacy layout ID and opaque old settings are intentional compatibility code; source/revision attribution in local indexing/search remains active.
+- Windows / stable Rust automated gates after direct terminal input: `cargo +stable fmt --all -- --check` PASS; `cargo +stable clippy --offline --locked --workspace --all-targets -- -D warnings` PASS; `cargo +stable test --offline --locked --workspace` PASS (94 passed, 0 failed, 3 ignored); offline locked Debug and Release workspace builds PASS; `git diff --check` PASS. Ignored tests: real rust-analyzer, PDFium runtime, and interactive Windows Ctrl+C acceptance.
+
+### Manual Windows acceptance still required
+1. Launch the app in an isolated synthetic workspace. Start `cmd.exe`, type `echo input-check`, use Backspace, press Enter, and confirm output.
+2. Paste a harmless command, create and rename a second session, switch between both, resize the dock panel, and close one session.
+3. Run `ping -n 20 127.0.0.1`, use the terminal Ctrl+C control, and confirm only the foreground command stops while the app and session remain available.
+4. Select Windows PowerShell and `pwsh` only when installed; startup state must report failure accurately. If `pwsh` is absent, confirm the availability message and `cmd.exe` still works.
+5. In Library/manifest CLI, use a throwaway synthetic directory and manifest; never point the check at the production library for acceptance.
+
 ## Follow-up after PR #10 — terminal, discovery, workspace/editor, shortcuts
 
 - Base verified locally: `eb474da2c59372317f07b0a4ed7770ebcec3936d` (PR #10 merged).

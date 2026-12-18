@@ -2,22 +2,18 @@ use eframe::egui;
 use egui_dock::{DockArea, DockState, TabViewer};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     fs::OpenOptions,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Arc,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use studio_app::{
-    AcquisitionEvent, AcquisitionPolicy, AcquisitionProgress, AcquisitionReport, AcquisitionTask,
-    CancellationToken, CatalogCandidate, CatalogDiscoveryEvent, CatalogDiscoveryPhase,
-    CatalogDiscoveryTask, DEFAULT_MAX_TEXT_BYTES, IndexOperationReport, IndexProgress,
-    InventorySummary, MetadataProvenance, OfficialSource, ScanConfig, SearchHit, SourceEvidence,
-    SourceRegistrySnapshot, SourceResourceKind, SourceScope, SourceStatus, StudioApplication,
-    WorkspaceStatus,
+    CancellationToken, DEFAULT_MAX_TEXT_BYTES, IndexOperationReport, IndexProgress,
+    InventorySummary, ScanConfig, SearchHit, StudioApplication, WorkspaceStatus,
 };
 use studio_editor::{DEFAULT_MAX_EDITOR_BYTES, EditorDocument, LineEnding};
 use studio_terminal::{
@@ -92,31 +88,78 @@ fn find_shortcut_target(editor_text_has_focus: bool) -> FindShortcutTarget {
     }
 }
 
-fn catalog_status_label(status: studio_app::CatalogMatchStatus, english: bool) -> &'static str {
-    match (status, english) {
-        (studio_app::CatalogMatchStatus::RestrictedAccess, true) => {
-            "Access denied / portal restriction"
+fn pwsh_unavailable_message(shells: &[ShellProfile], english: bool) -> Option<&'static str> {
+    (!shells
+        .iter()
+        .any(|shell| shell.name == "PowerShell 7 (pwsh)"))
+    .then_some(if english {
+        "PowerShell 7 (pwsh) was not found on PATH or in standard install directories."
+    } else {
+        "PowerShell 7 (pwsh) non è installato o non è presente nel PATH."
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TerminalInputAction {
+    Bytes(Vec<u8>),
+    Interrupt,
+    RejectedPaste,
+}
+
+fn terminal_input_actions(events: &[egui::Event]) -> Vec<TerminalInputAction> {
+    let mut actions = Vec::new();
+    for event in events {
+        match event {
+            egui::Event::Text(text) if !text.is_empty() => {
+                actions.push(TerminalInputAction::Bytes(text.as_bytes().to_vec()));
+            }
+            egui::Event::Paste(text) => {
+                if text.len() <= 64 * 1024 && !text.chars().any(|c| c.is_control()) {
+                    actions.push(TerminalInputAction::Bytes(text.as_bytes().to_vec()));
+                } else {
+                    actions.push(TerminalInputAction::RejectedPaste);
+                }
+            }
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                if modifiers.ctrl && !modifiers.shift && *key == egui::Key::C {
+                    actions.push(TerminalInputAction::Interrupt);
+                    continue;
+                }
+                let bytes: &[u8] = match key {
+                    egui::Key::Enter => b"\r",
+                    egui::Key::Backspace => b"\x7f",
+                    egui::Key::Tab if modifiers.shift => b"\x1b[Z",
+                    egui::Key::Tab => b"\t",
+                    egui::Key::Escape => b"\x1b",
+                    egui::Key::ArrowUp => b"\x1b[A",
+                    egui::Key::ArrowDown => b"\x1b[B",
+                    egui::Key::ArrowRight => b"\x1b[C",
+                    egui::Key::ArrowLeft => b"\x1b[D",
+                    egui::Key::Home => b"\x1b[H",
+                    egui::Key::End => b"\x1b[F",
+                    egui::Key::Delete => b"\x1b[3~",
+                    egui::Key::Insert if !modifiers.shift => b"\x1b[2~",
+                    egui::Key::PageUp => b"\x1b[5~",
+                    egui::Key::PageDown => b"\x1b[6~",
+                    _ => &[],
+                };
+                if !bytes.is_empty() {
+                    actions.push(TerminalInputAction::Bytes(bytes.to_vec()));
+                }
+            }
+            _ => {}
         }
-        (studio_app::CatalogMatchStatus::RestrictedAccess, false) => {
-            "Accesso negato / restrizione del portale"
-        }
-        (studio_app::CatalogMatchStatus::SourceUnreachable, true) => "Catalog unreachable",
-        (studio_app::CatalogMatchStatus::SourceUnreachable, false) => "Catalogo irraggiungibile",
-        (studio_app::CatalogMatchStatus::UpToDate, true) => "Up to date",
-        (studio_app::CatalogMatchStatus::UpToDate, false) => "Aggiornato",
-        (studio_app::CatalogMatchStatus::UpdateAvailable, true) => "Update available",
-        (studio_app::CatalogMatchStatus::UpdateAvailable, false) => "Aggiornamento disponibile",
-        (studio_app::CatalogMatchStatus::Missing, true) => "Missing locally",
-        (studio_app::CatalogMatchStatus::Missing, false) => "Assente localmente",
-        (studio_app::CatalogMatchStatus::Duplicate, true) => "Duplicate candidate",
-        (studio_app::CatalogMatchStatus::Duplicate, false) => "Candidato duplicato",
-        (studio_app::CatalogMatchStatus::Partial, true) => "Partial / limited evidence",
-        (studio_app::CatalogMatchStatus::Partial, false) => "Parziale / prove limitate",
-        (studio_app::CatalogMatchStatus::Unverified, true) => "Unverified",
-        (studio_app::CatalogMatchStatus::Unverified, false) => "Non verificato",
-        (studio_app::CatalogMatchStatus::Unsupported, true) => "Unsupported response",
-        (studio_app::CatalogMatchStatus::Unsupported, false) => "Risposta non supportata",
     }
+    actions
+}
+
+fn terminal_session_accepts_input(status: Option<&str>) -> bool {
+    status == Some("Running")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,10 +177,6 @@ struct UserSettings {
     max_text_bytes: u64,
     #[serde(default)]
     dock_layout: Option<Vec<Pane>>,
-    #[serde(default)]
-    source_registry_path: String,
-    #[serde(default = "default_catalog_registry_path")]
-    catalog_registry_path: String,
     #[serde(default)]
     workspace_tree_expanded: Vec<String>,
     #[serde(default)]
@@ -166,12 +205,12 @@ struct UserSettings {
     terminal_font_size: u16,
     #[serde(default = "default_terminal_scrollback")]
     terminal_scrollback_rows: u32,
-    #[serde(default = "default_source_download_limit_mib")]
-    source_download_limit_mib: u32,
-    #[serde(default)]
-    source_check_interval_hours: u16,
     #[serde(default)]
     ai_provider: studio_ai::ProviderConfig,
+    /// Retains obsolete and future settings during ordinary saves without exposing removed features.
+    #[serde(default)]
+    #[serde(flatten)]
+    preserved_settings: BTreeMap<String, serde_json::Value>,
 }
 
 fn default_ui_scale() -> u16 {
@@ -194,18 +233,6 @@ fn default_terminal_font_size() -> u16 {
 }
 fn default_terminal_scrollback() -> u32 {
     5000
-}
-fn default_source_download_limit_mib() -> u32 {
-    512
-}
-fn default_catalog_registry_path() -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("config/official-catalogs.json")
-        .to_string_lossy()
-        .into_owned()
 }
 const PDF_ZOOM_PRESETS: [u16; 8] = [50, 75, 100, 125, 150, 200, 300, 400];
 
@@ -259,14 +286,6 @@ impl Default for UserSettings {
             excluded_extensions: default_exclusion_extensions(),
             max_text_bytes: DEFAULT_MAX_TEXT_BYTES,
             dock_layout: None,
-            source_registry_path: std::env::current_exe()
-                .ok()
-                .and_then(|path| path.parent().map(Path::to_path_buf))
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join("config/official-source-registry.json")
-                .to_string_lossy()
-                .into_owned(),
-            catalog_registry_path: default_catalog_registry_path(),
             workspace_tree_expanded: Vec::new(),
             workspace_tree_selected: None,
             ui_scale_percent: default_ui_scale(),
@@ -281,163 +300,9 @@ impl Default for UserSettings {
             dock_state: None,
             terminal_font_size: default_terminal_font_size(),
             terminal_scrollback_rows: default_terminal_scrollback(),
-            source_download_limit_mib: default_source_download_limit_mib(),
-            source_check_interval_hours: 0,
             ai_provider: studio_ai::ProviderConfig::default(),
+            preserved_settings: BTreeMap::new(),
         }
-    }
-}
-
-/// Keeps legacy catalog JSON out of the source/revision registry path. The original file is
-/// retained; migration copies bytes only when the destination does not already exist.
-fn migrate_legacy_registry_path(settings: &mut UserSettings) -> Result<(), String> {
-    let source_path = PathBuf::from(&settings.source_registry_path);
-    let catalog_path = PathBuf::from(&settings.catalog_registry_path);
-    if same_registry_path(&source_path, &catalog_path) {
-        return Err(format!(
-            "Source and catalog registries resolve to the same file ({}); persistence is paused to protect existing data.",
-            source_path.display()
-        ));
-    }
-    if source_path.as_os_str().is_empty() || !source_path.exists() {
-        return Ok(());
-    }
-    let bytes = std::fs::read(&source_path).map_err(|error| {
-        format!(
-            "Cannot inspect legacy registry {}: {error}",
-            source_path.display()
-        )
-    })?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
-        format!(
-            "Legacy registry {} is not valid JSON and was preserved: {error}",
-            source_path.display()
-        )
-    })?;
-    if value.get("catalogs").is_some() {
-        if source_path == catalog_path {
-            return Err(format!(
-                "Source and catalog registries resolve to the same file: {}",
-                source_path.display()
-            ));
-        }
-        if catalog_path.exists() {
-            let existing = std::fs::read(&catalog_path).map_err(|error| {
-                format!(
-                    "Cannot inspect existing catalog registry {}: {error}",
-                    catalog_path.display()
-                )
-            })?;
-            if existing == bytes {
-                settings.source_registry_path = source_path
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join("official-source-registry.json")
-                    .to_string_lossy()
-                    .into_owned();
-                return Ok(());
-            }
-            settings.source_registry_path = source_path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join("official-source-registry.json")
-                .to_string_lossy()
-                .into_owned();
-            return Err(format!(
-                "Legacy catalog registry {} was preserved. Existing catalog registry {} differs and was not overwritten; source data now uses {}.",
-                source_path.display(),
-                catalog_path.display(),
-                settings.source_registry_path
-            ));
-        }
-        copy_registry_atomically(&source_path, &catalog_path, &bytes)?;
-        let source_root = source_path.parent().unwrap_or_else(|| Path::new("."));
-        settings.source_registry_path = source_root
-            .join("official-source-registry.json")
-            .to_string_lossy()
-            .into_owned();
-    }
-    Ok(())
-}
-
-fn copy_registry_atomically(source: &Path, destination: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = destination
-        .parent()
-        .ok_or("Catalog registry has no parent")?;
-    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    if destination.exists() {
-        return Err(format!(
-            "Destination already exists and was not overwritten: {}",
-            destination.display()
-        ));
-    }
-    let file_name = destination
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
-    let temp = parent.join(format!(".{file_name}.migration-{}.tmp", std::process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .map_err(|error| {
-            format!(
-                "Cannot create migration temp for {}: {error}",
-                destination.display()
-            )
-        })?;
-    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
-        drop(file);
-        let _ = std::fs::remove_file(&temp);
-        return Err(format!(
-            "Cannot persist migration temp for {}: {error}",
-            destination.display()
-        ));
-    }
-    drop(file);
-    let copied = match std::fs::read(&temp) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            let _ = std::fs::remove_file(&temp);
-            return Err(error.to_string());
-        }
-    };
-    if copied != bytes {
-        let _ = std::fs::remove_file(&temp);
-        return Err(format!(
-            "Migration hash/byte validation failed for {}; source {} is preserved.",
-            destination.display(),
-            source.display()
-        ));
-    }
-    if destination.exists() {
-        let _ = std::fs::remove_file(&temp);
-        return Err(format!(
-            "Destination appeared during migration and was not overwritten: {}",
-            destination.display()
-        ));
-    }
-    std::fs::rename(&temp, destination).map_err(|error| {
-        let _ = std::fs::remove_file(&temp);
-        format!(
-            "Atomic migration rename failed for {}: {error}; source {} is preserved.",
-            destination.display(),
-            source.display()
-        )
-    })
-}
-
-fn same_registry_path(left: &Path, right: &Path) -> bool {
-    let left = std::fs::canonicalize(left).unwrap_or_else(|_| left.to_path_buf());
-    let right = std::fs::canonicalize(right).unwrap_or_else(|_| right.to_path_buf());
-    #[cfg(windows)]
-    {
-        left.to_string_lossy()
-            .eq_ignore_ascii_case(&right.to_string_lossy())
-    }
-    #[cfg(not(windows))]
-    {
-        left == right
     }
 }
 
@@ -456,76 +321,6 @@ enum AiUiMessage {
     EmbeddingDigest(Option<String>),
     ConversationTurn(String, String, String, String),
     Finished,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum SourceDocumentFilter {
-    #[default]
-    All,
-    Missing,
-    UpdatesAvailable,
-    Problems,
-    Unverified,
-    PresentAndUpdated,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum SourceDocumentSort {
-    #[default]
-    CategoryProducerTitle,
-    ProducerTitle,
-    UpdatesFirst,
-    RecentlyChecked,
-}
-
-#[derive(Debug, Clone)]
-struct SourceDocumentSummary {
-    local_present: bool,
-    identity_match_available: bool,
-    has_update: bool,
-    has_problem: bool,
-    unverified: bool,
-    present_and_updated: bool,
-    local_presence_label: &'static str,
-    indexing_label: &'static str,
-    local_revision_label: String,
-    integrity_label: String,
-    remote_revision_label: String,
-    update_label: String,
-}
-
-struct SourceRegistryView {
-    snapshot: SourceRegistrySnapshot,
-    summaries: Vec<SourceDocumentSummary>,
-    local_lookup_error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SourceRegistryViewKey {
-    registry_path: PathBuf,
-    database_path: PathBuf,
-    library_path: PathBuf,
-}
-
-struct SourceRegistryViewCache {
-    key: SourceRegistryViewKey,
-    result: Result<Arc<SourceRegistryView>, String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SourceFilterKey {
-    producer: String,
-    category: String,
-    query: String,
-    status: SourceDocumentFilter,
-    sort: SourceDocumentSort,
-}
-
-struct SourceFilteredRows {
-    key: SourceFilterKey,
-    group_indices: Arc<[usize]>,
-    source_ids: Arc<[String]>,
-    library_source_ids: Arc<[String]>,
 }
 
 struct StudioApp {
@@ -563,46 +358,6 @@ struct StudioState {
     goto_offset: Option<usize>,
     requested_pane: Option<Pane>,
     editor_position: Option<(usize, usize)>,
-    source_id: String,
-    source_producer: String,
-    source_category: String,
-    source_architecture: String,
-    source_family: String,
-    source_version: String,
-    source_expected_format: String,
-    source_expected_sha256: String,
-    source_auto_update_authorized: bool,
-    source_publication_url: String,
-    source_download_url: String,
-    source_document_id: String,
-    source_revision: String,
-    source_publication_date: String,
-    source_license: String,
-    source_restrictions: String,
-    source_scope: SourceScope,
-    source_candidate_path: String,
-    source_message: Option<String>,
-    source_operation: Option<AcquisitionTask>,
-    source_monitor: Option<AcquisitionTask>,
-    source_monitor_due: Option<Instant>,
-    source_monitor_interval_hours: u16,
-    source_progress: Option<AcquisitionProgress>,
-    source_report: Option<AcquisitionReport>,
-    source_operation_error: Option<String>,
-    source_registry_view: Option<SourceRegistryViewCache>,
-    source_filtered_rows: Option<SourceFilteredRows>,
-    source_catalog_id: String,
-    source_filter_producer: String,
-    source_filter_category: String,
-    source_filter_status: SourceDocumentFilter,
-    source_sort_order: SourceDocumentSort,
-    source_search: String,
-    source_page: usize,
-    source_check_selected: BTreeSet<String>,
-    catalog_candidates: Vec<CatalogCandidate>,
-    catalog_selected: BTreeMap<String, bool>,
-    catalog_discovery_task: Option<CatalogDiscoveryTask>,
-    catalog_discovery_message: Option<String>,
     open_file_dialog: bool,
     open_file_path: String,
     about_dialog: bool,
@@ -648,12 +403,10 @@ struct StudioState {
     terminal_shell_index: usize,
     terminal_selected: Option<TerminalSessionId>,
     terminal_names: BTreeMap<TerminalSessionId, String>,
-    terminal_session_shells: BTreeMap<TerminalSessionId, String>,
+    terminal_session_shells: BTreeMap<TerminalSessionId, ShellProfile>,
     terminal_rename: Option<TerminalSessionId>,
     terminal_rename_buffer: String,
-    terminal_input: String,
-    terminal_history: Vec<String>,
-    terminal_history_index: Option<usize>,
+    terminal_surface_focus: Option<TerminalSessionId>,
     terminal_status: BTreeMap<TerminalSessionId, String>,
     terminal_error: Option<String>,
     terminal_scrollback_offset: usize,
@@ -735,46 +488,6 @@ impl StudioApp {
                 goto_offset: None,
                 requested_pane: None,
                 editor_position: None,
-                source_id: String::new(),
-                source_producer: String::new(),
-                source_category: String::new(),
-                source_architecture: String::new(),
-                source_family: String::new(),
-                source_version: String::new(),
-                source_expected_format: String::new(),
-                source_expected_sha256: String::new(),
-                source_auto_update_authorized: false,
-                source_publication_url: String::new(),
-                source_download_url: String::new(),
-                source_document_id: String::new(),
-                source_revision: String::new(),
-                source_publication_date: String::new(),
-                source_license: String::new(),
-                source_restrictions: String::new(),
-                source_scope: SourceScope::Library,
-                source_candidate_path: String::new(),
-                source_message: None,
-                source_operation: None,
-                source_monitor: None,
-                source_monitor_due: None,
-                source_monitor_interval_hours: 0,
-                source_progress: None,
-                source_report: None,
-                source_operation_error: None,
-                source_registry_view: None,
-                source_filtered_rows: None,
-                source_catalog_id: "intel-cpu".into(),
-                source_filter_producer: "__all__".into(),
-                source_filter_category: "__all__".into(),
-                source_filter_status: SourceDocumentFilter::All,
-                source_sort_order: SourceDocumentSort::CategoryProducerTitle,
-                source_search: String::new(),
-                source_page: 0,
-                source_check_selected: BTreeSet::new(),
-                catalog_candidates: Vec::new(),
-                catalog_selected: BTreeMap::new(),
-                catalog_discovery_task: None,
-                catalog_discovery_message: None,
                 open_file_dialog: false,
                 open_file_path: String::new(),
                 about_dialog: false,
@@ -823,9 +536,7 @@ impl StudioApp {
                 terminal_session_shells: BTreeMap::new(),
                 terminal_rename: None,
                 terminal_rename_buffer: String::new(),
-                terminal_input: String::new(),
-                terminal_history: Vec::new(),
-                terminal_history_index: None,
+                terminal_surface_focus: None,
                 terminal_status: BTreeMap::new(),
                 terminal_error: None,
                 terminal_scrollback_offset: 0,
@@ -1067,15 +778,6 @@ fn configured_exclusions(value: &str) -> Vec<String> {
     names
 }
 
-fn nonempty_option(value: &str) -> Option<String> {
-    let value = value.trim();
-    (!value.is_empty()).then(|| value.to_owned())
-}
-
-fn source_monitor_due(now: Instant, interval_hours: u16) -> Option<Instant> {
-    (interval_hours > 0).then(|| now + Duration::from_secs(u64::from(interval_hours) * 60 * 60))
-}
-
 fn normalize_terminal_session_name(id: TerminalSessionId, value: &str) -> String {
     let value = value.trim();
     if value.is_empty() {
@@ -1101,109 +803,6 @@ fn configured_extensions(value: &str) -> Vec<String> {
 }
 
 impl StudioState {
-    fn ensure_source_registry_view(&mut self, force: bool) {
-        let key = SourceRegistryViewKey {
-            registry_path: PathBuf::from(&self.settings.source_registry_path),
-            database_path: PathBuf::from(&self.settings.database_path),
-            library_path: PathBuf::from(&self.settings.library_root),
-        };
-        let is_current = self
-            .source_registry_view
-            .as_ref()
-            .is_some_and(|cached| cached.key == key);
-        if !force && is_current {
-            return;
-        }
-        self.source_filtered_rows = None;
-        let view = StudioApplication::source_registry_snapshot(&key.registry_path)
-            .map_err(|error| error.to_string())
-            .map(|snapshot| {
-                let local_lookup = self.application.as_ref().map(|application| {
-                    application.local_documents_for_source_groups(&snapshot.groups)
-                });
-                let (indexed, available, error) = match local_lookup {
-                    Some(Ok(documents)) => (documents, true, None),
-                    Some(Err(error)) => (Vec::new(), false, Some(error.to_string())),
-                    None => (Vec::new(), false, Some("database is not connected".into())),
-                };
-                let matches = studio_app::match_registered_local_documents_by_group(
-                    &snapshot.groups,
-                    &indexed,
-                );
-                let index_by_id = indexed
-                    .iter()
-                    .enumerate()
-                    .map(|(index, document)| (document.id.as_str(), index))
-                    .collect::<BTreeMap<_, _>>();
-                let local_document_indices = matches
-                    .into_iter()
-                    .map(|(identity, documents)| {
-                        let indices = documents
-                            .iter()
-                            .filter_map(|document| index_by_id.get(document.id.as_str()).copied())
-                            .collect::<Vec<_>>();
-                        (identity, indices)
-                    })
-                    .collect::<BTreeMap<_, _>>();
-                let library_root = key.library_path.clone();
-                let summaries = snapshot
-                    .groups
-                    .iter()
-                    .map(|group| {
-                        let local_matches = local_document_indices
-                            .get(&group.identity)
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|index| indexed.get(*index))
-                            .collect::<Vec<_>>();
-                        source_document_summary(group, &local_matches, &library_root, available)
-                    })
-                    .collect();
-                Arc::new(SourceRegistryView {
-                    snapshot,
-                    summaries,
-                    local_lookup_error: error,
-                })
-            });
-        self.source_registry_view = Some(SourceRegistryViewCache { key, result: view });
-    }
-
-    fn invalidate_source_registry_view(&mut self) {
-        self.source_registry_view = None;
-        self.source_filtered_rows = None;
-    }
-
-    fn selected_source_can_download(&self, source_id: &str) -> bool {
-        self.source_registry_view
-            .as_ref()
-            .and_then(|cached| cached.result.as_ref().ok())
-            .is_some_and(|snapshot| {
-                snapshot
-                    .snapshot
-                    .sources
-                    .iter()
-                    .find(|source| source.id == source_id)
-                    .is_some_and(OfficialSource::can_download)
-            })
-    }
-
-    fn source_acquisition_policy(&self) -> AcquisitionPolicy {
-        let mut policy = AcquisitionPolicy::default();
-        policy.max_download_bytes =
-            u64::from(self.settings.source_download_limit_mib.clamp(1, 2048)) * 1024 * 1024;
-        policy.max_traffic_bytes = policy.max_download_bytes.saturating_mul(2);
-        policy.max_index_bytes = self.settings.max_text_bytes;
-        policy
-    }
-
-    fn stop_source_monitor(&mut self) {
-        if let Some(monitor) = self.source_monitor.take() {
-            monitor.cancel();
-            let hours = self.settings.source_check_interval_hours;
-            self.source_monitor_due = source_monitor_due(Instant::now(), hours);
-        }
-    }
-
     fn start_terminal(&mut self) {
         let Some(shell) = self.terminal_shells.get(self.terminal_shell_index).cloned() else {
             self.terminal_error = Some("No supported shell was found on PATH.".into());
@@ -1228,11 +827,12 @@ impl StudioState {
             Ok(id) => {
                 self.terminal_selected = Some(id);
                 self.terminal_names.insert(id, format!("Session {id}"));
-                self.terminal_session_shells.insert(id, shell.name.clone());
+                self.terminal_session_shells.insert(id, shell.clone());
                 self.terminal_status.insert(id, "Starting…".into());
                 self.terminal_last_sizes.remove(&id);
                 self.terminal_scrollback_offset = 0;
                 self.terminal_error = None;
+                self.terminal_surface_focus = Some(id);
                 self.requested_pane = Some(Pane::Terminal);
             }
             Err(error) => self.terminal_error = Some(error),
@@ -1262,7 +862,19 @@ impl StudioState {
                         && self
                             .terminal_session_shells
                             .get(&id)
-                            .is_some_and(|shell| shell == "Windows PowerShell");
+                            .is_some_and(|shell| shell.name == "Windows PowerShell");
+                    if !success
+                        && !is_windows_powershell_host_failure
+                        && self.terminal_error.is_none()
+                        && let Some(shell) = self.terminal_session_shells.get(&id)
+                    {
+                        self.terminal_error = Some(format!(
+                            "{} ({}) with arguments {:?} exited with code {exit_code}; original process output remains visible in the terminal.",
+                            shell.name,
+                            shell.executable.display(),
+                            shell.arguments
+                        ));
+                    }
                     let state = if is_windows_powershell_host_failure {
                         if self.english {
                             self.terminal_error = Some("Windows PowerShell could not initialize its .NET console host (0xFFFF0000). Read the shell output for the ServicePointManager detail; use Command Prompt or install PowerShell 7 (pwsh).".into());
@@ -1281,6 +893,7 @@ impl StudioState {
                     self.terminal_status.insert(id, state);
                 }
                 studio_terminal::TerminalEvent::Error(error) => {
+                    self.terminal_error = Some(error.clone());
                     self.terminal_status.insert(id, format!("Error: {error}"));
                 }
                 studio_terminal::TerminalEvent::Closed => {
@@ -1474,21 +1087,6 @@ impl StudioState {
                         self.settings.library_root = settings.library_root;
                     }
                     self.settings.workspace_path = settings.workspace_path;
-                    self.settings.source_registry_path =
-                        if settings.source_registry_path.trim().is_empty() {
-                            UserSettings::default().source_registry_path
-                        } else {
-                            settings.source_registry_path
-                        };
-                    self.settings.catalog_registry_path =
-                        if settings.catalog_registry_path.trim().is_empty() {
-                            default_catalog_registry_path()
-                        } else {
-                            settings.catalog_registry_path
-                        };
-                    if let Err(error) = migrate_legacy_registry_path(&mut self.settings) {
-                        self.settings_message = Some(error);
-                    }
                     self.settings.max_text_bytes = settings.max_text_bytes.clamp(1, 1_073_741_824);
                     self.settings.ui_scale_percent = settings.ui_scale_percent.clamp(100, 200);
                     self.settings.font_size = settings.font_size.clamp(12, 32);
@@ -1506,10 +1104,6 @@ impl StudioState {
                     self.settings.terminal_font_size = settings.terminal_font_size.clamp(10, 30);
                     self.settings.terminal_scrollback_rows =
                         settings.terminal_scrollback_rows.clamp(100, 50_000);
-                    self.settings.source_download_limit_mib =
-                        settings.source_download_limit_mib.clamp(1, 2048);
-                    self.settings.source_check_interval_hours =
-                        settings.source_check_interval_hours.min(24 * 30);
                 }
                 Err(error) => {
                     self.settings_message = Some(format!("Settings file is invalid: {error}"))
@@ -1572,7 +1166,6 @@ impl StudioState {
             cancellation.cancel();
         }
         self.application = None;
-        self.invalidate_source_registry_view();
         self.database_summary = None;
         self.results.clear();
         self.selected = None;
@@ -1728,9 +1321,6 @@ impl StudioState {
                         context.request_repaint();
                     }
                     if let Some(report) = message.report {
-                        if report.is_ok() {
-                            self.invalidate_source_registry_view();
-                        }
                         match report {
                             Ok(report) => self.scan_report = Some(report),
                             Err(error) => self.scan_error = Some(error),
@@ -1752,200 +1342,6 @@ impl StudioState {
                     break;
                 }
             }
-        }
-    }
-
-    fn poll_source_operation(&mut self, context: &egui::Context) {
-        let Some(operation) = &self.source_operation else {
-            return;
-        };
-        let mut events = Vec::new();
-        while let Ok(event) = operation.try_recv() {
-            events.push(event);
-        }
-        for event in events {
-            match event {
-                AcquisitionEvent::Progress(progress) => {
-                    self.source_progress = Some(progress);
-                    context.request_repaint();
-                }
-                AcquisitionEvent::Verification(verification) => {
-                    self.source_message = Some(format!(
-                        "{}: {:?}, HTTP {}. {}",
-                        verification.source_id,
-                        verification.status,
-                        verification.http_status,
-                        verification.detail
-                    ));
-                    context.request_repaint();
-                }
-                AcquisitionEvent::Completed(result) => {
-                    match result {
-                        Ok(report) => {
-                            self.source_message = Some(report.detail.clone());
-                            self.source_report = Some(report);
-                            self.source_operation_error = None;
-                        }
-                        Err(error) => {
-                            self.source_operation_error = Some(error);
-                            self.source_report = None;
-                        }
-                    }
-                    self.source_operation = None;
-                    self.source_progress = None;
-                    self.invalidate_source_registry_view();
-                    context.request_repaint();
-                }
-            }
-        }
-        if self
-            .source_operation
-            .as_ref()
-            .is_some_and(|operation| !operation.is_finished())
-        {
-            context.request_repaint_after(Duration::from_millis(50));
-        }
-    }
-
-    fn poll_catalog_discovery(&mut self, context: &egui::Context) {
-        let Some(task) = &self.catalog_discovery_task else {
-            return;
-        };
-        let mut events = Vec::new();
-        loop {
-            match task.try_recv() {
-                Ok(event) => events.push(event),
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    events.push(CatalogDiscoveryEvent::Completed(Err(
-                        "catalog discovery worker stopped unexpectedly".into(),
-                    )));
-                    break;
-                }
-            }
-        }
-        let mut completed = false;
-        for event in events {
-            match event {
-                CatalogDiscoveryEvent::Progress(phase) => {
-                    if !task.is_cancelled() {
-                        self.catalog_discovery_message = Some(match phase {
-                            CatalogDiscoveryPhase::LoadingLocalIndex => {
-                                "Lettura dell’indice locale…".into()
-                            }
-                            CatalogDiscoveryPhase::FetchingCatalog => {
-                                "Consultazione del catalogo…".into()
-                            }
-                            CatalogDiscoveryPhase::RecordingCandidates => {
-                                "Registrazione dei candidati…".into()
-                            }
-                        });
-                    }
-                }
-                CatalogDiscoveryEvent::Completed(Ok(report)) => {
-                    self.catalog_discovery_message = Some(format!(
-                        "{}: {}; {} candidate(s). {}",
-                        report.catalog_id,
-                        catalog_status_label(report.status, self.english),
-                        report.candidates,
-                        report.detail
-                    ));
-                    if let Ok(candidates) = StudioApplication::discovered_catalog_candidates(
-                        &self.settings.catalog_registry_path,
-                    ) {
-                        self.catalog_candidates = candidates;
-                    }
-                    completed = true;
-                }
-                CatalogDiscoveryEvent::Completed(Err(error)) => {
-                    self.catalog_discovery_message =
-                        Some(format!("Discovery non completata: {error}"));
-                    completed = true;
-                }
-            }
-        }
-        if completed {
-            self.catalog_discovery_task = None;
-            context.request_repaint();
-        } else if task.is_finished() {
-            self.catalog_discovery_message =
-                Some("Catalog discovery worker finished without a completion event.".into());
-            self.catalog_discovery_task = None;
-            context.request_repaint();
-        } else {
-            context.request_repaint_after(Duration::from_millis(100));
-        }
-    }
-
-    fn sync_source_monitor(&mut self, context: &egui::Context) {
-        let hours = self.settings.source_check_interval_hours;
-        if self.source_monitor_interval_hours != hours {
-            self.stop_source_monitor();
-            self.source_monitor_interval_hours = hours;
-            self.source_monitor_due = source_monitor_due(Instant::now(), hours);
-        }
-        if hours == 0 || self.source_operation.is_some() {
-            self.stop_source_monitor();
-            return;
-        }
-        if self.source_monitor.is_none() {
-            let now = Instant::now();
-            let due = *self
-                .source_monitor_due
-                .get_or_insert_with(|| now + Duration::from_secs(u64::from(hours) * 60 * 60));
-            if now < due {
-                context.request_repaint_after(Duration::from_secs(60));
-                return;
-            }
-            self.source_monitor_due = None;
-            let root = std::env::current_exe()
-                .ok()
-                .and_then(|path| path.parent().map(Path::to_path_buf))
-                .unwrap_or_else(|| PathBuf::from("."));
-            self.source_monitor = Some(StudioApplication::start_official_source_monitor(
-                PathBuf::from(&self.settings.source_registry_path),
-                PathBuf::from(&self.settings.library_root),
-                root.join("data/downloads/staging"),
-                PathBuf::from(&self.settings.database_path),
-                Duration::from_secs(u64::from(hours) * 60 * 60),
-                self.source_acquisition_policy(),
-            ));
-        }
-        if let Some(monitor) = &self.source_monitor {
-            let mut events = Vec::new();
-            loop {
-                match monitor.try_recv() {
-                    Ok(event) => events.push(event),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        self.source_monitor = None;
-                        self.source_monitor_due =
-                            Some(Instant::now() + Duration::from_secs(u64::from(hours) * 60 * 60));
-                        break;
-                    }
-                }
-            }
-            for event in events {
-                match event {
-                    AcquisitionEvent::Verification(verification) => {
-                        self.invalidate_source_registry_view();
-                        self.source_message = Some(format!(
-                            "Scheduled check {}: {:?}. {}",
-                            verification.source_id, verification.status, verification.detail
-                        ));
-                    }
-                    AcquisitionEvent::Progress(progress) => {
-                        self.source_progress = Some(progress);
-                    }
-                    AcquisitionEvent::Completed(_) => {
-                        self.invalidate_source_registry_view();
-                        self.source_monitor = None;
-                        self.source_monitor_due =
-                            Some(Instant::now() + Duration::from_secs(u64::from(hours) * 60 * 60));
-                    }
-                }
-            }
-            context.request_repaint_after(Duration::from_secs(1));
         }
     }
 
@@ -2075,9 +1471,6 @@ impl eframe::App for StudioApp {
         }
         context.set_style_of(theme, style);
         self.state.poll_scan(&context);
-        self.state.poll_source_operation(&context);
-        self.state.poll_catalog_discovery(&context);
-        self.state.sync_source_monitor(&context);
         self.state.poll_terminal(&context);
         let actions = self.state.top_bar(ui);
         for action in actions {
@@ -2418,7 +1811,7 @@ impl TabViewer for StudioTabViewer<'_> {
             Pane::Editor => self.editor(ui),
             Pane::Tasks => self.tasks(ui),
             Pane::Settings => self.settings(ui),
-            Pane::Sources => self.sources(ui),
+            Pane::Sources => self.library(ui),
             Pane::VersionControl => self.version_control(ui),
             Pane::Ai => ai_panel::ai_panel(ui, self.state),
             Pane::Terminal => self.terminal_panel(ui),
@@ -3227,12 +2620,10 @@ impl StudioTabViewer<'_> {
                 .terminal_shells
                 .iter()
                 .any(|shell| shell.name == "PowerShell 7 (pwsh)")
+            && let Some(message) =
+                pwsh_unavailable_message(&self.state.terminal_shells, self.state.english)
         {
-            ui.weak(if self.state.english {
-                "PowerShell 7 (pwsh) is not installed or not on PATH. Windows PowerShell and Command Prompt remain available."
-            } else {
-                "PowerShell 7 (pwsh) non è installato o non è nel PATH. Windows PowerShell e Prompt dei comandi restano disponibili."
-            });
+            ui.weak(message);
         }
         if let Some(error) = &self.state.terminal_error {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
@@ -3278,6 +2669,7 @@ impl StudioTabViewer<'_> {
                         {
                             self.state.terminal_selected = Some(id);
                             self.state.terminal_scrollback_offset = 0;
+                            self.state.terminal_surface_focus = Some(id);
                         }
                         request_rename = ui
                             .small_button(if self.state.english {
@@ -3429,7 +2821,7 @@ impl StudioTabViewer<'_> {
                 Err(error) => self.state.terminal_error = Some(error),
             }
         }
-        egui::ScrollArea::both()
+        let output = egui::ScrollArea::both()
             .auto_shrink([false, false])
             .max_height(ui.available_height().max(40.0))
             .show(ui, |ui| {
@@ -3466,49 +2858,50 @@ impl StudioTabViewer<'_> {
                     ui.label(job);
                 }
             });
-        ui.horizontal(|ui| {
-            let input = ui.add(
-                egui::TextEdit::singleline(&mut self.state.terminal_input)
-                    .font(egui::FontId::monospace(font_size))
-                    .desired_width(ui.available_width() - 150.0)
-                    .id_salt(("terminal-input", id))
-                    .hint_text(if self.state.english {
-                        "Type input; Enter sends it to the shell"
-                    } else {
-                        "Scrivi e premi Invio per inviare alla shell"
-                    }),
-            );
-            let submit =
-                input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if ui
-                .button(if self.state.english { "Send" } else { "Invia" })
-                .clicked()
-                || submit
-            {
-                let command = std::mem::take(&mut self.state.terminal_input);
-                if !command.is_empty() {
-                    self.state.terminal_history.push(command.clone());
-                    if self.state.terminal_history.len() > 200 {
-                        self.state.terminal_history.remove(0);
+        let running = self
+            .state
+            .terminal_status
+            .get(&id)
+            .map(String::as_str)
+            .is_some_and(|status| terminal_session_accepts_input(Some(status)));
+        let surface = ui.interact(
+            output.inner_rect,
+            ui.make_persistent_id(("terminal-surface", id)),
+            if running {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            },
+        );
+        if surface.clicked() || self.state.terminal_surface_focus == Some(id) {
+            surface.request_focus();
+            if surface.has_focus() {
+                self.state.terminal_surface_focus = None;
+            }
+        }
+        if running && surface.has_focus() {
+            let events = ui.input(|input| input.events.clone());
+            for action in terminal_input_actions(&events) {
+                let result = match action {
+                    TerminalInputAction::Bytes(bytes) => {
+                        self.state.terminal_manager.send_input(id, bytes)
                     }
-                }
-                let mut bytes = command.into_bytes();
-                bytes.push(b'\r');
-                if let Err(error) = self.state.terminal_manager.send_input(id, bytes) {
+                    TerminalInputAction::Interrupt => {
+                        self.state.terminal_manager.send_interrupt(id)
+                    }
+                    TerminalInputAction::RejectedPaste => {
+                        self.state.terminal_error = Some(
+                            "Paste blocked: terminal accepts one line without control characters."
+                                .into(),
+                        );
+                        continue;
+                    }
+                };
+                if let Err(error) = result {
                     self.state.terminal_error = Some(error);
                 }
-                self.state.terminal_history_index = None;
             }
-            if ui.small_button("↑ history").clicked() && !self.state.terminal_history.is_empty() {
-                let index = self
-                    .state
-                    .terminal_history_index
-                    .unwrap_or(self.state.terminal_history.len())
-                    .saturating_sub(1);
-                self.state.terminal_history_index = Some(index);
-                self.state.terminal_input = self.state.terminal_history[index].clone();
-            }
-        });
+        }
     }
 
     fn version_control(&mut self, ui: &mut egui::Ui) {
@@ -4251,552 +3644,6 @@ impl StudioTabViewer<'_> {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
     }
-
-    fn sources(&mut self, ui: &mut egui::Ui) {
-        self.state.ensure_source_registry_view(false);
-        ui.horizontal(|ui| {
-            ui.heading(if self.state.english {
-                "Sources"
-            } else {
-                "Fonti"
-            });
-            if ui
-                .button(if self.state.english {
-                    "Refresh registry"
-                } else {
-                    "Aggiorna registro"
-                })
-                .clicked()
-            {
-                self.state.ensure_source_registry_view(true);
-            }
-        });
-        ui.collapsing("Advanced source configuration and discovery", |ui| {
-        ui.heading(if self.state.english {
-            "Official sources and updates"
-        } else {
-            "Fonti ufficiali e aggiornamenti"
-        });
-        ui.label(if self.state.english { "Manual HTTPS verification and acquisition are available. Transport and file integrity do not prove publisher authenticity or technical currency." } else { "Verifica HTTPS e acquisizione manuale sono disponibili. Trasporto e integrità del file non dimostrano autenticità del produttore o validità tecnica corrente." });
-        path_setting(
-            ui,
-            if self.state.english {
-                "Registry"
-            } else {
-                "Registro"
-            },
-            &mut self.state.settings.source_registry_path,
-        );
-        path_setting(
-            ui,
-            if self.state.english {
-                "Catalog registry"
-            } else {
-                "Registro cataloghi"
-            },
-            &mut self.state.settings.catalog_registry_path,
-        );
-        ui.separator();
-        ui.collapsing(
-            if self.state.english { "Catalog discovery and coverage" } else { "Discovery cataloghi e copertura" },
-            |ui| {
-                match StudioApplication::official_catalogs(&self.state.settings.catalog_registry_path) {
-                    Ok(catalogs) => {
-                        if self.state.source_catalog_id != "__all__" && !catalogs.iter().any(|catalog| catalog.id == self.state.source_catalog_id) {
-                            self.state.source_catalog_id = catalogs.first().map_or_else(String::new, |catalog| catalog.id.clone());
-                        }
-                        egui::ComboBox::from_id_salt("official-catalog-select")
-                            .selected_text(if self.state.source_catalog_id == "__all__" { "All catalogs" } else { catalogs.iter().find(|catalog| catalog.id == self.state.source_catalog_id).map_or("Select catalog", |catalog| catalog.producer.as_str()) })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.state.source_catalog_id, "__all__".into(), "All catalogs");
-                                for catalog in &catalogs {
-                                    ui.selectable_value(&mut self.state.source_catalog_id, catalog.id.clone(), format!("{} · {}", catalog.producer, catalog.category));
-                                }
-                            });
-                        if let Some(selected) = catalogs.iter().find(|catalog| catalog.id == self.state.source_catalog_id) {
-                            ui.hyperlink_to(&selected.catalog_url, &selected.catalog_url);
-                            if let Some(note) = &selected.access_note { ui.weak(note); }
-                        }
-                        if ui.add_enabled(self.state.catalog_discovery_task.is_none(), egui::Button::new(if self.state.english { "Discover this catalog" } else { "Esplora questo catalogo" })).clicked() {
-                            let database_path = self.state.application.as_ref().and_then(|app| app.database_path().ok().map(Path::to_path_buf));
-                            if let Some(database_path) = database_path {
-                                let registry_path = PathBuf::from(&self.state.settings.catalog_registry_path);
-                                let catalog_id = self.state.source_catalog_id.clone();
-                                self.state.catalog_discovery_task = Some(StudioApplication::start_official_catalog_discovery(
-                                    registry_path,
-                                    catalog_id,
-                                    database_path,
-                                    AcquisitionPolicy::default(),
-                                ));
-                                self.state.catalog_discovery_message = Some("Discovery in corso…".into());
-                            } else {
-                                self.state.catalog_discovery_message = Some("Collega un database Studio prima di confrontare la copertura locale.".into());
-                            }
-                        }
-                        if let Some(message) = &self.state.catalog_discovery_message { ui.label(message); }
-                        if let Some(task) = &self.state.catalog_discovery_task
-                            && ui.small_button(if self.state.english {
-                                "Cancel discovery"
-                            } else {
-                                "Annulla discovery"
-                            }).clicked()
-                        {
-                            task.cancel();
-                            self.state.catalog_discovery_message =
-                                Some("Annullamento della discovery in corso…".into());
-                        }
-                        if let Ok(reports) = StudioApplication::official_catalog_reports(&self.state.settings.catalog_registry_path) {
-                            for report in reports.iter().rev().take(6) {
-                                ui.weak(format!(
-                                    "{} · {} · {} candidate(s) · {}",
-                                    report.catalog_id,
-                                    catalog_status_label(report.status, self.state.english),
-                                    report.candidates,
-                                    report.detail
-                                ));
-                            }
-                        }
-                    }
-                    Err(error) => { ui.colored_label(egui::Color32::LIGHT_RED, error.to_string()); }
-                }
-                if self.state.catalog_candidates.is_empty()
-                    && let Ok(candidates) = StudioApplication::discovered_catalog_candidates(&self.state.settings.catalog_registry_path)
-                {
-                    self.state.catalog_candidates = candidates;
-                }
-                ui.label(if self.state.english { "Discovered links are candidates. Revisions, license, currency, and authenticity remain unverified unless explicit source evidence is available." } else { "I collegamenti trovati sono candidati. Revisione, licenza, aggiornamento e autenticità restano non verificati senza prove esplicite della fonte." });
-                let mut register_ids = Vec::new();
-                let visible_candidates = visible_catalog_candidates(
-                    &self.state.catalog_candidates,
-                    &self.state.source_catalog_id,
-                ).into_iter().cloned().collect::<Vec<_>>();
-                let grouped_candidates = studio_app::group_logical_documents(&visible_candidates, None);
-                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                    for group in grouped_candidates {
-                        let revision_label = group.current_revision.as_deref().map_or_else(|| "REVISION UNKNOWN".to_owned(), |revision| format!("ordered catalog candidate {revision} (unverified)"));
-                        ui.collapsing(format!("{} · {} · {} · {} revisioni", group.producer, group.title, revision_label, group.revisions.len()), |ui| {
-                            for candidate in &group.revisions {
-                                let selected = self.state.catalog_selected.entry(candidate.id.clone()).or_default();
-                                ui.horizontal(|ui| {
-                                    ui.checkbox(selected, "");
-                                    ui.label(format!("{} · {} · {:?}", candidate.revision.as_deref().unwrap_or("UNKNOWN"), candidate.status.as_str(), candidate.classification));
-                                    ui.hyperlink_to("publication", &candidate.publication_url);
-                                    if candidate.download_url.is_none() { ui.weak("HTML / no direct download"); }
-                                });
-                                for alternate in &candidate.alternate_urls { ui.small(alternate); }
-                                if *selected { register_ids.push(candidate.id.clone()); }
-                            }
-                        });
-                    }
-                });
-                if ui.add_enabled(!register_ids.is_empty(), egui::Button::new(if self.state.english { "Register selected for manual review/download" } else { "Registra selezionati per revisione e download manuale" })).clicked() {
-                    for id in register_ids.clone() {
-                        if let Some(candidate) = self.state.catalog_candidates.iter().find(|candidate| candidate.id == id) {
-                            match StudioApplication::register_discovered_candidate(&self.state.settings.source_registry_path, candidate, self.state.source_scope) {
-                                Ok(()) => { self.state.source_id = candidate.id.clone(); self.state.source_message = Some(format!("{} registrato come UNVERIFIED; download pianificati disabilitati.", candidate.title)); self.state.invalidate_source_registry_view(); }
-                                Err(error) => self.state.source_message = Some(error.to_string()),
-                            }
-                        }
-                        self.state.catalog_selected.insert(id, false);
-                    }
-                }
-                if !register_ids.is_empty() {
-                    ui.label(format!("{} candidate(s) selected; only candidates with a direct supported download URL can be acquired.", register_ids.len()));
-                }
-                if ui.add_enabled(!register_ids.is_empty() && register_ids.len() <= 32 && self.state.source_operation.is_none(), egui::Button::new(if self.state.english { "Download selected, validate and index" } else { "Scarica selezionati, valida e indicizza" })).clicked() {
-                    let selected = register_ids.iter().filter_map(|id| self.state.catalog_candidates.iter().find(|candidate| &candidate.id == id)).cloned().collect::<Vec<_>>();
-                    let source_path = PathBuf::from(&self.state.settings.source_registry_path);
-                    let existing = StudioApplication::official_sources(&source_path).unwrap_or_default();
-                    let mut eligible = Vec::new();
-                    let mut rejected = Vec::new();
-                    for candidate in selected {
-                        if candidate.excluded || candidate.resource_kind != studio_app::CandidateResourceKind::DownloadableFile {
-                            rejected.push(format!("{}: candidate is not an eligible downloadable technical artifact", candidate.title));
-                            continue;
-                        }
-                        let Some(download_url) = candidate.download_url.as_deref() else {
-                            rejected.push(format!("{}: no direct download URL", candidate.title));
-                            continue;
-                        };
-                        if !existing.iter().any(|source| source.id == candidate.id)
-                            && let Err(error) = StudioApplication::register_discovered_candidate(&source_path, &candidate, self.state.source_scope)
-                        {
-                            rejected.push(format!("{}: {error}", candidate.title));
-                            continue;
-                        }
-                        if existing.iter().any(|source| source.id == candidate.id)
-                            && let Err(error) = StudioApplication::select_official_source_artifact(&source_path, &candidate.id, download_url)
-                        {
-                            rejected.push(format!("{}: {error}", candidate.title));
-                            continue;
-                        }
-                        eligible.push(candidate.id);
-                    }
-                    if eligible.is_empty() {
-                        self.state.source_message = Some(format!("No selected document is ready for acquisition. {}", rejected.join("; ")));
-                    } else {
-                        let app_root = std::env::current_exe().ok().and_then(|path| path.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
-                        self.state.stop_source_monitor();
-                        self.state.source_operation = Some(StudioApplication::start_official_source_download_batch(
-                            source_path,
-                            eligible.clone(),
-                            PathBuf::from(&self.state.settings.library_root),
-                            app_root.join("data/downloads/staging"),
-                            PathBuf::from(&self.state.settings.database_path),
-                            self.state.source_acquisition_policy(),
-                        ));
-                        self.state.source_operation_error = None;
-                        self.state.source_report = None;
-                        self.state.source_message = Some(format!("Explicit batch started for {} source(s). {}", eligible.len(), rejected.join("; ")));
-                    }
-                    for id in register_ids { self.state.catalog_selected.insert(id, false); }
-                }
-            },
-        );
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label("ID");
-            ui.text_edit_singleline(&mut self.state.source_id);
-            ui.label(if self.state.english {
-                "Producer"
-            } else {
-                "Ente"
-            });
-            ui.text_edit_singleline(&mut self.state.source_producer);
-        });
-        ui.horizontal(|ui| {
-            ui.label(if self.state.english {
-                "Category"
-            } else {
-                "Categoria"
-            });
-            ui.text_edit_singleline(&mut self.state.source_category);
-            ui.label("Architecture");
-            ui.text_edit_singleline(&mut self.state.source_architecture);
-        });
-        ui.horizontal(|ui| {
-            ui.label(if self.state.english {
-                "Device family"
-            } else {
-                "Famiglia"
-            });
-            ui.text_edit_singleline(&mut self.state.source_family);
-            ui.label("Version");
-            ui.text_edit_singleline(&mut self.state.source_version);
-            ui.label(if self.state.english {
-                "Format"
-            } else {
-                "Formato"
-            });
-            ui.text_edit_singleline(&mut self.state.source_expected_format);
-        });
-        ui.horizontal(|ui| {
-            ui.label("Official publication URL");
-            ui.text_edit_singleline(&mut self.state.source_publication_url);
-        });
-        ui.horizontal(|ui| {
-            ui.label("Download URL");
-            ui.text_edit_singleline(&mut self.state.source_download_url);
-        });
-        ui.horizontal(|ui| {
-            ui.label("Document ID");
-            ui.text_edit_singleline(&mut self.state.source_document_id);
-            ui.label("Revision");
-            ui.text_edit_singleline(&mut self.state.source_revision);
-            ui.label("Publication date");
-            ui.text_edit_singleline(&mut self.state.source_publication_date);
-        });
-        ui.horizontal(|ui| {
-            ui.label("Expected SHA256 (optional)");
-            ui.text_edit_singleline(&mut self.state.source_expected_sha256);
-            let has_download = !self.state.source_download_url.trim().is_empty();
-            ui.add_enabled_ui(has_download, |ui| {
-                ui.checkbox(
-                    &mut self.state.source_auto_update_authorized,
-                    if self.state.english {
-                        "Allow scheduled downloads"
-                    } else {
-                        "Autorizza download pianificati"
-                    },
-                )
-            });
-        });
-        ui.horizontal(|ui| {
-            ui.label("License");
-            ui.text_edit_singleline(&mut self.state.source_license);
-            ui.label("Restrictions");
-            ui.text_edit_singleline(&mut self.state.source_restrictions);
-        });
-        ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut self.state.source_scope,
-                SourceScope::Library,
-                if self.state.english {
-                    "Library"
-                } else {
-                    "Biblioteca"
-                },
-            );
-            ui.selectable_value(
-                &mut self.state.source_scope,
-                SourceScope::Workspace,
-                "Workspace",
-            );
-        });
-        if ui
-            .button(if self.state.english {
-                "Register source"
-            } else {
-                "Registra fonte"
-            })
-            .clicked()
-        {
-            let source = OfficialSource {
-                id: self.state.source_id.trim().to_owned(),
-                producer: self.state.source_producer.trim().to_owned(),
-                document_title: None,
-                resource_kind: if self.state.source_download_url.trim().is_empty() {
-                    SourceResourceKind::HtmlDocumentation
-                } else {
-                    SourceResourceKind::DownloadableDocument
-                },
-                quarantined: false,
-                category: self.state.source_category.trim().to_owned(),
-                architecture: self.state.source_architecture.trim().to_owned(),
-                device_family: nonempty_option(&self.state.source_family),
-                version: nonempty_option(&self.state.source_version),
-                expected_format: nonempty_option(&self.state.source_expected_format),
-                expected_sha256: nonempty_option(&self.state.source_expected_sha256),
-                metadata_provenance: [
-                    ("producer".into(), MetadataProvenance::MaintainerEntered),
-                    ("category".into(), MetadataProvenance::MaintainerEntered),
-                    ("architecture".into(), MetadataProvenance::MaintainerEntered),
-                    (
-                        "publication_url".into(),
-                        MetadataProvenance::MaintainerEntered,
-                    ),
-                ]
-                .into_iter()
-                .collect(),
-                evidence: vec![SourceEvidence {
-                    field: "registration".into(),
-                    value: "Entered by maintainer; not independently verified".into(),
-                    provenance: MetadataProvenance::MaintainerEntered,
-                    evidence_url: None,
-                    verified_at_unix: None,
-                }],
-                publication_url: self.state.source_publication_url.trim().to_owned(),
-                download_url: if self.state.source_download_url.trim().is_empty() {
-                    None
-                } else {
-                    Some(self.state.source_download_url.trim().to_owned())
-                },
-                document_id: nonempty_option(&self.state.source_document_id),
-                revision: nonempty_option(&self.state.source_revision),
-                publication_date: nonempty_option(&self.state.source_publication_date),
-                sha256: None,
-                etag: None,
-                last_modified: None,
-                last_checked_unix: None,
-                license: nonempty_option(&self.state.source_license),
-                restrictions: nonempty_option(&self.state.source_restrictions),
-                auto_update_authorized: self.state.source_auto_update_authorized,
-                authenticity_status: SourceStatus::Unverified,
-                update_status: SourceStatus::Unverified,
-                scope: self.state.source_scope,
-                last_error: None,
-            };
-            match StudioApplication::register_official_source(
-                &self.state.settings.source_registry_path,
-                source,
-            ) {
-                Ok(()) => {
-                    self.state.source_message = Some(
-                        if self.state.english {
-                            "Source registered as UNVERIFIED."
-                        } else {
-                            "Fonte registrata come UNVERIFIED."
-                        }
-                        .into(),
-                    );
-                    self.state.invalidate_source_registry_view();
-                    self.state.save_settings();
-                }
-                Err(error) => self.state.source_message = Some(error.to_string()),
-            }
-        }
-        ui.horizontal(|ui| {
-            ui.label(if self.state.english {
-                "Local candidate path"
-            } else {
-                "Percorso candidato locale"
-            });
-            ui.text_edit_singleline(&mut self.state.source_candidate_path);
-        });
-        if ui
-            .add_enabled(
-                self.state
-                    .selected_source_can_download(self.state.source_id.trim()),
-                egui::Button::new(if self.state.english {
-                    "Stage candidate for selected source"
-                } else {
-                    "Prepara candidato per la fonte"
-                }),
-            )
-            .clicked()
-        {
-            let root = std::env::current_exe()
-                .ok()
-                .and_then(|path| path.parent().map(Path::to_path_buf))
-                .unwrap_or_else(|| PathBuf::from("."));
-            match StudioApplication::stage_official_candidate(
-                &self.state.settings.source_registry_path,
-                self.state.source_id.trim(),
-                Path::new(&self.state.source_candidate_path),
-                &root.join("data/downloads/staging"),
-                512 * 1024 * 1024,
-            ) {
-                Ok(candidate) => {
-                    self.state.source_message = Some(format!(
-                        "Staged {} bytes, SHA256 {}. Integrity VERIFIED; authenticity UNVERIFIED. Not activated or indexed.",
-                        candidate.size_bytes, candidate.sha256
-                    ))
-                }
-                Err(error) => self.state.source_message = Some(error.to_string()),
-            }
-        }
-        if ui
-            .button(if self.state.english {
-                "Check selected source"
-            } else {
-                "Verifica fonte selezionata"
-            })
-            .clicked()
-        {
-            self.state.stop_source_monitor();
-            if self.state.source_operation.is_some() {
-                self.state.source_operation_error =
-                    Some("A source operation is already running.".into());
-            } else {
-                self.state.source_operation =
-                    Some(StudioApplication::start_official_source_verification(
-                        PathBuf::from(&self.state.settings.source_registry_path),
-                        self.state.source_id.trim().to_owned(),
-                        AcquisitionPolicy::default(),
-                    ));
-                self.state.source_operation_error = None;
-                self.state.source_report = None;
-            }
-        }
-        if ui
-            .add_enabled(
-                self.state.source_operation.is_none()
-                    && self
-                        .state
-                        .selected_source_can_download(self.state.source_id.trim()),
-                egui::Button::new(if self.state.english {
-                    "Download, validate and index"
-                } else {
-                    "Scarica, valida e indicizza"
-                }),
-            )
-            .clicked()
-        {
-            self.state.stop_source_monitor();
-            let policy = self.state.source_acquisition_policy();
-            let app_root = std::env::current_exe()
-                .ok()
-                .and_then(|path| path.parent().map(Path::to_path_buf))
-                .unwrap_or_else(|| PathBuf::from("."));
-            self.state.source_operation = Some(StudioApplication::start_official_source_download(
-                PathBuf::from(&self.state.settings.source_registry_path),
-                self.state.source_id.trim().to_owned(),
-                PathBuf::from(&self.state.settings.library_root),
-                app_root.join("data/downloads/staging"),
-                PathBuf::from(&self.state.settings.database_path),
-                policy,
-            ));
-            self.state.source_operation_error = None;
-            self.state.source_report = None;
-        }
-        if let Some(operation) = &self.state.source_operation {
-            ui.horizontal(|ui| {
-                if ui
-                    .button(if self.state.english {
-                        "Cancel"
-                    } else {
-                        "Annulla"
-                    })
-                    .clicked()
-                {
-                    operation.cancel();
-                    self.state.source_message =
-                        Some("Annullamento dell’operazione in corso…".into());
-                }
-                if let Some(progress) = &self.state.source_progress {
-                    let fraction = progress
-                        .total_bytes
-                        .map(|total| progress.downloaded_bytes as f32 / total.max(1) as f32)
-                        .unwrap_or(0.0)
-                        .clamp(0.0, 1.0);
-                    ui.add(egui::ProgressBar::new(fraction).show_percentage());
-                    ui.label(format!(
-                        "{:?}: {} / {:?} progress units; current source {}",
-                        progress.phase,
-                        progress.downloaded_bytes,
-                        progress.total_bytes,
-                        progress.source_id
-                    ));
-                } else {
-                    ui.label("Checking source…");
-                }
-            });
-        }
-        if let Some(error) = &self.state.source_operation_error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
-        }
-        if let Some(report) = &self.state.source_report {
-            ui.label(format!(
-                "{:?} · {} bytes · {} · SHA256 {}",
-                report.status,
-                report.bytes,
-                report.relative_path.as_deref().unwrap_or("unchanged"),
-                report.sha256.as_deref().unwrap_or("UNKNOWN")
-            ));
-        }
-        if let Some(message) = &self.state.source_message {
-            ui.label(message);
-        }
-        ui.separator();
-        });
-        render_registered_source_groups(ui, self.state);
-        match self.state.source_registry_view.as_ref() {
-            Some(SourceRegistryViewCache {
-                result: Ok(view), ..
-            }) if !view.snapshot.activities.is_empty() => {
-                ui.separator();
-                ui.strong(if self.state.english {
-                    "Recent source activity"
-                } else {
-                    "Attività recenti"
-                });
-                for activity in view.snapshot.activities.iter().rev().take(10) {
-                    ui.small(format!(
-                        "{} · {:?} · {} · {}",
-                        activity.source_id, activity.status, activity.event, activity.detail
-                    ));
-                }
-            }
-            Some(SourceRegistryViewCache { result: Ok(_), .. }) => {}
-            Some(SourceRegistryViewCache {
-                result: Err(error), ..
-            }) => {
-                ui.colored_label(egui::Color32::LIGHT_RED, error.to_string());
-            }
-            None => {}
-        }
-        ui.weak("Automatic discovery, scheduled checks/downloads, missing-reference catalog, notifications, and retrying an indexing failure from quarantine remain incomplete. HTTPS transport and file integrity do not authenticate the publisher.");
-    }
 }
 
 fn metric(ui: &mut egui::Ui, label: &str, value: String) {
@@ -4804,914 +3651,6 @@ fn metric(ui: &mut egui::Ui, label: &str, value: String) {
         ui.label(egui::RichText::new(value).size(24.0).strong());
         ui.label(label);
     });
-}
-
-fn source_document_summary(
-    group: &studio_app::RegisteredDocumentGroup,
-    matches: &[&studio_app::DocumentMetadata],
-    library_root: &Path,
-    local_lookup_available: bool,
-) -> SourceDocumentSummary {
-    let indexed = !matches.is_empty();
-    let identity_match_available = group.sources.iter().any(|source| {
-        source
-            .document_id
-            .as_deref()
-            .is_some_and(|id| !id.trim().is_empty())
-            || source.sha256.as_deref().is_some_and(is_sha256)
-    }) || group
-        .revisions
-        .iter()
-        .any(|revision| is_sha256(&revision.sha256));
-    let local_present = local_lookup_available
-        && (matches
-            .iter()
-            .any(|document| safe_local_file_exists(library_root, &document.path))
-            || group
-                .revisions
-                .iter()
-                .filter(|revision| revision.active)
-                .any(|revision| safe_local_file_exists(library_root, &revision.relative_path)));
-    let indexing_label = if !local_lookup_available {
-        "Stato indice non verificato"
-    } else if indexed {
-        if group
-            .revisions
-            .iter()
-            .any(|revision| revision.indexing_status == SourceStatus::Partial)
-        {
-            "Indicizzato parzialmente"
-        } else {
-            "Indicizzato"
-        }
-    } else if local_present {
-        "Presente, da indicizzare"
-    } else if identity_match_available {
-        "Non indicizzato"
-    } else {
-        "Stato indice non determinabile"
-    };
-    let local_presence_label = if !local_lookup_available {
-        "Presenza locale non verificata"
-    } else if local_present {
-        "Presente localmente"
-    } else if indexed {
-        "Record indice presente, file mancante"
-    } else if identity_match_available {
-        "Documento locale mancante"
-    } else {
-        "Presenza locale non determinabile"
-    };
-    let local_hashes = matches
-        .iter()
-        .filter_map(|document| document.sha256.as_deref())
-        .collect::<Vec<_>>();
-    let active_revisions = group
-        .revisions
-        .iter()
-        .filter(|revision| revision.active)
-        .collect::<Vec<_>>();
-    let local_revision_label = match active_revisions.as_slice() {
-        [revision] => revision
-            .revision
-            .as_deref()
-            .or(revision.version.as_deref())
-            .map(|value| format!("Revisione locale {value}"))
-            .unwrap_or_else(|| "Revisione locale ignota".into()),
-        [] => "Revisione locale ignota".into(),
-        _ => "Revisioni locali attive ambigue".into(),
-    };
-    let integrity_label = local_integrity_summary(group, &local_hashes);
-    let has_update = group
-        .sources
-        .iter()
-        .any(|source| source.update_status == SourceStatus::Outdated)
-        || (group.remote_revision_verified
-            && local_present
-            && active_revisions.len() == 1
-            && active_revisions[0]
-                .revision
-                .as_deref()
-                .or(active_revisions[0].version.as_deref())
-                != group.remote_revision.as_deref());
-    let has_problem = group.sources.iter().any(|source| {
-        source.last_error.is_some()
-            || matches!(
-                source.update_status,
-                SourceStatus::Unreachable
-                    | SourceStatus::RestrictedAccess
-                    | SourceStatus::Invalid
-                    | SourceStatus::Missing
-                    | SourceStatus::Partial
-            )
-    }) || group.revisions.iter().any(|revision| {
-        matches!(
-            revision.indexing_status,
-            SourceStatus::Partial | SourceStatus::Invalid | SourceStatus::Missing
-        )
-    });
-    let unverified = !group.remote_revision_verified
-        || group
-            .sources
-            .iter()
-            .any(|source| source.authenticity_status != SourceStatus::Verified)
-        || group
-            .revisions
-            .iter()
-            .any(|revision| revision.authenticity_status != SourceStatus::Verified);
-    let present_and_updated = local_present
-        && group.remote_revision_verified
-        && active_revisions.len() == 1
-        && active_revisions[0]
-            .revision
-            .as_deref()
-            .or(active_revisions[0].version.as_deref())
-            == group.remote_revision.as_deref();
-    let remote_revision_label = if group.remote_revision_verified {
-        format!(
-            "Remota verificata {}",
-            group.remote_revision.as_deref().unwrap_or("ignota")
-        )
-    } else if let Some(revision) = &group.remote_revision {
-        format!("Dichiarata {revision}, verifica insufficiente")
-    } else if group.revision_ordering == studio_app::RevisionOrdering::Ambiguous {
-        "Ordine remoto da verificare".into()
-    } else {
-        "Revisione remota ignota".into()
-    };
-    let update_label = if has_update {
-        "Aggiornamento disponibile".into()
-    } else if group
-        .sources
-        .iter()
-        .any(|source| source.update_status == SourceStatus::RestrictedAccess)
-    {
-        "Accesso ristretto".into()
-    } else if group
-        .sources
-        .iter()
-        .any(|source| source.update_status == SourceStatus::Unreachable)
-    {
-        "Fonte irraggiungibile".into()
-    } else if present_and_updated {
-        "Presente e aggiornato secondo revisione verificata".into()
-    } else if group.remote_revision_verified {
-        "Revisione remota verificata; confronto locale non conclusivo".into()
-    } else if group.revision_ordering == studio_app::RevisionOrdering::Ambiguous {
-        "Ordine delle revisioni da verificare".into()
-    } else {
-        "Revisione remota ignota o da verificare".into()
-    };
-    SourceDocumentSummary {
-        local_present,
-        identity_match_available,
-        has_update,
-        has_problem,
-        unverified,
-        present_and_updated,
-        local_presence_label,
-        indexing_label,
-        local_revision_label,
-        integrity_label: integrity_label.to_owned(),
-        remote_revision_label,
-        update_label,
-    }
-}
-
-fn is_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-fn source_status_filter_matches(
-    filter: SourceDocumentFilter,
-    summary: &SourceDocumentSummary,
-) -> bool {
-    match filter {
-        SourceDocumentFilter::All => true,
-        SourceDocumentFilter::Missing => summary.identity_match_available && !summary.local_present,
-        SourceDocumentFilter::UpdatesAvailable => summary.has_update,
-        SourceDocumentFilter::Problems => summary.has_problem,
-        SourceDocumentFilter::Unverified => summary.unverified,
-        SourceDocumentFilter::PresentAndUpdated => summary.present_and_updated,
-    }
-}
-
-fn source_group_matches_search(group: &studio_app::RegisteredDocumentGroup, query: &str) -> bool {
-    let query = query.trim().to_lowercase();
-    query.is_empty()
-        || [
-            group.title.as_str(),
-            group.producer.as_str(),
-            group.category.as_str(),
-            group.architecture.as_deref().unwrap_or_default(),
-            group.device_family.as_deref().unwrap_or_default(),
-        ]
-        .into_iter()
-        .any(|field| field.to_lowercase().contains(&query))
-        || group.sources.iter().any(|source| {
-            source.id.to_lowercase().contains(&query)
-                || source.publication_url.to_lowercase().contains(&query)
-        })
-}
-
-fn start_source_verification_batch(state: &mut StudioState, source_ids: Vec<String>, reason: &str) {
-    if source_ids.is_empty() || source_ids.len() > 32 {
-        state.source_message = Some(format!(
-            "Controllo non avviato: selezionare da 1 a 32 fonti esplicite (selezionate: {}).",
-            source_ids.len()
-        ));
-        return;
-    }
-    if state.source_operation.is_some() {
-        state.source_message = Some("Un’operazione Fonti è già in corso.".into());
-        return;
-    }
-    state.stop_source_monitor();
-    state.source_operation = Some(StudioApplication::start_official_source_verification_batch(
-        PathBuf::from(&state.settings.source_registry_path),
-        source_ids.clone(),
-        AcquisitionPolicy::default(),
-    ));
-    state.source_progress = None;
-    state.source_report = None;
-    state.source_operation_error = None;
-    state.source_message = Some(format!(
-        "Controllo esplicito avviato per {} fonte/i ({reason}); nessun download verrà eseguito.",
-        source_ids.len()
-    ));
-}
-
-fn render_registered_source_groups(ui: &mut egui::Ui, state: &mut StudioState) {
-    state.ensure_source_registry_view(false);
-    let Some(cache) = state.source_registry_view.as_ref() else {
-        ui.weak("Source registry has not been loaded.");
-        return;
-    };
-    let view = match &cache.result {
-        Ok(view) => Arc::clone(view),
-        Err(error) => {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
-            return;
-        }
-    };
-    let groups = &view.snapshot.groups;
-    let producers = groups
-        .iter()
-        .map(|group| group.producer.clone())
-        .collect::<BTreeSet<_>>();
-    let categories = groups
-        .iter()
-        .map(|group| group.category.clone())
-        .collect::<BTreeSet<_>>();
-    ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt("registered-source-producer-filter")
-            .selected_text(if state.source_filter_producer == "__all__" {
-                "All producers"
-            } else {
-                &state.source_filter_producer
-            })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(
-                    &mut state.source_filter_producer,
-                    "__all__".into(),
-                    "All producers",
-                );
-                for producer in &producers {
-                    ui.selectable_value(
-                        &mut state.source_filter_producer,
-                        producer.clone(),
-                        producer,
-                    );
-                }
-            });
-        egui::ComboBox::from_id_salt("registered-source-category-filter")
-            .selected_text(if state.source_filter_category == "__all__" {
-                "All categories"
-            } else {
-                &state.source_filter_category
-            })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(
-                    &mut state.source_filter_category,
-                    "__all__".into(),
-                    "All categories",
-                );
-                for category in &categories {
-                    ui.selectable_value(
-                        &mut state.source_filter_category,
-                        category.clone(),
-                        category,
-                    );
-                }
-            });
-    });
-    let mut filters_changed = false;
-    ui.horizontal(|ui| {
-        ui.label("Search");
-        filters_changed |= ui
-            .add_sized(
-                [220.0, 24.0],
-                egui::TextEdit::singleline(&mut state.source_search),
-            )
-            .changed();
-        let response = egui::ComboBox::from_id_salt("registered-source-status-filter")
-            .selected_text(match state.source_filter_status {
-                SourceDocumentFilter::All => "All states",
-                SourceDocumentFilter::Missing => "Missing locally",
-                SourceDocumentFilter::UpdatesAvailable => "Updates available",
-                SourceDocumentFilter::Problems => "Problems / errors",
-                SourceDocumentFilter::Unverified => "Unverified / unknown",
-                SourceDocumentFilter::PresentAndUpdated => "Present and current",
-            })
-            .show_ui(ui, |ui| {
-                for (value, label) in [
-                    (SourceDocumentFilter::All, "All states"),
-                    (SourceDocumentFilter::Missing, "Missing locally"),
-                    (SourceDocumentFilter::UpdatesAvailable, "Updates available"),
-                    (SourceDocumentFilter::Problems, "Problems / errors"),
-                    (SourceDocumentFilter::Unverified, "Unverified / unknown"),
-                    (
-                        SourceDocumentFilter::PresentAndUpdated,
-                        "Present and current",
-                    ),
-                ] {
-                    ui.selectable_value(&mut state.source_filter_status, value, label);
-                }
-            });
-        filters_changed |= response.response.changed();
-        let response = egui::ComboBox::from_id_salt("registered-source-sort")
-            .selected_text(match state.source_sort_order {
-                SourceDocumentSort::CategoryProducerTitle => "Sort: category",
-                SourceDocumentSort::ProducerTitle => "Sort: producer",
-                SourceDocumentSort::UpdatesFirst => "Sort: updates first",
-                SourceDocumentSort::RecentlyChecked => "Sort: recently checked",
-            })
-            .show_ui(ui, |ui| {
-                for (value, label) in [
-                    (SourceDocumentSort::CategoryProducerTitle, "Sort: category"),
-                    (SourceDocumentSort::ProducerTitle, "Sort: producer"),
-                    (SourceDocumentSort::UpdatesFirst, "Sort: updates first"),
-                    (
-                        SourceDocumentSort::RecentlyChecked,
-                        "Sort: recently checked",
-                    ),
-                ] {
-                    ui.selectable_value(&mut state.source_sort_order, value, label);
-                }
-            });
-        filters_changed |= response.response.changed();
-    });
-    if filters_changed {
-        state.source_page = 0;
-    }
-    if let Some(error) = &view.local_lookup_error {
-        ui.weak(format!("Stato locale non verificato: {error}"));
-    }
-    let filter_key = SourceFilterKey {
-        producer: state.source_filter_producer.clone(),
-        category: state.source_filter_category.clone(),
-        query: state.source_search.clone(),
-        status: state.source_filter_status,
-        sort: state.source_sort_order,
-    };
-    let filtered_rows_current = state
-        .source_filtered_rows
-        .as_ref()
-        .is_some_and(|cached| cached.key == filter_key);
-    if !filtered_rows_current {
-        let group_indices = filtered_source_group_indices(groups, &view.summaries, &filter_key);
-        let source_ids = group_indices
-            .iter()
-            .flat_map(|index| {
-                groups[*index]
-                    .sources
-                    .iter()
-                    .map(|source| source.id.clone())
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        let library_source_ids = group_indices
-            .iter()
-            .flat_map(|index| {
-                groups[*index]
-                    .sources
-                    .iter()
-                    .filter(|source| source.scope == SourceScope::Library)
-                    .map(|source| source.id.clone())
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        state.source_filtered_rows = Some(SourceFilteredRows {
-            key: filter_key,
-            group_indices: Arc::from(group_indices),
-            source_ids: Arc::from(source_ids),
-            library_source_ids: Arc::from(library_source_ids),
-        });
-    }
-    let Some(cached_rows) = state.source_filtered_rows.as_ref() else {
-        return;
-    };
-    let filtered_rows = Arc::clone(&cached_rows.group_indices);
-    let filtered_source_ids = Arc::clone(&cached_rows.source_ids);
-    let library_source_ids = Arc::clone(&cached_rows.library_source_ids);
-    state.source_check_selected.retain(|id| {
-        groups
-            .iter()
-            .any(|group| group.sources.iter().any(|source| &source.id == id))
-    });
-    let selected_check_ids = state
-        .source_check_selected
-        .iter()
-        .cloned()
-        .collect::<Vec<_>>();
-    ui.horizontal(|ui| {
-        let selected_valid = !selected_check_ids.is_empty() && selected_check_ids.len() <= 32;
-        if ui
-            .add_enabled(
-                selected_valid && state.source_operation.is_none(),
-                egui::Button::new(format!("Check selected ({})", selected_check_ids.len())),
-            )
-            .clicked()
-        {
-            start_source_verification_batch(
-                state,
-                selected_check_ids.clone(),
-                "Selezione esplicita",
-            );
-        }
-        let filtered_valid = !filtered_source_ids.is_empty() && filtered_source_ids.len() <= 32;
-        if ui
-            .add_enabled(
-                filtered_valid && state.source_operation.is_none(),
-                egui::Button::new(format!(
-                    "Check filtered documents ({})",
-                    filtered_source_ids.len()
-                )),
-            )
-            .clicked()
-        {
-            start_source_verification_batch(state, filtered_source_ids.to_vec(), "Filtri correnti");
-        }
-        let library_valid = !library_source_ids.is_empty() && library_source_ids.len() <= 32;
-        if ui
-            .add_enabled(
-                library_valid && state.source_operation.is_none(),
-                egui::Button::new(format!(
-                    "Check library sources ({})",
-                    library_source_ids.len()
-                )),
-            )
-            .clicked()
-        {
-            start_source_verification_batch(
-                state,
-                library_source_ids.to_vec(),
-                "Fonti della biblioteca filtrate",
-            );
-        }
-    });
-    let page_size = 40usize;
-    let (page, page_count, page_start, page_end) =
-        source_page_window(filtered_rows.len(), state.source_page, page_size);
-    state.source_page = page;
-    ui.horizontal(|ui| {
-        ui.label(format!(
-            "{} logical document(s) · page {}/{} · max {} rows",
-            filtered_rows.len(),
-            state.source_page + 1,
-            page_count,
-            page_size
-        ));
-        if ui
-            .add_enabled(state.source_page > 0, egui::Button::new("Previous"))
-            .clicked()
-        {
-            state.source_page -= 1;
-        }
-        if ui
-            .add_enabled(
-                state.source_page + 1 < page_count,
-                egui::Button::new("Next"),
-            )
-            .clicked()
-        {
-            state.source_page += 1;
-        }
-    });
-    if filtered_rows.is_empty() {
-        ui.weak("No registered source documents match these filters.");
-    }
-    for index in &filtered_rows[page_start..page_end] {
-        let group = &groups[*index];
-        let summary = &view.summaries[*index];
-        let indexing = summary.indexing_label;
-        let local_presence = summary.local_presence_label;
-        let remote_revision = if group.remote_revision_verified {
-            format!(
-                "Revisione remota verificata: {} (metadati fonte e controllo remoto)",
-                group.remote_revision.as_deref().unwrap_or("UNKNOWN")
-            )
-        } else if let Some(revision) = &group.remote_revision {
-            format!("Revisione dichiarata: {revision}; verifica non sufficiente")
-        } else if group.revision_ordering == studio_app::RevisionOrdering::Ambiguous {
-            "Ordine delle revisioni da verificare".into()
-        } else {
-            "Revisione remota sconosciuta".into()
-        };
-        let update_state = if group
-            .sources
-            .iter()
-            .any(|source| source.update_status == SourceStatus::Outdated)
-        {
-            "Aggiornamento disponibile"
-        } else if group
-            .sources
-            .iter()
-            .any(|source| source.update_status == SourceStatus::RestrictedAccess)
-        {
-            "Accesso ristretto"
-        } else if group
-            .sources
-            .iter()
-            .any(|source| source.update_status == SourceStatus::Unreachable)
-        {
-            "Fonte irraggiungibile"
-        } else if group
-            .sources
-            .iter()
-            .all(|source| source.update_status == SourceStatus::Verified)
-        {
-            "Controllo remoto completato; autenticità separata"
-        } else {
-            "Verifica richiesta o limitata"
-        };
-        ui.collapsing(format!(
-            "{} · {} · {} · {} · {} · {} · {} · {}",
-            group.producer,
-            group.title,
-            group.category,
-            summary.local_presence_label,
-            summary.indexing_label,
-            summary.local_revision_label,
-            summary.remote_revision_label,
-            summary.update_label,
-        ), |ui| {
-            ui.label(format!(
-                "{} · {} · {} · {}",
-                group.category,
-                group.architecture.as_deref().unwrap_or("architettura n.d."),
-                local_presence,
-                indexing
-            ));
-            ui.label(format!("{} · integrità locale: {}", summary.local_revision_label, summary.integrity_label));
-            ui.label("Autenticità del produttore: consultare lo stato di ogni fonte e revisione nei dettagli.");
-            ui.label(format!("Device family: {}", group.device_family.as_deref().unwrap_or("unknown")));
-            ui.label(remote_revision);
-            ui.label(update_state);
-            if let Some(reason) = group
-                .sources
-                .iter()
-                .find_map(|source| source.last_error.as_deref())
-            {
-                ui.weak(reason);
-            }
-            if group.revision_ordering == studio_app::RevisionOrdering::Ambiguous
-                || group.revision_ordering == studio_app::RevisionOrdering::Unknown
-            {
-                ui.weak("La revisione corrente non viene scelta arbitrariamente.");
-            }
-            ui.weak("Disponibilità, indicizzazione, integrità, autenticità e aggiornamento restano stati distinti. HTTPS e SHA256 non dimostrano l'identità del produttore o la validità tecnica.");
-            ui.collapsing("URL alternativi", |ui| {
-                for url in &group.alternate_urls {
-                    ui.hyperlink_to(url, url);
-                }
-            });
-            for source in &group.sources {
-                ui.collapsing(
-                    format!(
-                        "Fonte {} · {} · {:?}",
-                        source.id,
-                        source
-                            .revision
-                            .as_deref()
-                            .or(source.version.as_deref())
-                            .unwrap_or("UNKNOWN"),
-                        source.update_status
-                    ),
-                    |ui| {
-                        ui.hyperlink_to(&source.publication_url, &source.publication_url);
-                        if let Some(download_url) = &source.download_url {
-                            ui.hyperlink_to(download_url, download_url);
-                        }
-                        let mut checked = state.source_check_selected.contains(&source.id);
-                        if ui.checkbox(&mut checked, "Include this exact source in next check").changed() {
-                            if checked {
-                                state.source_check_selected.insert(source.id.clone());
-                            } else {
-                                state.source_check_selected.remove(&source.id);
-                            }
-                        }
-                        if ui
-                            .add_enabled(
-                                state.source_operation.is_none(),
-                                egui::Button::new("Check this source"),
-                            )
-                            .clicked()
-                        {
-                            start_source_verification_batch(
-                                state,
-                                vec![source.id.clone()],
-                                "Controllo fonte selezionata",
-                            );
-                        }
-                        if let Some(last_error) = &source.last_error {
-                            ui.weak(last_error);
-                        }
-                        if ui.small_button("Seleziona questa fonte").clicked() {
-                            state.source_id = source.id.clone();
-                        }
-                        let mut authorized = source.auto_update_authorized;
-                        ui.add_enabled_ui(source.can_download(), |ui| {
-                            if ui
-                                .checkbox(
-                                    &mut authorized,
-                                    "Autorizza aggiornamenti pianificati per questa fonte",
-                                )
-                                .changed()
-                            {
-                                match StudioApplication::authorize_official_source_updates(
-                                    &state.settings.source_registry_path,
-                                    &source.id,
-                                    authorized,
-                                ) {
-                                    Ok(()) => {
-                                        state.source_message =
-                                            Some(format!("{}: autorizzazione aggiornata.", source.id));
-                                        state.invalidate_source_registry_view();
-                                    }
-                                    Err(error) => state.source_message = Some(error.to_string()),
-                                }
-                            }
-                        });
-                        if !source.can_download() {
-                            ui.weak(if source.quarantined {
-                                "Fonte in quarantena: acquisizione disabilitata."
-                            } else if source.resource_kind != SourceResourceKind::DownloadableDocument {
-                                "Questa pagina non è un artefatto scaricabile."
-                            } else {
-                                "URL diretto di download non disponibile."
-                            });
-                        }
-                        ui.label(format!(
-                            "Autenticità {:?} · aggiornamento {:?} · ultimo controllo {}",
-                            source.authenticity_status,
-                            source.update_status,
-                            source
-                                .last_checked_unix
-                                .map_or_else(|| "MAI".into(), format_unix_timestamp)
-                        ));
-                        for evidence in &source.evidence {
-                            ui.weak(format!(
-                                "{} · {:?} · {}",
-                                evidence.field, evidence.provenance, evidence.value
-                            ));
-                        }
-                    },
-                );
-            }
-            ui.collapsing("Storico revisioni locali", |ui| {
-                if group.revisions.is_empty() {
-                    ui.weak("Nessuna revisione locale registrata.");
-                }
-                for revision in &group.revisions {
-                    let source = group
-                        .sources
-                        .iter()
-                        .find(|source| source.id == revision.source_id);
-                    ui.group(|ui| {
-                        ui.strong(format!(
-                            "{} · {} · {}",
-                            revision
-                                .revision
-                                .as_deref()
-                                .or(revision.version.as_deref())
-                                .unwrap_or("UNKNOWN"),
-                            revision.publication_date.as_deref().unwrap_or("data n.d."),
-                            if revision.active { "attiva" } else { "storica" }
-                        ));
-                        ui.label(format!(
-                            "SHA256 {} · integrità registrata {:?} · autenticità {:?} · indicizzazione {:?}",
-                            revision.sha256,
-                            revision.integrity_status,
-                            revision.authenticity_status,
-                            revision.indexing_status
-                        ));
-                        ui.label(format!(
-                            "Percorso locale {} · scaricata {} · source_id {}",
-                            revision.relative_path,
-                            format_unix_timestamp(revision.downloaded_at_unix),
-                            revision.source_id
-                        ));
-                        if let Some(source) = source {
-                            ui.hyperlink_to(&source.publication_url, &source.publication_url);
-                            if let Some(download_url) = &source.download_url {
-                                ui.hyperlink_to(download_url, download_url);
-                            }
-                        }
-                        if matches!(
-                            revision.indexing_status,
-                            SourceStatus::Partial | SourceStatus::Invalid | SourceStatus::Missing
-                        ) && source.is_some_and(|source| !source.quarantined)
-                            && ui
-                                .add_enabled(
-                                    state.source_operation.is_none(),
-                                    egui::Button::new("Retry indexing this exact local revision"),
-                                )
-                                .clicked()
-                        {
-                            state.stop_source_monitor();
-                            state.source_operation = Some(
-                                StudioApplication::start_official_source_revision_reindex(
-                                    PathBuf::from(&state.settings.source_registry_path),
-                                    revision.id.clone(),
-                                    PathBuf::from(&state.settings.library_root),
-                                    PathBuf::from(&state.settings.database_path),
-                                    AcquisitionPolicy::default(),
-                                ),
-                            );
-                            state.source_progress = None;
-                            state.source_report = None;
-                            state.source_operation_error = None;
-                            state.source_message = Some(format!(
-                                "Re-indexing revision {} after exact SHA256 verification; no download will run.",
-                                revision.id
-                            ));
-                        }
-                    });
-                }
-            });
-        });
-    }
-}
-
-fn filtered_source_group_indices(
-    groups: &[studio_app::RegisteredDocumentGroup],
-    summaries: &[SourceDocumentSummary],
-    key: &SourceFilterKey,
-) -> Vec<usize> {
-    let mut indices = (0..groups.len())
-        .filter(|index| {
-            summaries.get(*index).is_some_and(|summary| {
-                source_group_matches_filters(
-                    &groups[*index],
-                    &key.producer,
-                    &key.category,
-                    &key.query,
-                ) && source_status_filter_matches(key.status, summary)
-            })
-        })
-        .collect::<Vec<_>>();
-    indices.sort_by(|left_index, right_index| {
-        let left = &groups[*left_index];
-        let right = &groups[*right_index];
-        let left_state = &summaries[*left_index];
-        let right_state = &summaries[*right_index];
-        match key.sort {
-            SourceDocumentSort::CategoryProducerTitle => left
-                .category
-                .cmp(&right.category)
-                .then_with(|| left.producer.cmp(&right.producer))
-                .then_with(|| left.title.cmp(&right.title)),
-            SourceDocumentSort::ProducerTitle => left
-                .producer
-                .cmp(&right.producer)
-                .then_with(|| left.title.cmp(&right.title)),
-            SourceDocumentSort::UpdatesFirst => right_state
-                .has_update
-                .cmp(&left_state.has_update)
-                .then_with(|| left.producer.cmp(&right.producer))
-                .then_with(|| left.title.cmp(&right.title)),
-            SourceDocumentSort::RecentlyChecked => right
-                .sources
-                .iter()
-                .filter_map(|source| source.last_checked_unix)
-                .max()
-                .cmp(
-                    &left
-                        .sources
-                        .iter()
-                        .filter_map(|source| source.last_checked_unix)
-                        .max(),
-                )
-                .then_with(|| left.producer.cmp(&right.producer))
-                .then_with(|| left.title.cmp(&right.title)),
-        }
-    });
-    indices
-}
-
-fn source_group_matches_filters(
-    group: &studio_app::RegisteredDocumentGroup,
-    producer: &str,
-    category: &str,
-    query: &str,
-) -> bool {
-    (producer == "__all__" || group.producer == producer)
-        && (category == "__all__" || group.category == category)
-        && source_group_matches_search(group, query)
-}
-
-fn source_page_window(
-    item_count: usize,
-    requested_page: usize,
-    page_size: usize,
-) -> (usize, usize, usize, usize) {
-    let page_size = page_size.max(1);
-    let page_count = item_count.div_ceil(page_size).max(1);
-    let page = requested_page.min(page_count - 1);
-    let start = page * page_size;
-    let end = (start + page_size).min(item_count);
-    (page, page_count, start, end)
-}
-
-fn local_integrity_summary(
-    group: &studio_app::RegisteredDocumentGroup,
-    local_hashes: &[&str],
-) -> &'static str {
-    let known_hashes = group
-        .revisions
-        .iter()
-        .map(|revision| revision.sha256.as_str())
-        .chain(
-            group
-                .sources
-                .iter()
-                .filter_map(|source| source.sha256.as_deref()),
-        )
-        .collect::<BTreeSet<_>>();
-    if local_hashes.iter().any(|hash| known_hashes.contains(hash)) {
-        "SHA256 dell'indice coincide con una revisione conservata"
-    } else if !local_hashes.is_empty() {
-        "ID documento corrisponde; SHA256 diverso dalle revisioni conservate"
-    } else {
-        "Sconosciuta: nessun hash confrontabile"
-    }
-}
-
-fn safe_local_file_exists(root: &Path, path: &str) -> bool {
-    let Ok(root) = root.canonicalize() else {
-        return false;
-    };
-    let value = Path::new(path);
-    let candidate = if value.is_absolute() {
-        value.to_path_buf()
-    } else {
-        if value
-            .components()
-            .any(|component| !matches!(component, std::path::Component::Normal(_)))
-        {
-            return false;
-        }
-        root.join(value)
-    };
-    candidate
-        .canonicalize()
-        .is_ok_and(|candidate| candidate.starts_with(root) && candidate.is_file())
-}
-
-fn visible_catalog_candidates<'a>(
-    candidates: &'a [CatalogCandidate],
-    selected_catalog: &str,
-) -> Vec<&'a CatalogCandidate> {
-    candidates
-        .iter()
-        .filter(|candidate| {
-            !candidate.excluded
-                && (selected_catalog == "__all__" || candidate.catalog_id == selected_catalog)
-        })
-        .collect()
-}
-
-fn format_unix_timestamp(timestamp: u64) -> String {
-    let days = (timestamp / 86_400) as i64;
-    let seconds = timestamp % 86_400;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let mut year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = mp + if mp < 10 { 3 } else { -9 };
-    year += i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
-        seconds / 3600,
-        (seconds % 3600) / 60
-    )
 }
 
 fn read_log_tail(path: &Path, max_bytes: u64) -> Result<(String, bool), String> {
@@ -5924,6 +3863,88 @@ fn terminal_egui_color(color: TerminalColor, default: egui::Color32) -> egui::Co
 mod docking_tests {
     use super::*;
 
+    fn terminal_key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn terminal_surface_maps_text_edit_navigation_and_interrupt_keys() {
+        let events = vec![
+            egui::Event::Text("caffè λ".into()),
+            terminal_key(egui::Key::Enter, egui::Modifiers::NONE),
+            terminal_key(egui::Key::Backspace, egui::Modifiers::NONE),
+            terminal_key(egui::Key::Tab, egui::Modifiers::NONE),
+            terminal_key(egui::Key::ArrowLeft, egui::Modifiers::NONE),
+            terminal_key(egui::Key::Home, egui::Modifiers::NONE),
+            terminal_key(egui::Key::End, egui::Modifiers::NONE),
+            terminal_key(egui::Key::Delete, egui::Modifiers::NONE),
+            terminal_key(egui::Key::C, egui::Modifiers::CTRL),
+        ];
+        assert_eq!(
+            terminal_input_actions(&events),
+            vec![
+                TerminalInputAction::Bytes("caffè λ".as_bytes().to_vec()),
+                TerminalInputAction::Bytes(b"\r".to_vec()),
+                TerminalInputAction::Bytes(b"\x7f".to_vec()),
+                TerminalInputAction::Bytes(b"\t".to_vec()),
+                TerminalInputAction::Bytes(b"\x1b[D".to_vec()),
+                TerminalInputAction::Bytes(b"\x1b[H".to_vec()),
+                TerminalInputAction::Bytes(b"\x1b[F".to_vec()),
+                TerminalInputAction::Bytes(b"\x1b[3~".to_vec()),
+                TerminalInputAction::Interrupt,
+            ]
+        );
+    }
+
+    #[test]
+    fn terminal_paste_is_single_line_and_session_must_be_running() {
+        assert_eq!(
+            terminal_input_actions(&[egui::Event::Paste("echo pasted".into())]),
+            vec![TerminalInputAction::Bytes(b"echo pasted".to_vec())]
+        );
+        assert_eq!(
+            terminal_input_actions(&[egui::Event::Paste("first\r\nsecond".into())]),
+            vec![TerminalInputAction::RejectedPaste]
+        );
+        assert_eq!(
+            terminal_input_actions(&[egui::Event::Paste("a\u{1b}b".into())]),
+            vec![TerminalInputAction::RejectedPaste]
+        );
+        assert!(terminal_session_accepts_input(Some("Running")));
+        assert!(!terminal_session_accepts_input(Some("Starting…")));
+        assert!(!terminal_session_accepts_input(Some("Failed (4294901760)")));
+        assert!(!terminal_session_accepts_input(None));
+    }
+
+    #[test]
+    fn missing_pwsh_is_reported_without_claiming_shell_startup() {
+        let shells = vec![ShellProfile {
+            name: "Command Prompt".into(),
+            executable: PathBuf::from("cmd.exe"),
+            arguments: Vec::new(),
+        }];
+        assert_eq!(
+            pwsh_unavailable_message(&shells, true),
+            Some("PowerShell 7 (pwsh) was not found on PATH or in standard install directories.")
+        );
+        assert_eq!(
+            pwsh_unavailable_message(&shells, false),
+            Some("PowerShell 7 (pwsh) non è installato o non è presente nel PATH.")
+        );
+        let pwsh = ShellProfile {
+            name: "PowerShell 7 (pwsh)".into(),
+            executable: PathBuf::from("pwsh.exe"),
+            arguments: Vec::new(),
+        };
+        assert_eq!(pwsh_unavailable_message(&[pwsh], true), None);
+    }
+
     #[test]
     fn ctrl_f_uses_editor_find_only_when_editor_text_has_focus() {
         assert_eq!(
@@ -5935,18 +3956,6 @@ mod docking_tests {
             find_shortcut_target(false),
             FindShortcutTarget::Global,
             "Ctrl+F elsewhere must focus global search"
-        );
-    }
-
-    #[test]
-    fn restricted_catalog_status_is_named_as_access_denied_in_both_languages() {
-        assert!(
-            catalog_status_label(studio_app::CatalogMatchStatus::RestrictedAccess, true)
-                .contains("Access denied")
-        );
-        assert!(
-            catalog_status_label(studio_app::CatalogMatchStatus::RestrictedAccess, false)
-                .contains("Accesso negato")
         );
     }
 
@@ -5978,182 +3987,6 @@ mod docking_tests {
     }
 
     #[test]
-    fn source_filters_and_page_windows_keep_results_bounded_and_stable() {
-        let group = studio_app::RegisteredDocumentGroup {
-            identity: "publication:acme|doc-17".into(),
-            title: "Network Adapter Reference".into(),
-            producer: "Acme Systems".into(),
-            category: "Network".into(),
-            architecture: Some("x86_64".into()),
-            device_family: Some("Falcon".into()),
-            sources: Vec::new(),
-            revisions: Vec::new(),
-            alternate_urls: Vec::new(),
-            remote_revision: None,
-            remote_revision_verified: false,
-            revision_ordering: studio_app::RevisionOrdering::Unknown,
-        };
-        assert!(source_group_matches_filters(
-            &group,
-            "Acme Systems",
-            "Network",
-            "Falcon"
-        ));
-        assert!(!source_group_matches_filters(
-            &group,
-            "Other Vendor",
-            "Network",
-            "Falcon"
-        ));
-        assert!(!source_group_matches_filters(
-            &group, "__all__", "Storage", "Falcon"
-        ));
-        assert_eq!(source_page_window(0, 0, 40), (0, 1, 0, 0));
-        assert_eq!(source_page_window(101, 0, 40), (0, 3, 0, 40));
-        assert_eq!(source_page_window(101, 2, 40), (2, 3, 80, 101));
-        assert_eq!(source_page_window(101, 99, 40), (2, 3, 80, 101));
-    }
-
-    #[test]
-    fn large_source_filter_result_matches_reference_and_has_stable_page_windows() {
-        let groups = (0..10_000)
-            .map(|index| studio_app::RegisteredDocumentGroup {
-                identity: format!("doc-{index:05}"),
-                title: format!("Document {index:05}"),
-                producer: if index % 4 == 0 { "Acme" } else { "Other" }.into(),
-                category: if index % 3 == 0 { "Network" } else { "Storage" }.into(),
-                architecture: Some("x86_64".into()),
-                device_family: Some(format!("Family {}", index % 20)),
-                sources: Vec::new(),
-                revisions: Vec::new(),
-                alternate_urls: Vec::new(),
-                remote_revision: None,
-                remote_revision_verified: false,
-                revision_ordering: studio_app::RevisionOrdering::Unknown,
-            })
-            .collect::<Vec<_>>();
-        let summaries = (0..groups.len())
-            .map(|_| SourceDocumentSummary {
-                local_present: false,
-                identity_match_available: true,
-                has_update: false,
-                has_problem: false,
-                unverified: true,
-                present_and_updated: false,
-                local_presence_label: "Documento locale mancante",
-                indexing_label: "Non indicizzato",
-                local_revision_label: "Revisione locale ignota".into(),
-                integrity_label: "Non determinabile".into(),
-                remote_revision_label: "Revisione remota ignota".into(),
-                update_label: "Verifica richiesta".into(),
-            })
-            .collect::<Vec<_>>();
-        let key = SourceFilterKey {
-            producer: "Acme".into(),
-            category: "Network".into(),
-            query: "Document".into(),
-            status: SourceDocumentFilter::All,
-            sort: SourceDocumentSort::CategoryProducerTitle,
-        };
-        let actual = filtered_source_group_indices(&groups, &summaries, &key);
-        let expected = (0..groups.len())
-            .filter(|index| index % 12 == 0)
-            .collect::<Vec<_>>();
-        assert_eq!(actual, expected);
-        assert_eq!(actual.len(), 834);
-        assert_eq!(source_page_window(actual.len(), 0, 40), (0, 21, 0, 40));
-        assert_eq!(source_page_window(actual.len(), 20, 40), (20, 21, 800, 834));
-    }
-
-    #[test]
-    fn scheduled_source_monitor_waits_until_the_configured_interval() {
-        let now = Instant::now();
-        let due = source_monitor_due(now, 24).expect("enabled schedule has a due time");
-        assert!(due >= now + Duration::from_secs(24 * 60 * 60));
-        assert!(source_monitor_due(now, 0).is_none());
-    }
-
-    #[test]
-    fn source_state_filters_select_only_the_matching_document_state() {
-        let summary = SourceDocumentSummary {
-            local_present: false,
-            identity_match_available: true,
-            has_update: true,
-            has_problem: false,
-            unverified: true,
-            present_and_updated: false,
-            local_presence_label: "Documento locale mancante",
-            indexing_label: "Non indicizzato",
-            local_revision_label: "Revisione locale ignota".into(),
-            integrity_label: "Non determinabile".into(),
-            remote_revision_label: "Revisione remota ignota".into(),
-            update_label: "Aggiornamento disponibile".into(),
-        };
-        assert!(source_status_filter_matches(
-            SourceDocumentFilter::Missing,
-            &summary
-        ));
-        assert!(source_status_filter_matches(
-            SourceDocumentFilter::UpdatesAvailable,
-            &summary
-        ));
-        assert!(source_status_filter_matches(
-            SourceDocumentFilter::Unverified,
-            &summary
-        ));
-        assert!(!source_status_filter_matches(
-            SourceDocumentFilter::Problems,
-            &summary
-        ));
-        assert!(!source_status_filter_matches(
-            SourceDocumentFilter::PresentAndUpdated,
-            &summary
-        ));
-    }
-
-    #[test]
-    fn catalog_candidate_filter_isolates_selected_producer_and_excludes_quarantine() {
-        let candidate = |id: &str, catalog_id: &str, excluded: bool| CatalogCandidate {
-            id: id.into(),
-            catalog_id: catalog_id.into(),
-            producer: catalog_id.into(),
-            category: "CPU".into(),
-            architecture: None,
-            device_family: None,
-            title: id.into(),
-            classification: studio_app::CandidateClassification::TechnicalDocument,
-            metadata_provenance: BTreeMap::new(),
-            resource_kind: studio_app::CandidateResourceKind::DownloadableFile,
-            logical_document_id: Some(id.into()),
-            alternate_urls: vec![],
-            excluded,
-            publication_url: "https://example.invalid/doc.pdf".into(),
-            download_url: Some("https://example.invalid/doc.pdf".into()),
-            document_id: Some(id.into()),
-            revision: Some("1".into()),
-            publication_date: None,
-            metadata_evidence_url: "https://example.invalid/doc.pdf".into(),
-            last_seen_unix: 1,
-            status: studio_app::CatalogMatchStatus::Unverified,
-            local_paths: vec![],
-            detail: String::new(),
-        };
-        let values = vec![
-            candidate("amd", "amd", false),
-            candidate("nvidia", "nvidia", false),
-            candidate("excluded", "nvidia", true),
-        ];
-        assert_eq!(
-            visible_catalog_candidates(&values, "nvidia")
-                .iter()
-                .map(|value| value.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["nvidia"]
-        );
-        assert_eq!(visible_catalog_candidates(&values, "__all__").len(), 2);
-    }
-
-    #[test]
     fn ai_context_excludes_obvious_secret_filenames() {
         assert!(ai_panel::sensitive_context_path(Path::new(".env.local")));
         assert!(ai_panel::sensitive_context_path(Path::new(
@@ -6167,12 +4000,6 @@ mod docking_tests {
             "Authorization: Bearer abc"
         ));
         assert!(!ai_panel::contains_sensitive_marker("pub fn entry() {}"));
-    }
-
-    #[test]
-    fn timestamps_are_rendered_as_readable_utc_dates() {
-        assert_eq!(format_unix_timestamp(0), "1970-01-01 00:00 UTC");
-        assert_eq!(format_unix_timestamp(1_700_000_000), "2023-11-14 22:13 UTC");
     }
 
     #[test]
@@ -6205,19 +4032,6 @@ mod docking_tests {
     }
 
     #[test]
-    fn source_presence_checks_only_safe_paths_inside_the_synthetic_library() {
-        let root =
-            std::env::temp_dir().join(format!("specweave-source-presence-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("docs")).unwrap();
-        std::fs::write(root.join("docs/manual.pdf"), b"synthetic fixture").unwrap();
-        assert!(safe_local_file_exists(&root, "docs/manual.pdf"));
-        assert!(!safe_local_file_exists(&root, "../outside.pdf"));
-        assert!(!safe_local_file_exists(&root, "docs/missing.pdf"));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
     fn every_functional_tab_can_close_reopen_and_never_duplicate() {
         for pane in Pane::ALL {
             let mut dock = DockState::new(Pane::ALL.to_vec());
@@ -6233,109 +4047,6 @@ mod docking_tests {
                 1
             );
         }
-    }
-
-    #[test]
-    fn legacy_catalog_registry_is_copied_to_separate_path_without_changing_original() {
-        let root = std::env::temp_dir().join(format!(
-            "specweave-settings-migration-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let legacy = root.join("official-sources.json");
-        let catalogs = root.join("official-catalogs.json");
-        let bytes = br#"{"schema_version":1,"catalogs":[],"candidates":[],"reports":[]}"#;
-        std::fs::write(&legacy, bytes).unwrap();
-        let mut settings = UserSettings {
-            source_registry_path: legacy.to_string_lossy().into_owned(),
-            catalog_registry_path: catalogs.to_string_lossy().into_owned(),
-            ..UserSettings::default()
-        };
-        migrate_legacy_registry_path(&mut settings).unwrap();
-        assert_eq!(std::fs::read(&legacy).unwrap(), bytes);
-        assert_eq!(std::fs::read(&catalogs).unwrap(), bytes);
-        assert_eq!(
-            settings.source_registry_path,
-            root.join("official-source-registry.json").to_string_lossy()
-        );
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn malformed_legacy_registry_is_reported_and_preserved() {
-        let root =
-            std::env::temp_dir().join(format!("specweave-settings-invalid-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let legacy = root.join("registry.json");
-        let bytes = b"{truncated";
-        std::fs::write(&legacy, bytes).unwrap();
-        let mut settings = UserSettings {
-            source_registry_path: legacy.to_string_lossy().into_owned(),
-            catalog_registry_path: root.join("catalogs.json").to_string_lossy().into_owned(),
-            ..UserSettings::default()
-        };
-        assert!(
-            migrate_legacy_registry_path(&mut settings)
-                .unwrap_err()
-                .contains("preserved")
-        );
-        assert_eq!(std::fs::read(legacy).unwrap(), bytes);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn identical_preexisting_catalog_copy_makes_migration_idempotent() {
-        let root = std::env::temp_dir().join(format!(
-            "specweave-settings-identical-copy-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let legacy = root.join("legacy.json");
-        let catalogs = root.join("official-catalogs.json");
-        let bytes = br#"{"schema_version":1,"catalogs":[],"candidates":[],"reports":[]}"#;
-        std::fs::write(&legacy, bytes).unwrap();
-        std::fs::write(&catalogs, bytes).unwrap();
-        let mut settings = UserSettings {
-            source_registry_path: legacy.to_string_lossy().into_owned(),
-            catalog_registry_path: catalogs.to_string_lossy().into_owned(),
-            ..UserSettings::default()
-        };
-        migrate_legacy_registry_path(&mut settings).unwrap();
-        assert_eq!(std::fs::read(&legacy).unwrap(), bytes);
-        assert_eq!(std::fs::read(&catalogs).unwrap(), bytes);
-        assert_eq!(
-            settings.source_registry_path,
-            root.join("official-source-registry.json").to_string_lossy()
-        );
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn identical_registry_paths_are_rejected_before_any_write() {
-        let root = std::env::temp_dir().join(format!(
-            "specweave-settings-path-collision-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let registry = root.join("shared.json");
-        let bytes = br#"{"schema_version":1,"catalogs":[],"candidates":[],"reports":[]}"#;
-        std::fs::write(&registry, bytes).unwrap();
-        let mut settings = UserSettings {
-            source_registry_path: registry.to_string_lossy().into_owned(),
-            catalog_registry_path: registry.to_string_lossy().into_owned(),
-            ..UserSettings::default()
-        };
-        assert!(
-            migrate_legacy_registry_path(&mut settings)
-                .unwrap_err()
-                .contains("same file")
-        );
-        assert_eq!(std::fs::read(registry).unwrap(), bytes);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -6416,7 +4127,7 @@ mod docking_tests {
         sorted.sort_by_key(|pane| format!("{pane:?}"));
         sorted.dedup();
         assert_eq!(sorted.len(), Pane::ALL.len());
-        assert_eq!(Pane::ALL.len(), 13);
+        assert_eq!(Pane::ALL.len(), 12);
     }
 
     #[test]
@@ -6449,14 +4160,26 @@ mod docking_tests {
             "workspace_path": "workspace",
             "excluded_directories": ".git",
             "excluded_extensions": "exe",
-            "max_text_bytes": 1024
+            "max_text_bytes": 1024,
+            "source_registry_path": "C:/local/official-source-registry.json",
+            "catalog_registry_path": "C:/local/official-catalogs.json",
+            "source_check_interval_hours": 24
         });
         let decoded: UserSettings = serde_json::from_value(old_settings).unwrap();
         assert_eq!(
             decoded.schema_version, 0,
             "legacy settings are identifiable for migration"
         );
-        assert!(!decoded.catalog_registry_path.is_empty());
+        assert_eq!(
+            decoded.preserved_settings.get("source_registry_path"),
+            Some(&serde_json::json!("C:/local/official-source-registry.json"))
+        );
+        assert_eq!(
+            decoded.preserved_settings.get("catalog_registry_path"),
+            Some(&serde_json::json!("C:/local/official-catalogs.json"))
+        );
+        let saved = serde_json::to_value(&decoded).unwrap();
+        assert_eq!(saved["source_check_interval_hours"], 24);
         assert_eq!(decoded.ui_scale_percent, 100);
         assert_eq!(decoded.font_size, 16);
         assert_eq!(decoded.editor_font_size, 15);

@@ -215,7 +215,6 @@ pub fn show(ui: &mut eframe::egui::Ui, english: bool) -> Vec<MenuAction> {
                     "Settings",
                     if english { "Settings" } else { "Impostazioni" },
                 ),
-                ("Sources", if english { "Sources" } else { "Fonti" }),
                 (
                     "VersionControl",
                     if english {

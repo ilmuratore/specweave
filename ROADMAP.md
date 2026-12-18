@@ -1,5 +1,30 @@
 # Roadmap
 
+## Terminal PowerShell 7 acceptance
+- Root cause of the false SKIP: the App Execution Alias is in a nested WindowsApps package directory and Rust `canonicalize()` returns `None` for its valid path. Shell discovery now preserves the alias path and supports `SPECWEAVE_PWSH_PATH` for deterministic testing/diagnostics.
+- Verified on the maintainer host: PowerShell 7.7.1 starts under ConPTY from both the absolute alias path and automatic PATH lookup; output confirms `PS7_VERSION=7.7.1` and `PS7-PTY-OK`. The process PATH contained the package alias, so a stale app environment was not the cause in this run.
+- Windows PowerShell 5.1 remains distinct and continues to reproduce `0xFFFF0000` / `System.Net.ServicePointManager`; it is not the PowerShell 7 profile. Gate results for this follow-up: 100 workspace tests passed, 0 failed, 3 ignored; fmt, Clippy, offline Debug/Release builds, and whitespace checks passed.
+
+## Current direction after PR #11 (supersedes earlier active follow-up items)
+- The web catalog discovery, candidate registration, source download/update, and scheduled acquisition product flows are removed. Official-source discovery is out of scope; the local library is maintainer-curated through a versioned manifest. Historical sections below record earlier implementation state and are not active product requirements.
+- Current base for the next implementation PR: `64a8db247cdc2c6e6f239288095295a9fe5b8bf2`. Current work is on a feature branch; see its PR for final verification results.
+- Workspace and Editor retain the project tree, open-file tabs, tab reuse, and dock layout. The docked terminal accepts keyboard input directly on its output surface for the selected running session; the separate command-entry field is removed. Interactive Windows acceptance is still required.
+- The manifest records stable document identity, release notes, file/revision metadata, hashes, original publication URL, license/restrictions, removed/replaced records, repository commits, and optional distribution URLs. The local validator checks path containment, file presence, revision comparison, PDF signature/parser acceptance, and exact SHA-256. A matching SHA-256 proves byte agreement with the manifest, not producer identity.
+- Automated Windows checks on the PR #10 completion snapshot: 94 tests passed, 0 failed, 3 ignored; fmt, Clippy, Debug/Release offline builds, and whitespace checks passed. This historical result is superseded by the PowerShell 7 follow-up at the top of the roadmap.
+
+### Remaining screen acceptance order
+1. **Workspace / Editor:** browse a synthetic project; open two files; reopen one and confirm tab reuse; save, dirty-close, restore an existing dock layout, and confirm the terminal remains dockable.
+2. **Terminal:** type, edit, paste, and submit commands in each installed shell; verify workspace directory, two sessions, rename, resize, close, and Ctrl+C on a foreground process. Missing `pwsh` must be explicitly reported; process startup is not `Running` until PTY initialization succeeds.
+3. **Library:** validate a curated manifest against a synthetic directory; check missing/hash/revision mismatch/invalid PDF and replaced/removed release notes. Do not query catalogs or download documents.
+4. **Search / Reader:** navigate a citation to the correct document/page; verify PDF and indexed-text fallback states, large-file bounds, and keyboard focus recovery.
+5. **Assistant:** inspect context and citations in ASK/ANALYZE/EDIT; ensure every edit is previewed and approved and privacy/cancellation states are clear.
+6. **Archives / Logs:** confirm supported, partial, protected, and unsupported states; open large and extensionless logs without unbounded reads.
+7. **Git:** verify local and tracking branches, status/diff for paths with spaces and Unicode, and explicit cancellable remote operations.
+8. **Settings / Home / Accessibility:** keyboard-only focus, contrast, text scaling, large controls, and empty/loading/error/recovery states at resized panel dimensions.
+9. **Platforms and release:** execute Windows GUI acceptance and separate Linux/macOS builds/tests before claiming platform support; package/deployment and real-model evaluation remain separate acceptance scopes.
+
+The six C3 wireframes remain proposals pending maintainer review. No visual acceptance is implied by implementation or build checks.
+
 ## Current status after PR #10 merge
 - Base: `eb474da2c59372317f07b0a4ed7770ebcec3936d`. PR #5 delivered the C1 cleanup line; PRs #6-#8 completed logical source grouping, cancellable discovery, and the C2 lifecycle; PR #9 merged scale optimizations and six C3 wireframes; PR #10 merged the first broad navigation and UX implementation.
 - The present completion/UX work keeps C2 identity, status, history, source-specific actions, and bounded pagination. Source registry parsing, local matching, summaries, and filter/sort ordering are cached between explicit state changes; the 10k synthetic filter regression protects result equivalence and stable pagination.
