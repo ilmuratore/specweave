@@ -332,6 +332,7 @@ struct StudioState {
     english: bool,
     dark: bool,
     settings: UserSettings,
+    workspace_path_draft: String,
     application: Option<StudioApplication>,
     database_summary: Option<InventorySummary>,
     database_error: Option<String>,
@@ -462,6 +463,7 @@ impl StudioApp {
                 english: false,
                 dark: true,
                 settings: UserSettings::default(),
+                workspace_path_draft: String::new(),
                 application: None,
                 database_summary: None,
                 database_error: None,
@@ -565,6 +567,7 @@ impl StudioApp {
             dock: DockState::new(Pane::DEFAULT_LAYOUT.to_vec()),
         };
         app.state.load_settings();
+        app.state.workspace_path_draft = app.state.settings.workspace_path.clone();
         app.state.terminal_manager =
             TerminalManager::new(app.state.settings.terminal_scrollback_rows as usize);
         if !app.state.settings.workspace_path.trim().is_empty() {
@@ -593,7 +596,7 @@ impl StudioApp {
             && let Ok(dock) =
                 serde_json::from_value::<DockState<Pane>>(normalize_dock_state(serialized))
         {
-            self.dock = dock;
+            self.dock = migrate_workspace_pane(dock);
             return;
         }
         if let Some(layout) = &self.state.settings.dock_layout {
@@ -605,8 +608,13 @@ impl StudioApp {
             }
             let mut unique = Vec::new();
             for pane in layout {
-                if !unique.contains(pane) {
-                    unique.push(*pane);
+                let pane = if *pane == Pane::Workspace {
+                    Pane::Editor
+                } else {
+                    *pane
+                };
+                if !unique.contains(&pane) {
+                    unique.push(pane);
                 }
             }
             self.dock = DockState::new(unique);
@@ -624,7 +632,7 @@ impl StudioApp {
 
     fn handle_menu_action(&mut self, action: MenuAction) {
         match action {
-            MenuAction::OpenWorkspace => self.nav(Pane::Workspace),
+            MenuAction::OpenWorkspace => self.nav(Pane::Editor),
             MenuAction::OpenFile => {
                 self.state.open_file_dialog = true;
                 self.nav(Pane::Editor);
@@ -641,7 +649,7 @@ impl StudioApp {
             }
             MenuAction::CloseFile => {
                 if let Some(index) = self.state.active_editor {
-                    if self.state.editor_documents[index].is_dirty() {
+                    if editor_tab_requires_confirmation(&self.state.editor_documents[index]) {
                         self.state.pending_close_editor = Some(index);
                     } else {
                         self.state.editor_documents.remove(index);
@@ -700,11 +708,34 @@ impl StudioApp {
 }
 
 fn activate_or_reopen(dock: &mut DockState<Pane>, pane: Pane) {
+    let pane = if pane == Pane::Workspace {
+        Pane::Editor
+    } else {
+        pane
+    };
     if let Some(path) = dock.find_tab(&pane) {
         let _ = dock.set_active_tab(path);
     } else {
         dock.push_to_focused_leaf(pane);
     }
+}
+
+fn migrate_workspace_pane(mut dock: DockState<Pane>) -> DockState<Pane> {
+    let had_editor = dock.find_tab(&Pane::Editor).is_some();
+    loop {
+        let legacy_workspace = dock
+            .iter_all_tabs()
+            .find(|(_, pane)| **pane == Pane::Workspace)
+            .map(|(path, _)| path);
+        let Some(path) = legacy_workspace else {
+            break;
+        };
+        let _ = dock.remove_tab(path);
+    }
+    if !had_editor {
+        dock.push_to_focused_leaf(Pane::Editor);
+    }
+    dock
 }
 
 fn persisted_panes(dock: &DockState<Pane>) -> Vec<Pane> {
@@ -787,10 +818,23 @@ fn normalize_terminal_session_name(id: TerminalSessionId, value: &str) -> String
     }
 }
 
-fn existing_editor_tab_index(documents: &[EditorDocument], relative: &Path) -> Option<usize> {
+fn editor_tab_index_for_file(documents: &[EditorDocument], path: &Path) -> Option<usize> {
+    let path = path.canonicalize().ok()?;
     documents
         .iter()
-        .position(|document| document.relative_path == relative)
+        .position(|document| document.path.canonicalize().ok().as_deref() == Some(path.as_path()))
+}
+
+fn editor_tab_caption(document: &EditorDocument) -> String {
+    let relative_depth = document.relative_path.components().count();
+    let project = document
+        .path
+        .ancestors()
+        .nth(relative_depth)
+        .and_then(Path::file_name)
+        .unwrap_or_default()
+        .to_string_lossy();
+    format!("{project} · {}", document.relative_path.display())
 }
 
 fn configured_extensions(value: &str) -> Vec<String> {
@@ -924,12 +968,12 @@ impl StudioState {
                 Some("File path must be relative to the selected workspace.".into());
             return;
         }
-        if let Some(index) = existing_editor_tab_index(&self.editor_documents, relative) {
+        let candidate = PathBuf::from(&self.settings.workspace_path).join(relative);
+        if let Some(index) = editor_tab_index_for_file(&self.editor_documents, &candidate) {
             self.active_editor = Some(index);
             self.requested_pane = Some(Pane::Editor);
             return;
         }
-        let candidate = PathBuf::from(&self.settings.workspace_path).join(relative);
         let generic_text = candidate
             .extension()
             .and_then(|ext| ext.to_str())
@@ -1057,6 +1101,26 @@ impl StudioState {
             self.workspace_tree.set_root(&root);
             self.settings.workspace_tree_expanded.clear();
             self.settings.workspace_tree_selected = None;
+        }
+    }
+
+    fn activate_workspace_root(&mut self) {
+        let candidate = PathBuf::from(self.workspace_path_draft.trim());
+        match candidate.canonicalize() {
+            Ok(root) if root.is_dir() => {
+                self.settings.workspace_path = root.to_string_lossy().into_owned();
+                self.workspace_path_draft = self.settings.workspace_path.clone();
+                self.workspace_tree.set_root(&root);
+                self.settings.workspace_tree_expanded.clear();
+                self.settings.workspace_tree_selected = None;
+                self.refresh_tree();
+                self.inspect_workspace();
+                self.save_settings();
+            }
+            _ => {
+                self.workspace_path_draft = self.settings.workspace_path.clone();
+                self.workspace_error = Some("Select an existing project folder.".into());
+            }
         }
     }
 
@@ -1582,15 +1646,41 @@ impl eframe::App for StudioApp {
                         self.state.refresh_tree();
                     }
                 });
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.state.workspace_path_draft)
+                        .desired_width(ui.available_width())
+                        .hint_text(if self.state.english {
+                            "Project folder"
+                        } else {
+                            "Cartella progetto"
+                        }),
+                );
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button(if self.state.english { "Open" } else { "Apri" })
+                        .clicked()
+                    {
+                        self.state.activate_workspace_root();
+                    }
+                    if ui
+                        .small_button(if self.state.english {
+                            "Browse…"
+                        } else {
+                            "Sfoglia…"
+                        })
+                        .clicked()
+                        && let Some(root) = rfd::FileDialog::new().pick_folder()
+                    {
+                        self.state.workspace_path_draft = root.to_string_lossy().into_owned();
+                        self.state.activate_workspace_root();
+                    }
+                });
                 ui.weak(if self.state.workspace_tree.root().is_some() {
                     self.state.settings.workspace_path.as_str()
                 } else {
-                    "Workspace non selezionato"
+                    "Progetto non selezionato"
                 });
                 let root = PathBuf::from(&self.state.settings.workspace_path);
-                if !self.state.settings.workspace_path.trim().is_empty() {
-                    self.state.choose_workspace_root();
-                }
                 let excluded = configured_exclusions(&self.state.settings.excluded_directories);
                 let extensions = configured_extensions(&self.state.settings.excluded_extensions);
                 let service = StudioApplication::default();
@@ -1807,7 +1897,7 @@ impl TabViewer for StudioTabViewer<'_> {
             Pane::Search => self.search(ui),
             Pane::Reader => self.reader(ui),
             Pane::Archives => self.archives(ui),
-            Pane::Workspace => self.workspace(ui),
+            Pane::Workspace => self.editor(ui),
             Pane::Editor => self.editor(ui),
             Pane::Tasks => self.tasks(ui),
             Pane::Settings => self.settings(ui),
@@ -2459,121 +2549,6 @@ impl StudioTabViewer<'_> {
             }
         }
         ui.weak("Git repositories are inspected separately from archive snapshots; ZIP metadata is not treated as Git history.");
-    }
-
-    fn workspace(&mut self, ui: &mut egui::Ui) {
-        ui.heading(if self.state.english {
-            "Local workspace"
-        } else {
-            "Workspace locale"
-        });
-        ui.label(if self.state.english {
-            "Local folder"
-        } else {
-            "Cartella locale"
-        });
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                [520.0, 26.0],
-                egui::TextEdit::singleline(&mut self.state.settings.workspace_path),
-            );
-            if ui
-                .button(if self.state.english { "Load" } else { "Carica" })
-                .clicked()
-            {
-                self.state.choose_workspace_root();
-                self.state.refresh_tree();
-                self.state.inspect_workspace();
-                self.state.save_settings();
-            }
-            if ui
-                .button(if self.state.english {
-                    "Refresh tree"
-                } else {
-                    "Aggiorna albero"
-                })
-                .clicked()
-            {
-                self.state.refresh_tree();
-            }
-            if ui
-                .button(if self.state.english {
-                    "Inspect Git"
-                } else {
-                    "Verifica Git"
-                })
-                .clicked()
-            {
-                self.state.inspect_workspace();
-            }
-            if ui
-                .button(if self.state.english {
-                    "Index sources"
-                } else {
-                    "Indicizza sorgenti"
-                })
-                .clicked()
-            {
-                self.state.start_workspace_index();
-            }
-        });
-        ui.weak(if self.state.english {
-            "Local path and Git remote URL are distinct values."
-        } else {
-            "Il percorso locale e l'URL remoto Git sono valori distinti."
-        });
-        if let Some(error) = &self.state.workspace_error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
-        }
-        if let Some(workspace) = &self.state.workspace {
-            ui.monospace(format!(
-                "{}\nbranch {} · HEAD {}\norigin {}",
-                workspace.root,
-                workspace.branch,
-                workspace.head_sha,
-                workspace.origin.as_deref().unwrap_or("UNKNOWN")
-            ));
-            for path in &workspace.modified {
-                ui.label(format!("Modified: {path}"));
-            }
-            for path in &workspace.staged {
-                ui.label(format!("Staged: {path}"));
-            }
-            for path in &workspace.untracked {
-                ui.label(format!("Untracked: {path}"));
-            }
-        }
-        ui.separator();
-        ui.heading(if self.state.english {
-            "Open editor files"
-        } else {
-            "File aperti nell’editor"
-        });
-        if self.state.editor_documents.is_empty() {
-            ui.weak(if self.state.english {
-                "Open a file from the project explorer to add an editor tab."
-            } else {
-                "Apri un file dall’esplora risorse per aggiungere una scheda editor."
-            });
-        } else {
-            let mut selected = None;
-            for (index, document) in self.state.editor_documents.iter().enumerate() {
-                let mut label = document.relative_path.display().to_string();
-                if document.is_dirty() {
-                    label.push_str(" ●");
-                }
-                if ui
-                    .selectable_label(self.state.active_editor == Some(index), label)
-                    .clicked()
-                {
-                    selected = Some(index);
-                }
-            }
-            if let Some(index) = selected {
-                self.state.active_editor = Some(index);
-                self.state.requested_pane = Some(Pane::Editor);
-            }
-        }
     }
 
     fn terminal_panel(&mut self, ui: &mut egui::Ui) {
@@ -3266,9 +3241,9 @@ impl StudioTabViewer<'_> {
         }
         self.state.editor_text_has_focus = false;
         ui.heading(if self.state.english {
-            "Code editor"
+            "Project editor"
         } else {
-            "Editor di codice"
+            "Editor progetto"
         });
         if let Some(error) = &self.state.editor_error {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
@@ -3310,23 +3285,19 @@ impl StudioTabViewer<'_> {
         ui.horizontal_wrapped(|ui| {
             for index in 0..self.state.editor_documents.len() {
                 let document = &self.state.editor_documents[index];
-                let mut title = document
-                    .relative_path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
+                let mut title = editor_tab_caption(document);
                 if document.is_dirty() {
                     title.push('●');
                 }
                 if ui
                     .selectable_label(self.state.active_editor == Some(index), title)
+                    .on_hover_text(document.path.display().to_string())
                     .clicked()
                 {
                     self.state.active_editor = Some(index);
                 }
                 if ui.small_button("×").on_hover_text("Close tab").clicked() {
-                    if document.is_dirty() {
+                    if editor_tab_requires_confirmation(document) {
                         self.state.pending_close_editor = Some(index);
                     } else {
                         self.close_editor_tab(index);
@@ -3674,6 +3645,10 @@ fn main_close_requires_confirmation(documents: &[EditorDocument]) -> bool {
     documents.iter().any(EditorDocument::is_dirty)
 }
 
+fn editor_tab_requires_confirmation(document: &EditorDocument) -> bool {
+    document.is_dirty()
+}
+
 fn syntax_layouter(
     language: String,
     font_size: f32,
@@ -3960,7 +3935,7 @@ mod docking_tests {
     }
 
     #[test]
-    fn project_explorer_file_reuses_existing_editor_tab_and_session_names_normalize() {
+    fn project_explorer_tabs_are_reused_by_canonical_file_path() {
         let root = std::env::temp_dir().join(format!(
             "specweave-open-tab-test-{}-{}",
             std::process::id(),
@@ -3970,13 +3945,28 @@ mod docking_tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&root).unwrap();
-        let file = root.join("lib.rs");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let file = root.join("src/lib.rs");
         std::fs::write(&file, "pub fn sample() {}\n").unwrap();
         let document =
             EditorDocument::open(file.clone(), PathBuf::from("src/lib.rs"), 4096).unwrap();
         assert_eq!(
-            existing_editor_tab_index(&[document], Path::new("src/lib.rs")),
+            editor_tab_index_for_file(std::slice::from_ref(&document), &file),
             Some(0)
+        );
+        assert!(editor_tab_caption(&document).ends_with("src/lib.rs"));
+        let other_root = root.join("other");
+        std::fs::create_dir_all(other_root.join("src")).unwrap();
+        let other_file = other_root.join("src/lib.rs");
+        std::fs::write(&other_file, "pub fn other() {}\n").unwrap();
+        assert_eq!(editor_tab_index_for_file(&[document], &other_file), None);
+        let other_document =
+            EditorDocument::open(other_file.clone(), PathBuf::from("src/lib.rs"), 4096).unwrap();
+        assert_ne!(
+            editor_tab_caption(&other_document),
+            editor_tab_caption(
+                &EditorDocument::open(file.clone(), PathBuf::from("src/lib.rs"), 4096,).unwrap()
+            )
         );
         assert_eq!(
             normalize_terminal_session_name(7, "  Build shell  "),
@@ -4017,6 +4007,12 @@ mod docking_tests {
         assert!(main_close_requires_confirmation(std::slice::from_ref(
             &document
         )));
+        assert!(editor_tab_requires_confirmation(&document));
+        document.save().unwrap();
+        assert!(!editor_tab_requires_confirmation(&document));
+        assert!(!main_close_requires_confirmation(std::slice::from_ref(
+            &document
+        )));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -4034,18 +4030,24 @@ mod docking_tests {
     #[test]
     fn every_functional_tab_can_close_reopen_and_never_duplicate() {
         for pane in Pane::ALL {
-            let mut dock = DockState::new(Pane::ALL.to_vec());
-            let path = dock.find_tab(&pane).expect("initial tab exists");
-            assert_eq!(dock.remove_tab(path), Some(pane));
-            assert!(dock.find_tab(&pane).is_none());
+            let mut dock = migrate_workspace_pane(DockState::new(Pane::ALL.to_vec()));
+            let target = if pane == Pane::Workspace {
+                Pane::Editor
+            } else {
+                pane
+            };
+            let path = dock.find_tab(&target).expect("initial tab exists");
+            assert_eq!(dock.remove_tab(path), Some(target));
+            assert!(dock.find_tab(&target).is_none());
             activate_or_reopen(&mut dock, pane);
             activate_or_reopen(&mut dock, pane);
             assert_eq!(
                 dock.iter_all_tabs()
-                    .filter(|(_, candidate)| **candidate == pane)
+                    .filter(|(_, candidate)| **candidate == target)
                     .count(),
                 1
             );
+            assert!(dock.find_tab(&Pane::Workspace).is_none());
         }
     }
 
@@ -4097,15 +4099,24 @@ mod docking_tests {
     }
 
     #[test]
+    fn legacy_workspace_pane_migrates_to_project_without_losing_other_dock_tabs() {
+        let mut dock = DockState::new(vec![Pane::Editor, Pane::Reader, Pane::Workspace]);
+        dock = migrate_workspace_pane(dock);
+        assert_eq!(persisted_panes(&dock), vec![Pane::Editor, Pane::Reader]);
+
+        let legacy_only = migrate_workspace_pane(DockState::new(vec![Pane::Workspace]));
+        assert_eq!(persisted_panes(&legacy_only), vec![Pane::Editor]);
+        assert_eq!(Pane::Workspace.title(false), Pane::Editor.title(false));
+    }
+
+    #[test]
     fn dock_tree_round_trips_through_serde_json() {
         let dock = DockState::new(vec![Pane::Editor, Pane::Reader, Pane::Workspace]);
         let encoded = serde_json::to_value(&dock).expect("dock state serializes");
         let restored: DockState<Pane> =
             serde_json::from_value(normalize_dock_state(encoded)).expect("dock state restores");
-        assert_eq!(
-            persisted_panes(&restored),
-            vec![Pane::Editor, Pane::Reader, Pane::Workspace]
-        );
+        let restored = migrate_workspace_pane(restored);
+        assert_eq!(persisted_panes(&restored), vec![Pane::Editor, Pane::Reader]);
     }
 
     #[test]

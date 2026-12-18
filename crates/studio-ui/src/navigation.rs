@@ -44,8 +44,8 @@ impl Pane {
             (Self::Search, false) => "Ricerca",
             (Self::Reader, false) => "Lettore",
             (Self::Archives, false) => "Archivi",
-            (Self::Workspace, false) => "Workspace",
-            (Self::Editor, false) => "Editor",
+            (Self::Workspace, false) => "Progetto",
+            (Self::Editor, false) => "Progetto",
             (Self::Tasks, false) => "Attività",
             (Self::Settings, false) => "Impostazioni",
             (Self::Sources, false) => "Biblioteca",
@@ -57,8 +57,8 @@ impl Pane {
             (Self::Search, true) => "Search",
             (Self::Reader, true) => "Reader",
             (Self::Archives, true) => "Archives",
-            (Self::Workspace, true) => "Workspace",
-            (Self::Editor, true) => "Editor",
+            (Self::Workspace, true) => "Project",
+            (Self::Editor, true) => "Project",
             (Self::Tasks, true) => "Activity",
             (Self::Settings, true) => "Settings",
             (Self::Sources, true) => "Library",
@@ -98,12 +98,7 @@ pub(super) fn show(
         &[
             (
                 "WORKSPACE",
-                &[
-                    Pane::Editor,
-                    Pane::Workspace,
-                    Pane::Terminal,
-                    Pane::VersionControl,
-                ],
+                &[Pane::Editor, Pane::Terminal, Pane::VersionControl],
             ),
             (
                 "DOCUMENTS",
@@ -118,12 +113,7 @@ pub(super) fn show(
         &[
             (
                 "WORKSPACE",
-                &[
-                    Pane::Editor,
-                    Pane::Workspace,
-                    Pane::Terminal,
-                    Pane::VersionControl,
-                ],
+                &[Pane::Editor, Pane::Terminal, Pane::VersionControl],
             ),
             (
                 "DOCUMENTI",
