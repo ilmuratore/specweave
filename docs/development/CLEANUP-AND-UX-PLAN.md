@@ -1,6 +1,6 @@
 # SpecWeave Studio — Deep Cleanup and UI/UX Work Plan
 
-Current-state note (2026-12-17): this is a retained planning snapshot whose audit base predates PR #5-#9. The current base is `14dc49008575ee3fd22d22f905f2e626614cd521`; see the top sections of `TRACKER.md` and `ROADMAP.md` for merged C2/C3 work and this branch's verified changes. The six wireframes have not received maintainer visual approval. Keep this plan and audit as history; do not treat their old base SHA as the current repository state.
+Current-state note (2026-12-18): this is a retained planning snapshot whose audit base predates PR #5-#12. The current base includes PR #12 at `19444f77d7c782c639ce7625ebb0b684c82a7731`; the Project/Editor convergence is being implemented on `feature/project-explorer-editor-tabs`. See the current-status sections at the top of `TRACKER.md` and `ROADMAP.md`. The six wireframes have not received maintainer visual approval. Keep this plan and audit as history; do not treat their old base SHA as the current repository state.
 
 Status: C0 inventory is complete and C1 is partially implemented. The UI assistant and settings responsibilities have been extracted into internal modules; this is a code-maintenance refactor, not a UI redesign. See `docs/development/C0-C1-CODE-REVIEW.md` for evidence, remaining boundaries, and the wireframe proposal.
 

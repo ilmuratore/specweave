@@ -1,5 +1,13 @@
 # Tracker
 
+## Project explorer and editor convergence — implementation in review
+- Base: `19444f77d7c782c639ce7625ebb0b684c82a7731` (PR #12 merged); branch: `feature/project-explorer-editor-tabs`.
+- The navigation now exposes one Project destination. The existing project tree stays lazy and explicit-refresh; project selection lives in its sidebar. Editor files are reused by canonical absolute file path, so switching projects cannot activate a different file solely because its relative path matches.
+- Legacy `Workspace` dock IDs remain deserializable and are migrated into the existing Editor/Project pane. Other dock tabs and serialized dock tree are retained; old vector layouts map Workspace to Editor and de-duplicate the result. Git and Terminal remain independent dockable panes.
+- Existing explicit save, dirty-tab close confirmation, main-window dirty close, and Ctrl+F editor/global precedence remain in place. Synthetic regressions cover project-specific tab reuse, layout migration, dirty state, and shortcut precedence.
+- Latest Windows stable run on this branch: 104 workspace tests passed, 0 failed, 3 ignored; fmt, offline locked Clippy, Debug/Release builds, and `git diff --check` passed. Ignored tests: PDFium runtime, configured real rust-analyzer, and interactive ConPTY Ctrl+C.
+- Pending maintainer GUI acceptance: select/switch a synthetic project, open two files, reopen one, edit/save, cancel and confirm dirty close, restart with an old dock layout, and verify Git/Terminal are still accessible. No GUI acceptance is inferred from automated tests.
+
 ## PowerShell 7 follow-up on PR #12
 - Root cause of the false SKIP: Windows App Execution Alias paths under `WindowsApps\\Microsoft.PowerShell_8wekyb3d8bbwe` are valid files but Rust `canonicalize()` returns `None` for the alias. Discovery previously discarded that result. `Get-Command`/`where.exe` found the alias, and the Rust process PATH included its directory.
 - Discovery now searches the nested PowerShell WindowsApps directory and preserves the absolute alias path after `is_file()` succeeds. It keeps `pwsh.exe` distinct from `powershell.exe`. `SPECWEAVE_PWSH_PATH` provides a deterministic explicit override for tests/diagnostics while normal PATH/install discovery remains active.
@@ -8,7 +16,7 @@
 - `Get-Command` found the per-user package alias; `where.exe` returned that alias and the WindowsApps root alias. Rust PATH lookup selected the package alias; `canonicalize()` returned `None`, demonstrating the original failure. The app PATH was not stale in this run.
 - Final Windows stable gates for this change: 100 tests passed, 0 failed, 3 ignored; fmt, Clippy, Debug/Release offline builds, and `git diff --check` passed. The dedicated PowerShell 7 PTY test passed with and without the explicit override.
 
-## Current status after PR #11 merge (supersedes earlier active discovery items)
+## Historical snapshot after PR #11 merge (superseded by PR #12 and the project-explorer entry above)
 - Base: `64a8db247cdc2c6e6f239288095295a9fe5b8bf2`; the current change is isolated on `feature/library-manifest-remove-discovery`.
 - Product decision: web catalog discovery, HTML candidate extraction, candidate registration, source downloads/updates, and scheduled acquisition have been removed from the application and CLI. Old `Sources` dock IDs still deserialize and route to Library only for saved-layout compatibility. Obsolete settings are retained as opaque JSON fields during saves; no registry, library file, database, or user data is migrated or deleted.
 - Curated manifest implementation: versioned JSON schema, release notes, added/updated/removed/replaced entries, previous-entry references, code repository commits, optional package URLs, safe local path validation, PDF signature and parser checks, SHA-256 comparison, and previous-release revision comparison. SHA-256 confirms only byte agreement with the manifest, not producer authenticity. Synthetic fixture tests only.

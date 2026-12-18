@@ -25,9 +25,9 @@ pub fn show(ui: &mut eframe::egui::Ui, english: bool) -> Vec<MenuAction> {
         ui.menu_button("File", |ui| {
             if ui
                 .button(if english {
-                    "Open workspace…"
+                    "Open project folder…"
                 } else {
-                    "Apri workspace…"
+                    "Apri cartella progetto…"
                 })
                 .clicked()
             {
@@ -153,9 +153,9 @@ pub fn show(ui: &mut eframe::egui::Ui, english: bool) -> Vec<MenuAction> {
         ui.menu_button(if english { "Project" } else { "Progetto" }, |ui| {
             if ui
                 .button(if english {
-                    "Open / select workspace"
+                    "Open / select project folder"
                 } else {
-                    "Apri / seleziona workspace"
+                    "Apri / seleziona cartella progetto"
                 })
                 .clicked()
             {
@@ -208,8 +208,7 @@ pub fn show(ui: &mut eframe::egui::Ui, english: bool) -> Vec<MenuAction> {
                 ("Search", if english { "Search" } else { "Ricerca" }),
                 ("Reader", if english { "Reader" } else { "Lettore" }),
                 ("Archives", if english { "Archives" } else { "Archivi" }),
-                ("Workspace", if english { "Workspace" } else { "Progetto" }),
-                ("Editor", if english { "Editor" } else { "Codice" }),
+                ("Editor", if english { "Project" } else { "Progetto" }),
                 ("Tasks", if english { "Tasks" } else { "Attività" }),
                 (
                     "Settings",
