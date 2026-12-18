@@ -846,6 +846,11 @@ mod tests {
         if !started {
             let output = manager.snapshot(id).unwrap().plain_text();
             let exit = exit.expect("shell either starts or reports an exit event");
+            eprintln!(
+                "Windows PowerShell ConPTY diagnostic: executable={}, arguments={:?}, exit={exit:?}, output={output:?}",
+                profile.executable.display(),
+                profile.arguments
+            );
             assert!(matches!(
                 exit,
                 TerminalEvent::Exited {

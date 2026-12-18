@@ -99,6 +99,69 @@ fn pwsh_unavailable_message(shells: &[ShellProfile], english: bool) -> Option<&'
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TerminalInputAction {
+    Bytes(Vec<u8>),
+    Interrupt,
+    RejectedPaste,
+}
+
+fn terminal_input_actions(events: &[egui::Event]) -> Vec<TerminalInputAction> {
+    let mut actions = Vec::new();
+    for event in events {
+        match event {
+            egui::Event::Text(text) if !text.is_empty() => {
+                actions.push(TerminalInputAction::Bytes(text.as_bytes().to_vec()));
+            }
+            egui::Event::Paste(text) => {
+                if text.len() <= 64 * 1024 && !text.chars().any(|c| c.is_control()) {
+                    actions.push(TerminalInputAction::Bytes(text.as_bytes().to_vec()));
+                } else {
+                    actions.push(TerminalInputAction::RejectedPaste);
+                }
+            }
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                if modifiers.ctrl && !modifiers.shift && *key == egui::Key::C {
+                    actions.push(TerminalInputAction::Interrupt);
+                    continue;
+                }
+                let bytes: &[u8] = match key {
+                    egui::Key::Enter => b"\r",
+                    egui::Key::Backspace => b"\x7f",
+                    egui::Key::Tab if modifiers.shift => b"\x1b[Z",
+                    egui::Key::Tab => b"\t",
+                    egui::Key::Escape => b"\x1b",
+                    egui::Key::ArrowUp => b"\x1b[A",
+                    egui::Key::ArrowDown => b"\x1b[B",
+                    egui::Key::ArrowRight => b"\x1b[C",
+                    egui::Key::ArrowLeft => b"\x1b[D",
+                    egui::Key::Home => b"\x1b[H",
+                    egui::Key::End => b"\x1b[F",
+                    egui::Key::Delete => b"\x1b[3~",
+                    egui::Key::Insert if !modifiers.shift => b"\x1b[2~",
+                    egui::Key::PageUp => b"\x1b[5~",
+                    egui::Key::PageDown => b"\x1b[6~",
+                    _ => &[],
+                };
+                if !bytes.is_empty() {
+                    actions.push(TerminalInputAction::Bytes(bytes.to_vec()));
+                }
+            }
+            _ => {}
+        }
+    }
+    actions
+}
+
+fn terminal_session_accepts_input(status: Option<&str>) -> bool {
+    status == Some("Running")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct UserSettings {
     #[serde(default)]
@@ -343,10 +406,7 @@ struct StudioState {
     terminal_session_shells: BTreeMap<TerminalSessionId, String>,
     terminal_rename: Option<TerminalSessionId>,
     terminal_rename_buffer: String,
-    terminal_input: String,
-    terminal_input_focus: Option<TerminalSessionId>,
-    terminal_history: Vec<String>,
-    terminal_history_index: Option<usize>,
+    terminal_surface_focus: Option<TerminalSessionId>,
     terminal_status: BTreeMap<TerminalSessionId, String>,
     terminal_error: Option<String>,
     terminal_scrollback_offset: usize,
@@ -476,10 +536,7 @@ impl StudioApp {
                 terminal_session_shells: BTreeMap::new(),
                 terminal_rename: None,
                 terminal_rename_buffer: String::new(),
-                terminal_input: String::new(),
-                terminal_input_focus: None,
-                terminal_history: Vec::new(),
-                terminal_history_index: None,
+                terminal_surface_focus: None,
                 terminal_status: BTreeMap::new(),
                 terminal_error: None,
                 terminal_scrollback_offset: 0,
@@ -775,7 +832,7 @@ impl StudioState {
                 self.terminal_last_sizes.remove(&id);
                 self.terminal_scrollback_offset = 0;
                 self.terminal_error = None;
-                self.terminal_input_focus = Some(id);
+                self.terminal_surface_focus = Some(id);
                 self.requested_pane = Some(Pane::Terminal);
             }
             Err(error) => self.terminal_error = Some(error),
@@ -2599,7 +2656,7 @@ impl StudioTabViewer<'_> {
                         {
                             self.state.terminal_selected = Some(id);
                             self.state.terminal_scrollback_offset = 0;
-                            self.state.terminal_input_focus = Some(id);
+                            self.state.terminal_surface_focus = Some(id);
                         }
                         request_rename = ui
                             .small_button(if self.state.english {
@@ -2751,62 +2808,7 @@ impl StudioTabViewer<'_> {
                 Err(error) => self.state.terminal_error = Some(error),
             }
         }
-        ui.horizontal(|ui| {
-            let input = ui.add(
-                egui::TextEdit::singleline(&mut self.state.terminal_input)
-                    .font(egui::FontId::monospace(font_size))
-                    .desired_width(ui.available_width() - 150.0)
-                    .id_salt(("terminal-input", id))
-                    .hint_text(if self.state.english {
-                        "Type input; Enter sends it to the shell"
-                    } else {
-                        "Scrivi e premi Invio per inviare alla shell"
-                    }),
-            );
-            if self.state.terminal_input_focus == Some(id) {
-                input.request_focus();
-                self.state.terminal_input_focus = None;
-            }
-            let submit =
-                input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if ui
-                .button(if self.state.english { "Send" } else { "Invia" })
-                .clicked()
-                || submit
-            {
-                let command = std::mem::take(&mut self.state.terminal_input);
-                if !command.is_empty() {
-                    self.state.terminal_history.push(command.clone());
-                    if self.state.terminal_history.len() > 200 {
-                        self.state.terminal_history.remove(0);
-                    }
-                }
-                let mut bytes = command.into_bytes();
-                bytes.push(b'\r');
-                if let Err(error) = self.state.terminal_manager.send_input(id, bytes) {
-                    self.state.terminal_error = Some(error);
-                }
-                self.state.terminal_history_index = None;
-            }
-            if ui
-                .small_button(if self.state.english {
-                    "History"
-                } else {
-                    "Cronologia"
-                })
-                .clicked()
-                && !self.state.terminal_history.is_empty()
-            {
-                let index = self
-                    .state
-                    .terminal_history_index
-                    .unwrap_or(self.state.terminal_history.len())
-                    .saturating_sub(1);
-                self.state.terminal_history_index = Some(index);
-                self.state.terminal_input = self.state.terminal_history[index].clone();
-            }
-        });
-        egui::ScrollArea::both()
+        let output = egui::ScrollArea::both()
             .auto_shrink([false, false])
             .max_height(ui.available_height().max(40.0))
             .show(ui, |ui| {
@@ -2843,6 +2845,50 @@ impl StudioTabViewer<'_> {
                     ui.label(job);
                 }
             });
+        let running = self
+            .state
+            .terminal_status
+            .get(&id)
+            .map(String::as_str)
+            .is_some_and(|status| terminal_session_accepts_input(Some(status)));
+        let surface = ui.interact(
+            output.inner_rect,
+            ui.make_persistent_id(("terminal-surface", id)),
+            if running {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            },
+        );
+        if surface.clicked() || self.state.terminal_surface_focus == Some(id) {
+            surface.request_focus();
+            if surface.has_focus() {
+                self.state.terminal_surface_focus = None;
+            }
+        }
+        if running && surface.has_focus() {
+            let events = ui.input(|input| input.events.clone());
+            for action in terminal_input_actions(&events) {
+                let result = match action {
+                    TerminalInputAction::Bytes(bytes) => {
+                        self.state.terminal_manager.send_input(id, bytes)
+                    }
+                    TerminalInputAction::Interrupt => {
+                        self.state.terminal_manager.send_interrupt(id)
+                    }
+                    TerminalInputAction::RejectedPaste => {
+                        self.state.terminal_error = Some(
+                            "Paste blocked: terminal accepts one line without control characters."
+                                .into(),
+                        );
+                        continue;
+                    }
+                };
+                if let Err(error) = result {
+                    self.state.terminal_error = Some(error);
+                }
+            }
+        }
     }
 
     fn version_control(&mut self, ui: &mut egui::Ui) {
@@ -3803,6 +3849,65 @@ fn terminal_egui_color(color: TerminalColor, default: egui::Color32) -> egui::Co
 #[cfg(test)]
 mod docking_tests {
     use super::*;
+
+    fn terminal_key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn terminal_surface_maps_text_edit_navigation_and_interrupt_keys() {
+        let events = vec![
+            egui::Event::Text("caffè λ".into()),
+            terminal_key(egui::Key::Enter, egui::Modifiers::NONE),
+            terminal_key(egui::Key::Backspace, egui::Modifiers::NONE),
+            terminal_key(egui::Key::Tab, egui::Modifiers::NONE),
+            terminal_key(egui::Key::ArrowLeft, egui::Modifiers::NONE),
+            terminal_key(egui::Key::Home, egui::Modifiers::NONE),
+            terminal_key(egui::Key::End, egui::Modifiers::NONE),
+            terminal_key(egui::Key::Delete, egui::Modifiers::NONE),
+            terminal_key(egui::Key::C, egui::Modifiers::CTRL),
+        ];
+        assert_eq!(
+            terminal_input_actions(&events),
+            vec![
+                TerminalInputAction::Bytes("caffè λ".as_bytes().to_vec()),
+                TerminalInputAction::Bytes(b"\r".to_vec()),
+                TerminalInputAction::Bytes(b"\x7f".to_vec()),
+                TerminalInputAction::Bytes(b"\t".to_vec()),
+                TerminalInputAction::Bytes(b"\x1b[D".to_vec()),
+                TerminalInputAction::Bytes(b"\x1b[H".to_vec()),
+                TerminalInputAction::Bytes(b"\x1b[F".to_vec()),
+                TerminalInputAction::Bytes(b"\x1b[3~".to_vec()),
+                TerminalInputAction::Interrupt,
+            ]
+        );
+    }
+
+    #[test]
+    fn terminal_paste_is_single_line_and_session_must_be_running() {
+        assert_eq!(
+            terminal_input_actions(&[egui::Event::Paste("echo pasted".into())]),
+            vec![TerminalInputAction::Bytes(b"echo pasted".to_vec())]
+        );
+        assert_eq!(
+            terminal_input_actions(&[egui::Event::Paste("first\r\nsecond".into())]),
+            vec![TerminalInputAction::RejectedPaste]
+        );
+        assert_eq!(
+            terminal_input_actions(&[egui::Event::Paste("a\u{1b}b".into())]),
+            vec![TerminalInputAction::RejectedPaste]
+        );
+        assert!(terminal_session_accepts_input(Some("Running")));
+        assert!(!terminal_session_accepts_input(Some("Starting…")));
+        assert!(!terminal_session_accepts_input(Some("Failed (4294901760)")));
+        assert!(!terminal_session_accepts_input(None));
+    }
 
     #[test]
     fn missing_pwsh_is_reported_without_claiming_shell_startup() {

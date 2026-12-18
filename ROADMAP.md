@@ -3,9 +3,9 @@
 ## Current direction after PR #11 (supersedes earlier active follow-up items)
 - The web catalog discovery, candidate registration, source download/update, and scheduled acquisition product flows are removed. Official-source discovery is out of scope; the local library is maintainer-curated through a versioned manifest. Historical sections below record earlier implementation state and are not active product requirements.
 - Current base for the next implementation PR: `64a8db247cdc2c6e6f239288095295a9fe5b8bf2`. Current work is on a feature branch; see its PR for final verification results.
-- Workspace and Editor retain the project tree, open-file tabs, tab reuse, and dock layout. The terminal input field is kept visible above scrollback in a docked panel; interactive Windows acceptance is still required.
+- Workspace and Editor retain the project tree, open-file tabs, tab reuse, and dock layout. The docked terminal accepts keyboard input directly on its output surface for the selected running session; the separate command-entry field is removed. Interactive Windows acceptance is still required.
 - The manifest records stable document identity, release notes, file/revision metadata, hashes, original publication URL, license/restrictions, removed/replaced records, repository commits, and optional distribution URLs. The local validator checks path containment, file presence, revision comparison, PDF signature/parser acceptance, and exact SHA-256. A matching SHA-256 proves byte agreement with the manifest, not producer identity.
-- Automated Windows checks on the current change: 92 tests passed, 0 failed, 3 ignored; fmt, Clippy, Debug/Release offline builds, and whitespace checks passed. Interactive terminal acceptance remains pending.
+- Automated Windows checks on the current change: 94 tests passed, 0 failed, 3 ignored; fmt, Clippy, Debug/Release offline builds, and whitespace checks passed. Interactive terminal acceptance remains pending.
 
 ### Remaining screen acceptance order
 1. **Workspace / Editor:** browse a synthetic project; open two files; reopen one and confirm tab reuse; save, dirty-close, restore an existing dock layout, and confirm the terminal remains dockable.
