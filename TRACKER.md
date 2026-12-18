@@ -1,7 +1,14 @@
 # Tracker
 
-## Project explorer and editor convergence — implementation in review
-- Base: `19444f77d7c782c639ce7625ebb0b684c82a7731` (PR #12 merged); branch: `feature/project-explorer-editor-tabs`.
+## Application boundary — current lot
+- Base: PR #13 merge `22aaf6a322f33b2f4b7e5ea8681936f4425ebe6a`; work is isolated on `feature/application-service-workspace`.
+- Extracted global full-text search into a typed, cancellable `studio-app` operation. The UI no longer runs document/code FTS synchronously from its frame callbacks. A worker owns an independent application/database connection and sends lifecycle/completion events; SQLite's progress handler observes cancellation. Completion/error events, worker panic/start failures, and cancellation are explicit.
+- Regression coverage: application-operation request limits/status/completion/cancellation/error, database interruption/handler cleanup, synthetic indexed search end-to-end, and disconnected database error. Existing workspace tests remain intact.
+- Not included: moving all application logic, Git/workspace inspection, library/archive reads, reader/editor calls, or AI/terminal contracts. Numerical progress is not reported because the FTS query has no reliable progress estimate. No latency benchmark or GUI acceptance is claimed.
+- Next boundary work: asynchronously snapshot workspace/Git state; then bounded library/archive list and reader resolution; then AI orchestration. Measure any claimed responsiveness issue before adding caching or pagination changes.
+
+## Project explorer and editor convergence — merged in PR #13
+- Base for the merged follow-up: `22aaf6a322f33b2f4b7e5ea8681936f4425ebe6a`; implementation originated on `feature/project-explorer-editor-tabs`.
 - The navigation now exposes one Project destination. The existing project tree stays lazy and explicit-refresh; project selection lives in its sidebar. Editor files are reused by canonical absolute file path, so switching projects cannot activate a different file solely because its relative path matches.
 - Legacy `Workspace` dock IDs remain deserializable and are migrated into the existing Editor/Project pane. Other dock tabs and serialized dock tree are retained; old vector layouts map Workspace to Editor and de-duplicate the result. Git and Terminal remain independent dockable panes.
 - Existing explicit save, dirty-tab close confirmation, main-window dirty close, and Ctrl+F editor/global precedence remain in place. Synthetic regressions cover project-specific tab reuse, layout migration, dirty state, and shortcut precedence.

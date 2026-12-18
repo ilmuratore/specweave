@@ -8,6 +8,11 @@ use studio_core::{DocumentView, PageReference, Result, StudioError};
 use studio_database::studio::{ArchiveSummary, MigrationCounts, StudioStore};
 use studio_editor::{EditorDocument, WorkspaceEntry, WorkspaceExplorer};
 pub mod manifest;
+mod search_operation;
+pub use search_operation::{
+    ApplicationOperationError, SearchOperation, SearchOperationEvent, SearchOperationStatus,
+    SearchRequest, SearchResponse,
+};
 use studio_indexer::{ParserSupport, index_library, scan};
 use studio_search::{fts_query, search_documents};
 use studio_workspace::inspect_git_workspace;
@@ -132,6 +137,12 @@ impl StudioApplication {
     fn store(&self) -> Result<&StudioStore> {
         self.store
             .as_ref()
+            .ok_or_else(|| StudioError("Nessun database Studio connesso".into()))
+    }
+
+    fn store_mut(&mut self) -> Result<&mut StudioStore> {
+        self.store
+            .as_mut()
             .ok_or_else(|| StudioError("Nessun database Studio connesso".into()))
     }
 
@@ -306,6 +317,29 @@ impl StudioApplication {
         let per_namespace = (limit / 2).max(1);
         let mut results = self.search(query, per_namespace)?;
         results.extend(self.search_code(query, per_namespace)?);
+        results.truncate(limit.clamp(1, 1000) as usize);
+        Ok(results)
+    }
+
+    fn search_all_cancellable(
+        &mut self,
+        query: &str,
+        limit: u64,
+        cancellation: &studio_core::CancellationToken,
+    ) -> Result<Vec<SearchHit>> {
+        if cancellation.is_cancelled() {
+            return Err(StudioError("Operazione annullata".into()));
+        }
+        let Some(terms) = fts_query(query) else {
+            return Ok(Vec::new());
+        };
+        let per_namespace = (limit / 2).max(1);
+        let store = self.store_mut()?;
+        let mut results = store.search_cancellable(&terms, per_namespace, cancellation)?;
+        if cancellation.is_cancelled() {
+            return Err(StudioError("Operazione annullata".into()));
+        }
+        results.extend(store.search_code_cancellable(&terms, per_namespace, cancellation)?);
         results.truncate(limit.clamp(1, 1000) as usize);
         Ok(results)
     }

@@ -710,8 +710,26 @@ impl StudioStore {
         self.search_source_type(terms, limit, "SOURCE_DOCUMENT")
     }
 
+    pub fn search_cancellable(
+        &mut self,
+        terms: &str,
+        limit: u64,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<SearchHit>> {
+        self.search_source_type_cancellable(terms, limit, "SOURCE_DOCUMENT", cancellation)
+    }
+
     pub fn search_code(&self, terms: &str, limit: u64) -> Result<Vec<SearchHit>> {
         self.search_source_type(terms, limit, "SOURCE_CODE")
+    }
+
+    pub fn search_code_cancellable(
+        &mut self,
+        terms: &str,
+        limit: u64,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<SearchHit>> {
+        self.search_source_type_cancellable(terms, limit, "SOURCE_CODE", cancellation)
     }
 
     fn search_source_type(
@@ -724,6 +742,43 @@ impl StudioStore {
         let rows = self.database.query(
             "SELECT f.label,d.id,r.title,coalesce(p.name,'UNKNOWN'),r.revision,d.source_path,f.locator,snippet(document_fts,4,'[',']',' … ',24),r.sha256,d.source_type,d.library_id FROM document_fts f JOIN document_revisions r ON r.id=f.revision_id JOIN documents d ON d.id=r.document_id AND d.source_path=f.path LEFT JOIN producers p ON p.id=coalesce(r.producer_id,d.producer_id) WHERE document_fts MATCH ?1 AND d.source_type=?3 ORDER BY bm25(document_fts) LIMIT ?2",
             &[terms, &limit, source_type],
+        )?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let id = row.text(1).unwrap_or_default().to_owned();
+                let locator = row.text(6).unwrap_or_default().to_owned();
+                let label = row.text(0).unwrap_or_default().to_owned();
+                SearchHit {
+                    library_id: row.text(10).unwrap_or_default().to_owned(),
+                    source_type: row.text(9).unwrap_or("UNKNOWN").to_owned(),
+                    stable_label: stable_label(&id, &locator, &label),
+                    stored_label: label,
+                    document_id: id,
+                    title: row.text(2).unwrap_or_default().to_owned(),
+                    producer: row.text(3).unwrap_or("UNKNOWN").to_owned(),
+                    revision: row.text(4).map(str::to_owned),
+                    path: row.text(5).unwrap_or_default().to_owned(),
+                    locator,
+                    snippet: row.text(7).unwrap_or_default().to_owned(),
+                    sha256: row.text(8).map(str::to_owned),
+                }
+            })
+            .collect())
+    }
+
+    fn search_source_type_cancellable(
+        &mut self,
+        terms: &str,
+        limit: u64,
+        source_type: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<SearchHit>> {
+        let limit = limit.clamp(1, 1000).to_string();
+        let rows = self.database.query_cancellable(
+            "SELECT f.label,d.id,r.title,coalesce(p.name,'UNKNOWN'),r.revision,d.source_path,f.locator,snippet(document_fts,4,'[',']',' â€¦ ',24),r.sha256,d.source_type,d.library_id FROM document_fts f JOIN document_revisions r ON r.id=f.revision_id JOIN documents d ON d.id=r.document_id AND d.source_path=f.path LEFT JOIN producers p ON p.id=coalesce(r.producer_id,d.producer_id) WHERE document_fts MATCH ?1 AND d.source_type=?3 ORDER BY bm25(document_fts) LIMIT ?2",
+            &[terms, &limit, source_type],
+            cancellation,
         )?;
         Ok(rows
             .iter()

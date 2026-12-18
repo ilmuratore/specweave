@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use studio_core::{Result, StudioError};
+use studio_core::{CancellationToken, Result, StudioError};
 
 fn sqlite_error(error: rusqlite::Error) -> StudioError {
     StudioError(error.to_string())
@@ -135,6 +135,28 @@ impl Database {
         }
         Ok(rows)
     }
+
+    pub(crate) fn query_cancellable(
+        &mut self,
+        sql: &str,
+        parameters: &[&str],
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<QueryRow>> {
+        let progress_cancellation = cancellation.clone();
+        self.connection
+            .progress_handler(1_000, Some(move || progress_cancellation.is_cancelled()))
+            .map_err(sqlite_error)?;
+        let result = self.query(sql, parameters);
+        let clear_handler = self
+            .connection
+            .progress_handler(0, None::<fn() -> bool>)
+            .map_err(sqlite_error);
+        if cancellation.is_cancelled() {
+            return Err(StudioError("Operazione annullata".into()));
+        }
+        clear_handler?;
+        result
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,6 +251,7 @@ mod tests {
         process,
         time::{SystemTime, UNIX_EPOCH},
     };
+    use studio_core::CancellationToken;
 
     fn unique_path(name: &str) -> PathBuf {
         let stamp = SystemTime::now()
@@ -285,6 +308,29 @@ mod tests {
         );
         drop(db);
         cleanup_sqlite(&source);
+    }
+
+    #[test]
+    fn query_cancellation_interrupts_sqlite_and_clears_the_progress_handler() {
+        let path = unique_path("cancel-query-fixture");
+        let mut database = Database::open_create(&path).unwrap();
+        let cancellation = CancellationToken::default();
+        let worker_cancellation = cancellation.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            worker_cancellation.cancel();
+        });
+        let result = database.query_cancellable(
+            "WITH RECURSIVE values_to_sum(value) AS (SELECT 0 UNION ALL SELECT value + 1 FROM values_to_sum WHERE value < 100000000) SELECT sum(value) FROM values_to_sum",
+            &[],
+            &cancellation,
+        );
+        canceller.join().unwrap();
+        assert!(cancellation.is_cancelled());
+        assert!(result.is_err());
+        assert!(database.query("SELECT 1", &[]).is_ok());
+        drop(database);
+        cleanup_sqlite(&path);
     }
 
     #[test]

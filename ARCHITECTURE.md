@@ -1,5 +1,13 @@
 # Architecture
 
+## Application boundary — current implementation
+
+`studio-app` is the in-process application-service layer and has no dependency on `studio-ui`, egui, or rendering types. For global full-text search, the UI submits a `SearchRequest` and owns a `SearchOperation` handle. The operation emits typed start/finish events, exposes queued/running/cancelling/terminal status, reports typed failures, and accepts cancellation. Its worker opens its own application/database connection, performs bounded document and code FTS queries, and joins on completion or handle drop. SQLite query cancellation is driven by the shared cancellation token; no database handle crosses the UI thread boundary.
+
+`studio-ui` now consumes that contract for the global toolbar and Search pane and polls it from the frame loop; it no longer calls synchronous `StudioApplication::search_all` for those views. This removes query execution from the rendering thread, but does not claim a measured reduction in query compute time or eliminate all synchronous work. Workspace/Git inspection, library and archive reads, document resolution, and several editor/reader calls remain synchronous UI-to-application calls. The UI also still has direct crate-level integrations for AI, editor, terminal, and workspace behavior. These are candidates for later, individually tested service boundaries rather than part of this extraction.
+
+The contract currently covers one concrete operation, not a general RPC layer: request and response types, typed operation errors, lifecycle status, cancellation, and start/finish notifications. FTS does not expose meaningful percentage progress, so this operation reports lifecycle states instead of a fabricated percentage. The schema and persisted data formats are unchanged.
+
 SpecWeave separates shared contracts (`studio-core`), persistence (`studio-database`), query behavior (`studio-search`), local repository inspection (`studio-workspace`), scanning and parsers (`studio-indexer`), CLI orchestration (`studio-cli`), and the native desktop shell (`studio-ui`). Core crates do not depend on a specific operating system or project.
 
 `studio-database` uses `rusqlite` with bundled SQLite, FTS5, and backup support. Writes to each indexed document are transactional; an entire library scan is not one transaction. SQLite WAL behavior uses SQLite defaults and is not yet stress-tested under concurrent UI and CLI writers. The UI opens its connected database read-only and indexing runs in a worker.

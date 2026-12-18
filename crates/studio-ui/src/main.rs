@@ -12,8 +12,9 @@ use std::{
     time::Duration,
 };
 use studio_app::{
-    CancellationToken, DEFAULT_MAX_TEXT_BYTES, IndexOperationReport, IndexProgress,
-    InventorySummary, ScanConfig, SearchHit, StudioApplication, WorkspaceStatus,
+    ApplicationOperationError, CancellationToken, DEFAULT_MAX_TEXT_BYTES, IndexOperationReport,
+    IndexProgress, InventorySummary, ScanConfig, SearchHit, SearchOperation, SearchOperationEvent,
+    SearchOperationStatus, SearchRequest, StudioApplication, WorkspaceStatus,
 };
 use studio_editor::{DEFAULT_MAX_EDITOR_BYTES, EditorDocument, LineEnding};
 use studio_terminal::{
@@ -339,6 +340,10 @@ struct StudioState {
     query: String,
     results: Vec<SearchHit>,
     selected: Option<SearchHit>,
+    search_operations: Vec<SearchOperation>,
+    active_search_operation: Option<u64>,
+    search_status: Option<SearchOperationStatus>,
+    search_error: Option<String>,
     workspace: Option<WorkspaceStatus>,
     workspace_error: Option<String>,
     scan_receiver: Option<Receiver<ScanMessage>>,
@@ -470,6 +475,10 @@ impl StudioApp {
                 query: String::new(),
                 results: Vec::new(),
                 selected: None,
+                search_operations: Vec::new(),
+                active_search_operation: None,
+                search_status: None,
+                search_error: None,
                 workspace: None,
                 workspace_error: None,
                 scan_receiver: None,
@@ -1226,6 +1235,12 @@ impl StudioState {
     }
 
     fn connect_database(&mut self) {
+        for operation in &mut self.search_operations {
+            operation.cancel();
+        }
+        self.active_search_operation = None;
+        self.search_status = None;
+        self.search_error = None;
         if let Some(cancellation) = &self.scan_cancel {
             cancellation.cancel();
         }
@@ -1248,18 +1263,41 @@ impl StudioState {
     }
 
     fn run_search(&mut self) {
+        for operation in &mut self.search_operations {
+            operation.cancel();
+        }
+        self.active_search_operation = None;
         let Some(application) = &self.application else {
             self.results.clear();
             self.selected = None;
-            self.database_error = Some("Nessun database Studio connesso".into());
+            self.search_status = Some(SearchOperationStatus::Failed);
+            self.search_error = Some("Nessun database Studio connesso".into());
             return;
         };
-        match application.search_all(&self.query, 100) {
-            Ok(results) => {
-                self.results = results;
-                self.database_error = None;
+        match application.start_search_operation(SearchRequest::new(self.query.clone(), 100)) {
+            Ok(operation) => {
+                self.active_search_operation = Some(operation.id());
+                self.search_status = Some(SearchOperationStatus::Queued);
+                self.search_error = None;
+                self.search_operations.push(operation);
             }
-            Err(error) => self.database_error = Some(error.to_string()),
+            Err(error) => {
+                self.active_search_operation = None;
+                self.search_status = Some(SearchOperationStatus::Failed);
+                self.search_error = Some(error.to_string());
+            }
+        }
+    }
+
+    fn cancel_search(&mut self) {
+        if let Some(active) = self.active_search_operation
+            && let Some(operation) = self
+                .search_operations
+                .iter_mut()
+                .find(|operation| operation.id() == active)
+        {
+            operation.cancel();
+            self.search_status = Some(SearchOperationStatus::Cancelling);
         }
     }
 
@@ -1409,6 +1447,60 @@ impl StudioState {
         }
     }
 
+    fn poll_search(&mut self, context: &egui::Context) {
+        let mut finished = Vec::new();
+        for operation in &mut self.search_operations {
+            loop {
+                match operation.try_recv() {
+                    Ok(Some(SearchOperationEvent::Started { operation_id, .. })) => {
+                        if self.active_search_operation == Some(operation_id) {
+                            self.search_status = Some(SearchOperationStatus::Running);
+                        }
+                    }
+                    Ok(Some(SearchOperationEvent::Finished {
+                        operation_id,
+                        result,
+                    })) => {
+                        finished.push(operation_id);
+                        if self.active_search_operation == Some(operation_id) {
+                            match result {
+                                Ok(response) => {
+                                    self.results = response.hits;
+                                    self.selected = None;
+                                    self.search_status = Some(SearchOperationStatus::Completed);
+                                    self.search_error = None;
+                                }
+                                Err(ApplicationOperationError::Cancelled) => {
+                                    self.search_status = Some(SearchOperationStatus::Cancelled);
+                                }
+                                Err(error) => {
+                                    self.search_status = Some(SearchOperationStatus::Failed);
+                                    self.search_error = Some(error.to_string());
+                                }
+                            }
+                            self.active_search_operation = None;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        if self.active_search_operation == Some(operation.id()) {
+                            self.active_search_operation = None;
+                            self.search_status = Some(SearchOperationStatus::Failed);
+                            self.search_error = Some(error.to_string());
+                        }
+                        finished.push(operation.id());
+                        break;
+                    }
+                }
+            }
+        }
+        self.search_operations
+            .retain(|operation| !finished.contains(&operation.id()));
+        if !self.search_operations.is_empty() {
+            context.request_repaint_after(Duration::from_millis(33));
+        }
+    }
+
     fn top_bar(&mut self, root_ui: &mut egui::Ui) -> Vec<MenuAction> {
         let mut actions = Vec::new();
         egui::Panel::top("ide-menu-bar")
@@ -1433,6 +1525,13 @@ impl StudioState {
                         && ui.input(|input| input.key_pressed(egui::Key::Enter)))
                 {
                     self.run_search();
+                }
+                if self.active_search_operation.is_some()
+                    && ui
+                        .small_button(if self.english { "Cancel" } else { "Annulla" })
+                        .clicked()
+                {
+                    self.cancel_search();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
@@ -1535,6 +1634,7 @@ impl eframe::App for StudioApp {
         }
         context.set_style_of(theme, style);
         self.state.poll_scan(&context);
+        self.state.poll_search(&context);
         self.state.poll_terminal(&context);
         let actions = self.state.top_bar(ui);
         for action in actions {
@@ -2065,7 +2165,24 @@ impl StudioTabViewer<'_> {
             {
                 self.state.run_search();
             }
+            if self.state.active_search_operation.is_some()
+                && ui
+                    .button(if self.state.english {
+                        "Cancel"
+                    } else {
+                        "Annulla"
+                    })
+                    .clicked()
+            {
+                self.state.cancel_search();
+            }
         });
+        if let Some(status) = self.state.search_status {
+            ui.weak(search_status_label(status, self.state.english));
+        }
+        if let Some(error) = &self.state.search_error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for hit in self.state.results.clone() {
                 let label = format!(
@@ -2091,9 +2208,6 @@ impl StudioTabViewer<'_> {
                 selected.snippet,
                 selected.sha256.as_deref().unwrap_or("UNKNOWN")
             ));
-        }
-        if let Some(error) = &self.state.database_error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
     }
 
@@ -3643,6 +3757,23 @@ fn read_log_tail(path: &Path, max_bytes: u64) -> Result<(String, bool), String> 
 
 fn main_close_requires_confirmation(documents: &[EditorDocument]) -> bool {
     documents.iter().any(EditorDocument::is_dirty)
+}
+
+fn search_status_label(status: SearchOperationStatus, english: bool) -> &'static str {
+    match (status, english) {
+        (SearchOperationStatus::Queued, false) => "Ricerca in coda…",
+        (SearchOperationStatus::Running, false) => "Ricerca in corso…",
+        (SearchOperationStatus::Cancelling, false) => "Annullamento ricerca…",
+        (SearchOperationStatus::Completed, false) => "Ricerca completata",
+        (SearchOperationStatus::Cancelled, false) => "Ricerca annullata",
+        (SearchOperationStatus::Failed, false) => "Ricerca non riuscita",
+        (SearchOperationStatus::Queued, true) => "Search queued…",
+        (SearchOperationStatus::Running, true) => "Searching…",
+        (SearchOperationStatus::Cancelling, true) => "Cancelling search…",
+        (SearchOperationStatus::Completed, true) => "Search complete",
+        (SearchOperationStatus::Cancelled, true) => "Search cancelled",
+        (SearchOperationStatus::Failed, true) => "Search failed",
+    }
 }
 
 fn editor_tab_requires_confirmation(document: &EditorDocument) -> bool {

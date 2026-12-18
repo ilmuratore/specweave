@@ -11,7 +11,8 @@ use studio_ai::{
     GenerationProvider, SqliteVectorStore,
 };
 use studio_app::{
-    CancellationToken, ContextPackOptions, HybridSearchOptions, ScanConfig, SemanticIndexOptions,
+    ApplicationOperationError, CancellationToken, ContextPackOptions, HybridSearchOptions,
+    ScanConfig, SearchOperationEvent, SearchOperationStatus, SearchRequest, SemanticIndexOptions,
     StudioApplication,
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
@@ -735,4 +736,50 @@ fn application_opens_rust_toml_and_markdown_through_editor_service() {
         assert!(!document.is_read_only());
         assert!(!document.text.is_empty());
     }
+}
+
+#[test]
+fn cancellable_search_operation_returns_synthetic_results_and_terminal_state() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.path().join("library");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("cpu.txt"),
+        "Synthetic fixture: x2APIC local application search.",
+    )
+    .unwrap();
+    let database = sandbox.path().join("native.sqlite3");
+    let application = StudioApplication::initialize(&database).unwrap();
+    application
+        .index_library(
+            &ScanConfig::new(&root, sandbox.path().join("scan.json")),
+            "search-fixture",
+            &CancellationToken::default(),
+            |_| {},
+        )
+        .unwrap();
+    let expected_hits = application.search_all("x2APIC", 20).unwrap();
+
+    let mut operation = application
+        .start_search_operation(SearchRequest::new("x2APIC", 20))
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        if let Some(SearchOperationEvent::Finished { result, .. }) = operation.try_recv().unwrap() {
+            let response = result.unwrap();
+            assert_eq!(response.query, "x2APIC");
+            assert_eq!(response.hits, expected_hits);
+            assert_eq!(response.hits.len(), 1);
+            assert_eq!(response.hits[0].path, "cpu.txt");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(operation.status(), SearchOperationStatus::Completed);
+
+    assert!(matches!(
+        StudioApplication::default().start_search_operation(SearchRequest::new("x2APIC", 10)),
+        Err(ApplicationOperationError::DatabaseUnavailable(_))
+    ));
 }

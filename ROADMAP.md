@@ -1,5 +1,12 @@
 # Roadmap
 
+## Application boundary — current lot after PR #13
+- Base: merged project/editor convergence at `22aaf6a322f33b2f4b7e5ea8681936f4425ebe6a`; this entry records the next service-boundary lot on `feature/application-service-workspace`.
+- Global document/code search is now submitted through a typed `studio-app` operation. The service owns a worker and database connection, publishes queued/running/cancelling/completed/cancelled/failed states and typed completion events, and propagates cancellation into SQLite FTS queries. The UI only submits the request, polls events, and renders status/results.
+- The search flow has synthetic contract and application integration tests, including cancellation, completion, worker error preservation, and unavailable database handling. No schema migration or external service is involved.
+- Remaining synchronous calls are not yet declared defects without measurement: workspace/Git inspection, library/archive reads, document resolution, and some editor/reader paths still run through UI callbacks. Prioritize instrumentation and migration in this order: (1) workspace and Git snapshots, (2) bounded library/archive reads, (3) reader/document resolution, (4) AI orchestration, then (5) terminal/editor lifecycle services. Each lot should preserve existing behavior and use owned cancellation/join semantics where work can outlive a frame.
+- Acceptance: global search never executes FTS on the egui frame thread; a new query cancels the previous operation and stale results cannot replace current results; cancellation stops SQLite work and its worker is joined; errors reach the UI without generic substitution; existing result ordering, limits, labels, and citations remain unchanged. Graphical interaction is still a separate maintainer check.
+
 ## Terminal PowerShell 7 acceptance
 - Root cause of the false SKIP: the App Execution Alias is in a nested WindowsApps package directory and Rust `canonicalize()` returns `None` for its valid path. Shell discovery now preserves the alias path and supports `SPECWEAVE_PWSH_PATH` for deterministic testing/diagnostics.
 - Verified on the maintainer host: PowerShell 7.7.1 starts under ConPTY from both the absolute alias path and automatic PATH lookup; output confirms `PS7_VERSION=7.7.1` and `PS7-PTY-OK`. The process PATH contained the package alias, so a stale app environment was not the cause in this run.
