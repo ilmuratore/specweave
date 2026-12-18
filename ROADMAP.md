@@ -1,9 +1,10 @@
 # Roadmap
 
 ## Terminal PowerShell 7 acceptance
-- PowerShell 7 discovery now checks the process `PATH`, standard machine/user install directories, and the per-user WinGet links directory, distinct from Windows PowerShell 5.1. The PTY retains the inherited `PATH` and adds the selected PowerShell executable directory.
+- PowerShell 7 discovery now checks the process `PATH`, standard machine/user install directories, the per-user WinGet links directory, and WindowsApps aliases, distinct from Windows PowerShell 5.1. The PTY retains the inherited `PATH`, adds the selected PowerShell executable directory, and waits for an actual major-version-7 handshake before reporting `Running`.
 - Current Windows environment did not expose `pwsh.exe`; the automated ConPTY version test reported SKIP. Windows PowerShell 5.1 still reproduces `0xFFFF0000` and `System.Net.ServicePointManager` under ConPTY. PowerShell 7 remains an unverified requirement until the maintainer runs the PTY version probe on a host where `pwsh --version` reports 7.x.
 - The UI launch-time environment being stale has not been demonstrated. Do not mark the shell requirement complete based on Windows PowerShell 5.1 or discovery-only tests.
+- Current gate results after startup/version handshake: 99 workspace tests passed, 0 failed, 3 ignored; formatting, Clippy, offline Debug/Release builds, and whitespace checks passed. The real PowerShell 7 ConPTY test remains unverified because `pwsh.exe` was not found here.
 
 ## Current direction after PR #11 (supersedes earlier active follow-up items)
 - The web catalog discovery, candidate registration, source download/update, and scheduled acquisition product flows are removed. Official-source discovery is out of scope; the local library is maintainer-curated through a versioned manifest. Historical sections below record earlier implementation state and are not active product requirements.

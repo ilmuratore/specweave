@@ -403,7 +403,7 @@ struct StudioState {
     terminal_shell_index: usize,
     terminal_selected: Option<TerminalSessionId>,
     terminal_names: BTreeMap<TerminalSessionId, String>,
-    terminal_session_shells: BTreeMap<TerminalSessionId, String>,
+    terminal_session_shells: BTreeMap<TerminalSessionId, ShellProfile>,
     terminal_rename: Option<TerminalSessionId>,
     terminal_rename_buffer: String,
     terminal_surface_focus: Option<TerminalSessionId>,
@@ -827,7 +827,7 @@ impl StudioState {
             Ok(id) => {
                 self.terminal_selected = Some(id);
                 self.terminal_names.insert(id, format!("Session {id}"));
-                self.terminal_session_shells.insert(id, shell.name.clone());
+                self.terminal_session_shells.insert(id, shell.clone());
                 self.terminal_status.insert(id, "Starting…".into());
                 self.terminal_last_sizes.remove(&id);
                 self.terminal_scrollback_offset = 0;
@@ -862,7 +862,19 @@ impl StudioState {
                         && self
                             .terminal_session_shells
                             .get(&id)
-                            .is_some_and(|shell| shell == "Windows PowerShell");
+                            .is_some_and(|shell| shell.name == "Windows PowerShell");
+                    if !success
+                        && !is_windows_powershell_host_failure
+                        && self.terminal_error.is_none()
+                        && let Some(shell) = self.terminal_session_shells.get(&id)
+                    {
+                        self.terminal_error = Some(format!(
+                            "{} ({}) with arguments {:?} exited with code {exit_code}; original process output remains visible in the terminal.",
+                            shell.name,
+                            shell.executable.display(),
+                            shell.arguments
+                        ));
+                    }
                     let state = if is_windows_powershell_host_failure {
                         if self.english {
                             self.terminal_error = Some("Windows PowerShell could not initialize its .NET console host (0xFFFF0000). Read the shell output for the ServicePointManager detail; use Command Prompt or install PowerShell 7 (pwsh).".into());
@@ -881,6 +893,7 @@ impl StudioState {
                     self.terminal_status.insert(id, state);
                 }
                 studio_terminal::TerminalEvent::Error(error) => {
+                    self.terminal_error = Some(error.clone());
                     self.terminal_status.insert(id, format!("Error: {error}"));
                 }
                 studio_terminal::TerminalEvent::Closed => {

@@ -19,6 +19,8 @@ const MAX_COLUMNS: u16 = 500;
 const MAX_ROWS: u16 = 200;
 const MAX_SCROLLBACK_ROWS: usize = 50_000;
 const READ_CHUNK_BYTES: usize = 8192;
+const PWSH_READY_MARKER: &[u8] = b"\x1b]777;SPECWEAVE-PS7-READY\x07";
+const PWSH_STARTUP_CHECK: &str = "if ($PSVersionTable.PSVersion.Major -lt 7) { [Console]::Error.WriteLine('SpecWeave requires PowerShell 7; detected ' + $PSVersionTable.PSVersion); exit 70 }; [Console]::Write([char]27 + ']777;SPECWEAVE-PS7-READY' + [char]7)";
 
 pub type TerminalSessionId = u64;
 
@@ -138,6 +140,14 @@ impl TerminalManager {
             .map_err(|error| format!("Could not write to PTY: {error}"))?;
         let mut command = CommandBuilder::new(executable.as_os_str());
         command.args(&shell.arguments);
+        let startup_marker = if is_powershell7_executable(&executable) {
+            command.arg("-NoExit");
+            command.arg("-Command");
+            command.arg(PWSH_STARTUP_CHECK);
+            Some(PWSH_READY_MARKER.to_vec())
+        } else {
+            None
+        };
         #[cfg(windows)]
         if executable
             .file_name()
@@ -195,6 +205,7 @@ impl TerminalManager {
                     snapshot: worker_snapshot,
                     parser,
                     reader_thread,
+                    startup_marker,
                 }
                 .run();
             })
@@ -353,6 +364,7 @@ struct SessionWorker {
     snapshot: Arc<RwLock<crate::TerminalSnapshot>>,
     parser: Parser,
     reader_thread: JoinHandle<()>,
+    startup_marker: Option<Vec<u8>>,
 }
 
 impl SessionWorker {
@@ -367,6 +379,7 @@ impl SessionWorker {
             snapshot,
             mut parser,
             reader_thread,
+            mut startup_marker,
         } = self;
         let mut scrollback_offset = 0;
         let mut exit_status: Option<ExitStatus> = None;
@@ -374,6 +387,10 @@ impl SessionWorker {
         let mut closing = false;
         let mut started = false;
         let start_time = std::time::Instant::now();
+        let startup_deadline = startup_marker
+            .as_ref()
+            .map(|_| start_time + Duration::from_secs(10));
+        let mut startup_matcher = StartupMarkerMatcher::default();
         let mut last_error = None;
         let mut exit_observed_at = None;
         while !closing {
@@ -430,6 +447,13 @@ impl SessionWorker {
             }
             match reader.recv_timeout(Duration::from_millis(12)) {
                 Ok(ReaderMessage::Bytes(bytes)) => {
+                    if let Some(marker) = startup_marker.as_ref()
+                        && startup_matcher.feed(&bytes, marker)
+                    {
+                        startup_marker = None;
+                        started = true;
+                        let _ = events.send(TerminalEvent::Started);
+                    }
                     parser.process(&bytes);
                     for response in terminal_query_responses(&bytes, &parser) {
                         if let Err(error) =
@@ -462,7 +486,10 @@ impl SessionWorker {
                         exit_status = status;
                         if exit_status.is_some() {
                             exit_observed_at = Some(std::time::Instant::now());
-                        } else if !started && start_time.elapsed() >= Duration::from_millis(200) {
+                        } else if startup_marker.is_none()
+                            && !started
+                            && start_time.elapsed() >= Duration::from_millis(200)
+                        {
                             let _ = events.send(TerminalEvent::Started);
                             started = true;
                         }
@@ -476,6 +503,16 @@ impl SessionWorker {
             if reader_finished && exit_status.is_none() {
                 let _ = child.kill();
                 exit_status = child.wait().ok();
+            }
+            if startup_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
+                && !started
+                && exit_status.is_none()
+            {
+                last_error = Some(
+                    "PowerShell 7 startup/version check timed out before the PTY became ready"
+                        .into(),
+                );
+                closing = true;
             }
             if exit_status.is_some() && reader_finished {
                 break;
@@ -536,6 +573,38 @@ fn path_with_executable_directory(
         entries.extend(env::split_paths(&current_path));
     }
     env::join_paths(entries).ok()
+}
+
+fn is_powershell7_executable(executable: &Path) -> bool {
+    executable
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case("pwsh.exe") || name.eq_ignore_ascii_case("pwsh")
+        })
+}
+
+#[derive(Default)]
+struct StartupMarkerMatcher {
+    pending: Vec<u8>,
+}
+
+impl StartupMarkerMatcher {
+    fn feed(&mut self, bytes: &[u8], marker: &[u8]) -> bool {
+        self.pending.extend_from_slice(bytes);
+        if self
+            .pending
+            .windows(marker.len())
+            .any(|window| window == marker)
+        {
+            return true;
+        }
+        let retained = marker.len().saturating_sub(1);
+        if self.pending.len() > retained {
+            self.pending.drain(..self.pending.len() - retained);
+        }
+        false
+    }
 }
 
 fn publish_snapshot(
@@ -612,6 +681,29 @@ mod tests {
         let entries = env::split_paths(&result).collect::<Vec<_>>();
         assert_eq!(entries.first().map(PathBuf::as_path), executable.parent());
         assert!(entries.contains(&env::split_paths(&inherited_path).next().unwrap()));
+    }
+
+    #[test]
+    fn powershell_startup_marker_requires_full_version_handshake() {
+        let mut matcher = StartupMarkerMatcher::default();
+        let split = PWSH_READY_MARKER.len() / 2;
+        assert!(!matcher.feed(&PWSH_READY_MARKER[..split], PWSH_READY_MARKER));
+        assert!(matcher.feed(&PWSH_READY_MARKER[split..], PWSH_READY_MARKER));
+        assert!(PWSH_STARTUP_CHECK.contains("$PSVersionTable.PSVersion.Major -lt 7"));
+        let mut parser = Parser::new(
+            NonZeroU16::new(4).unwrap(),
+            NonZeroU16::new(80).unwrap(),
+            10,
+        );
+        parser.process(PWSH_READY_MARKER);
+        assert!(
+            !terminal_snapshot(&parser, 0)
+                .plain_text()
+                .contains("SPECWEAVE-PS7-READY")
+        );
+        assert!(is_powershell7_executable(Path::new("pwsh.exe")));
+        assert!(is_powershell7_executable(Path::new("pwsh")));
+        assert!(!is_powershell7_executable(Path::new("powershell.exe")));
     }
 
     fn shell_input(command: &str) -> Vec<u8> {
