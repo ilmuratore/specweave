@@ -93,7 +93,7 @@ fn pwsh_unavailable_message(shells: &[ShellProfile], english: bool) -> Option<&'
         .iter()
         .any(|shell| shell.name == "PowerShell 7 (pwsh)"))
     .then_some(if english {
-        "PowerShell 7 (pwsh) is not installed or not present on PATH."
+        "PowerShell 7 (pwsh) was not found on PATH or in standard install directories."
     } else {
         "PowerShell 7 (pwsh) non è installato o non è presente nel PATH."
     })
@@ -3918,7 +3918,7 @@ mod docking_tests {
         }];
         assert_eq!(
             pwsh_unavailable_message(&shells, true),
-            Some("PowerShell 7 (pwsh) is not installed or not present on PATH.")
+            Some("PowerShell 7 (pwsh) was not found on PATH or in standard install directories.")
         );
         assert_eq!(
             pwsh_unavailable_message(&shells, false),

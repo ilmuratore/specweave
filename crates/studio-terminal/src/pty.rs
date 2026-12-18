@@ -2,6 +2,7 @@ use crate::{ShellProfile, TerminalSize, screen::terminal_snapshot};
 use portable_pty::{Child, CommandBuilder, ExitStatus, PtySize, native_pty_system};
 use std::{
     collections::BTreeMap,
+    env,
     io::{Read, Write},
     num::NonZeroU16,
     path::Path,
@@ -107,10 +108,7 @@ impl TerminalManager {
         if size.columns == 0 || size.rows == 0 {
             return Err("Terminal dimensions must be non-zero".into());
         }
-        let executable = shell
-            .executable
-            .canonicalize()
-            .map_err(|error| format!("Shell executable is unavailable: {error}"))?;
+        let executable = crate::resolve_shell_executable(&shell.executable)?;
         if !executable.is_file() {
             return Err("Shell executable must be a file".into());
         }
@@ -140,6 +138,16 @@ impl TerminalManager {
             .map_err(|error| format!("Could not write to PTY: {error}"))?;
         let mut command = CommandBuilder::new(executable.as_os_str());
         command.args(&shell.arguments);
+        #[cfg(windows)]
+        if executable
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("pwsh.exe"))
+        {
+            let path = path_with_executable_directory(env::var_os("PATH"), &executable)
+                .ok_or_else(|| "Could not preserve PATH for the PowerShell 7 process".to_owned())?;
+            command.env("PATH", path);
+        }
         let command_directory = shell_compatible_path(&current_directory);
         command.cwd(command_directory.as_os_str());
         #[cfg(not(windows))]
@@ -518,6 +526,18 @@ fn terminal_query_responses(bytes: &[u8], parser: &Parser) -> Vec<Vec<u8>> {
     responses
 }
 
+fn path_with_executable_directory(
+    current_path: Option<std::ffi::OsString>,
+    executable: &Path,
+) -> Option<std::ffi::OsString> {
+    let executable_directory = executable.parent()?;
+    let mut entries = vec![executable_directory.to_path_buf()];
+    if let Some(current_path) = current_path {
+        entries.extend(env::split_paths(&current_path));
+    }
+    env::join_paths(entries).ok()
+}
+
 fn publish_snapshot(
     parser: &Parser,
     scrollback_offset: usize,
@@ -572,6 +592,26 @@ mod tests {
                 arguments: vec!["-i".into()],
             }
         }
+    }
+
+    #[test]
+    fn powershell_executable_directory_is_prepended_without_dropping_process_path() {
+        let executable = Path::new(if cfg!(windows) {
+            r"C:\PowerShell\7\pwsh.exe"
+        } else {
+            "/opt/powershell/7/pwsh"
+        });
+        let inherited_path = env::join_paths([if cfg!(windows) {
+            Path::new(r"C:\Windows\System32")
+        } else {
+            Path::new("/usr/bin")
+        }])
+        .unwrap();
+        let result = path_with_executable_directory(Some(inherited_path.clone()), executable)
+            .expect("joined PATH");
+        let entries = env::split_paths(&result).collect::<Vec<_>>();
+        assert_eq!(entries.first().map(PathBuf::as_path), executable.parent());
+        assert!(entries.contains(&env::split_paths(&inherited_path).next().unwrap()));
     }
 
     fn shell_input(command: &str) -> Vec<u8> {
@@ -899,6 +939,82 @@ mod tests {
         );
         assert!(manager.close_session(id));
         fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn discovered_powershell_7_runs_version_probe_inside_conpty() {
+        let Some(profile) = crate::discover_shells()
+            .into_iter()
+            .find(|shell| shell.name == "PowerShell 7 (pwsh)")
+        else {
+            eprintln!(
+                "SKIP PowerShell 7 ConPTY probe: pwsh.exe was not found on PATH or in standard install directories"
+            );
+            return;
+        };
+        let workspace = temp_workspace();
+        let mut profiles = vec![profile.clone()];
+        if crate::resolve_shell_executable(Path::new("pwsh.exe")).is_ok() {
+            let mut by_name = profile.clone();
+            by_name.executable = PathBuf::from("pwsh.exe");
+            profiles.push(by_name);
+        }
+
+        for profile in profiles {
+            let mut manager = TerminalManager::new(300);
+            let id = manager
+                .start_session(
+                    &profile,
+                    &workspace,
+                    None,
+                    TerminalSize::new(100, 30, 0, 0).unwrap(),
+                )
+                .unwrap_or_else(|error| {
+                    panic!("failed to start {}: {error}", profile.executable.display())
+                });
+            let startup_deadline = Instant::now() + Duration::from_secs(8);
+            let mut started = false;
+            let mut exit = None;
+            while Instant::now() < startup_deadline && !started && exit.is_none() {
+                while let Ok(event) = manager.try_event(id) {
+                    match event {
+                        TerminalEvent::Started => started = true,
+                        event @ TerminalEvent::Exited { .. } => exit = Some(event),
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            if !started {
+                let output = manager.snapshot(id).unwrap().plain_text();
+                panic!(
+                    "PowerShell 7 did not stay alive under ConPTY: executable={}, arguments={:?}, exit={exit:?}, output={output:?}",
+                    profile.executable.display(),
+                    profile.arguments
+                );
+            }
+            let version_probe = "Write-Output ((-join [char[]](80,83,55,95,86,69,82,83,73,79,78,61))+$PSVersionTable.PSVersion.ToString()); Write-Output (-join [char[]](80,83,55,45,80,84,89,45,79,75))";
+            manager
+                .send_input(id, shell_input(version_probe))
+                .expect("PowerShell 7 accepts PTY input");
+            let probe_deadline = Instant::now() + Duration::from_secs(10);
+            let output = loop {
+                let output = manager.snapshot(id).unwrap().plain_text();
+                if output.contains("PS7_VERSION=7.") && output.contains("PS7-PTY-OK") {
+                    break output;
+                }
+                assert!(
+                    Instant::now() < probe_deadline,
+                    "PowerShell 7 version/PTy probe timed out: executable={}, output={output:?}",
+                    profile.executable.display()
+                );
+                thread::sleep(Duration::from_millis(20));
+            };
+            assert!(output.contains("PS7_VERSION=7."));
+            assert!(manager.close_session(id));
+        }
+        std::fs::remove_dir_all(workspace).unwrap();
     }
 
     #[test]

@@ -1,5 +1,11 @@
 # Tracker
 
+## PowerShell 7 follow-up on PR #12
+- Shell discovery now searches the process `PATH`, standard PowerShell 7 machine/user install locations, and the per-user WinGet links directory; it keeps `pwsh.exe` separate from Windows PowerShell and resolves a selected executable name from the process `PATH` before creating the PTY.
+- The PTY preserves the inherited `PATH` and prepends the selected PowerShell executable directory so its host and child tools can resolve their files. The existing PowerShell profile still uses `-NoLogo -NoProfile`; the process remains interactive.
+- Windows evidence on this checkout: no `pwsh.exe` was found in the process `PATH` or readable standard install directories. The WinGet package cache was inaccessible to the current process, so it was not treated as evidence. The conditional PowerShell 7 ConPTY version test reported SKIP. Windows PowerShell 5.1 was separately tested and still exits `4294901760` under ConPTY with the original `System.Net.ServicePointManager` initialization message on its terminal output. PowerShell 7 is NOT verified under PTY.
+- No evidence establishes that the Studio UI was started before PowerShell installation or with a stale inherited environment. The PTY test checks for `PS7_VERSION=...` and `PS7-PTY-OK` when a discovered PowerShell 7 runtime is available.
+
 ## Current status after PR #11 merge (supersedes earlier active discovery items)
 - Base: `64a8db247cdc2c6e6f239288095295a9fe5b8bf2`; the current change is isolated on `feature/library-manifest-remove-discovery`.
 - Product decision: web catalog discovery, HTML candidate extraction, candidate registration, source downloads/updates, and scheduled acquisition have been removed from the application and CLI. Old `Sources` dock IDs still deserialize and route to Library only for saved-layout compatibility. Obsolete settings are retained as opaque JSON fields during saves; no registry, library file, database, or user data is migrated or deleted.
