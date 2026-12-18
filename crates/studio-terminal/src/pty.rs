@@ -1036,15 +1036,33 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn discovered_powershell_7_runs_version_probe_inside_conpty() {
+        let explicit_override = env::var_os(crate::PWSH_PATH_OVERRIDE_ENV).map(PathBuf::from);
+        let process_path =
+            env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
+        let path_resolution =
+            crate::resolve_shell_executable_in(Path::new("pwsh.exe"), &process_path, &[]).ok();
+        let canonicalized_path = path_resolution
+            .as_deref()
+            .and_then(|path| path.canonicalize().ok());
         let Some(profile) = crate::discover_shells()
             .into_iter()
             .find(|shell| shell.name == "PowerShell 7 (pwsh)")
         else {
+            assert!(
+                explicit_override.is_none(),
+                "SPECWEAVE_PWSH_PATH was set but its file could not be resolved: {:?}",
+                explicit_override
+            );
             eprintln!(
                 "SKIP PowerShell 7 ConPTY probe: pwsh.exe was not found on PATH or in standard install directories"
             );
             return;
         };
+        eprintln!(
+            "PowerShell 7 PTY diagnostic: override={explicit_override:?}, process_PATH_resolution={path_resolution:?}, Rust_canonicalize={canonicalized_path:?}, selected_executable={}, arguments={:?}",
+            profile.executable.display(),
+            profile.arguments
+        );
         let workspace = temp_workspace();
         let mut profiles = vec![profile.clone()];
         if crate::resolve_shell_executable(Path::new("pwsh.exe")).is_ok() {
@@ -1104,6 +1122,16 @@ mod tests {
                 thread::sleep(Duration::from_millis(20));
             };
             assert!(output.contains("PS7_VERSION=7."));
+            let version = output
+                .lines()
+                .find(|line| line.contains("PS7_VERSION=7."))
+                .expect("probe output contains the PowerShell 7 version");
+            let resolved_executable = crate::resolve_shell_executable(&profile.executable)
+                .expect("selected PowerShell executable remains resolvable");
+            eprintln!(
+                "PowerShell 7 ConPTY PASS: executable={}, {version}, PS7-PTY-OK",
+                resolved_executable.display()
+            );
             assert!(manager.close_session(id));
         }
         std::fs::remove_dir_all(workspace).unwrap();

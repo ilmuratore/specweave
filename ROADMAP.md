@@ -1,17 +1,16 @@
 # Roadmap
 
 ## Terminal PowerShell 7 acceptance
-- PowerShell 7 discovery now checks the process `PATH`, standard machine/user install directories, the per-user WinGet links directory, and WindowsApps aliases, distinct from Windows PowerShell 5.1. The PTY retains the inherited `PATH`, adds the selected PowerShell executable directory, and waits for an actual major-version-7 handshake before reporting `Running`.
-- Current Windows environment did not expose `pwsh.exe`; the automated ConPTY version test reported SKIP. Windows PowerShell 5.1 still reproduces `0xFFFF0000` and `System.Net.ServicePointManager` under ConPTY. PowerShell 7 remains an unverified requirement until the maintainer runs the PTY version probe on a host where `pwsh --version` reports 7.x.
-- The UI launch-time environment being stale has not been demonstrated. Do not mark the shell requirement complete based on Windows PowerShell 5.1 or discovery-only tests.
-- Current gate results after startup/version handshake: 99 workspace tests passed, 0 failed, 3 ignored; formatting, Clippy, offline Debug/Release builds, and whitespace checks passed. The real PowerShell 7 ConPTY test remains unverified because `pwsh.exe` was not found here.
+- Root cause of the false SKIP: the App Execution Alias is in a nested WindowsApps package directory and Rust `canonicalize()` returns `None` for its valid path. Shell discovery now preserves the alias path and supports `SPECWEAVE_PWSH_PATH` for deterministic testing/diagnostics.
+- Verified on the maintainer host: PowerShell 7.7.1 starts under ConPTY from both the absolute alias path and automatic PATH lookup; output confirms `PS7_VERSION=7.7.1` and `PS7-PTY-OK`. The process PATH contained the package alias, so a stale app environment was not the cause in this run.
+- Windows PowerShell 5.1 remains distinct and continues to reproduce `0xFFFF0000` / `System.Net.ServicePointManager`; it is not the PowerShell 7 profile. Gate results for this follow-up: 100 workspace tests passed, 0 failed, 3 ignored; fmt, Clippy, offline Debug/Release builds, and whitespace checks passed.
 
 ## Current direction after PR #11 (supersedes earlier active follow-up items)
 - The web catalog discovery, candidate registration, source download/update, and scheduled acquisition product flows are removed. Official-source discovery is out of scope; the local library is maintainer-curated through a versioned manifest. Historical sections below record earlier implementation state and are not active product requirements.
 - Current base for the next implementation PR: `64a8db247cdc2c6e6f239288095295a9fe5b8bf2`. Current work is on a feature branch; see its PR for final verification results.
 - Workspace and Editor retain the project tree, open-file tabs, tab reuse, and dock layout. The docked terminal accepts keyboard input directly on its output surface for the selected running session; the separate command-entry field is removed. Interactive Windows acceptance is still required.
 - The manifest records stable document identity, release notes, file/revision metadata, hashes, original publication URL, license/restrictions, removed/replaced records, repository commits, and optional distribution URLs. The local validator checks path containment, file presence, revision comparison, PDF signature/parser acceptance, and exact SHA-256. A matching SHA-256 proves byte agreement with the manifest, not producer identity.
-- Automated Windows checks on the current change: 94 tests passed, 0 failed, 3 ignored; fmt, Clippy, Debug/Release offline builds, and whitespace checks passed. Interactive terminal acceptance remains pending.
+- Automated Windows checks on the PR #10 completion snapshot: 94 tests passed, 0 failed, 3 ignored; fmt, Clippy, Debug/Release offline builds, and whitespace checks passed. This historical result is superseded by the PowerShell 7 follow-up at the top of the roadmap.
 
 ### Remaining screen acceptance order
 1. **Workspace / Editor:** browse a synthetic project; open two files; reopen one and confirm tab reuse; save, dirty-close, restore an existing dock layout, and confirm the terminal remains dockable.
