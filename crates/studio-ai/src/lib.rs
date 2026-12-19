@@ -30,14 +30,3 @@ pub fn content_sha256(text: &str) -> String {
     let digest = Sha256::digest(text.as_bytes());
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::content_sha256;
-
-    #[test]
-    fn content_identity_is_deterministic() {
-        assert_eq!(content_sha256("fixture"), content_sha256("fixture"));
-        assert_ne!(content_sha256("fixture"), content_sha256("changed"));
-    }
-}

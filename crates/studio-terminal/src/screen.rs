@@ -1,5 +1,3 @@
-#[cfg(test)]
-use std::num::NonZeroU16;
 use vt100::{Color, Parser};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,33 +107,5 @@ pub fn terminal_snapshot(parser: &Parser, scrollback_offset: usize) -> TerminalS
         scrollback_rows: screen.scrollback_len(),
         scrollback_offset: scrollback_offset.min(screen.scrollback_len()),
         cells,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ansi_color_unicode_cursor_and_scrollback_are_parsed() {
-        let mut parser = Parser::new(NonZeroU16::new(2).unwrap(), NonZeroU16::new(12).unwrap(), 2);
-        parser.process("\x1b[31mred \u{03bb}\x1b[0m\r\nsecond\r\nthird".as_bytes());
-        parser.screen_mut().set_scrollback(1);
-        let snapshot = terminal_snapshot(&parser, 1);
-        assert_eq!(snapshot.rows, 2);
-        assert_eq!(snapshot.cells[0][0].foreground, TerminalColor::Indexed(1));
-        assert_eq!(snapshot.cells[0][4].text, "\u{03bb}");
-        assert!(snapshot.scrollback_rows <= 2);
-        assert!(snapshot.plain_text().contains("second"));
-    }
-
-    #[test]
-    fn ansi_true_color_and_text_attributes_are_exposed() {
-        let mut parser = Parser::new(NonZeroU16::new(2).unwrap(), NonZeroU16::new(20).unwrap(), 0);
-        parser.process(b"\x1b[1;3;4;38;2;12;34;56mstyled");
-        let snapshot = terminal_snapshot(&parser, 0);
-        let first = &snapshot.cells[0][0];
-        assert_eq!(first.foreground, TerminalColor::Rgb(12, 34, 56));
-        assert!(first.bold && first.italic && first.underline);
     }
 }

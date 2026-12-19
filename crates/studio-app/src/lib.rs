@@ -4,25 +4,43 @@ use std::{
     path::{Path, PathBuf},
 };
 pub use studio_core::DocumentMetadata;
-use studio_core::{DocumentView, PageReference, Result, StudioError};
+use studio_core::{PageReference, Result, StudioError};
 use studio_database::studio::{ArchiveSummary, MigrationCounts, StudioStore};
 use studio_editor::{EditorDocument, WorkspaceEntry, WorkspaceExplorer};
 pub mod manifest;
+mod operation;
+pub use operation::{ApplicationOperationError, OperationEvent, OperationHandle, OperationStatus};
+mod reader_operation;
+pub use reader_operation::{
+    ReaderOperation, ReaderOperationEvent, ReaderOperationStatus, ReaderRequest, ReaderResponse,
+};
 mod search_operation;
 pub use search_operation::{
-    ApplicationOperationError, SearchOperation, SearchOperationEvent, SearchOperationStatus,
-    SearchRequest, SearchResponse,
+    SearchOperation, SearchOperationEvent, SearchOperationStatus, SearchRequest, SearchResponse,
 };
+mod library_operation;
+pub use library_operation::{
+    LibraryOperation, LibraryOperationEvent, LibraryOperationStatus, LibrarySnapshotRequest,
+    LibrarySnapshotResponse,
+};
+mod workspace_operation;
 use studio_indexer::{ParserSupport, index_library, scan};
 use studio_search::{fts_query, search_documents};
 use studio_workspace::inspect_git_workspace;
+pub use workspace_operation::{
+    GitActionOperation, GitActionOperationEvent, GitActionRequest, GitActionResponse,
+    WorkspaceOperation, WorkspaceOperationEvent, WorkspaceOperationStatus,
+    WorkspaceSnapshotRequest, WorkspaceSnapshotResponse,
+};
 
 pub mod ai;
 pub use ai::{
     GeneratedAnswer, HybridSearchOptions, HybridSearchResult, SearchMode, SemanticIndexOptions,
     SemanticIndexProgress, SemanticIndexReport, SemanticIndexStatus,
 };
-pub use studio_core::{CancellationToken, InventorySummary, SearchHit, WorkspaceStatus};
+pub use studio_core::{
+    CancellationToken, DocumentView, InventorySummary, SearchHit, WorkspaceStatus,
+};
 pub use studio_database::studio::{ArchiveSummary as ArchiveInfo, DocumentRevision};
 pub use studio_indexer::{
     DEFAULT_MAX_TEXT_BYTES, DocumentFailure, IndexOperationReport, IndexPhase, IndexProgress,

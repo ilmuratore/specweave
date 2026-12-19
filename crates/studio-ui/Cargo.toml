@@ -22,6 +22,3 @@ studio-editor.workspace = true
 studio-terminal.workspace = true
 studio-workspace.workspace = true
 syntect = { version = "=5.3.0", default-features = false, features = ["default-fancy"] }
-
-[dev-dependencies]
-lopdf.workspace = true

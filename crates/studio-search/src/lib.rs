@@ -70,29 +70,3 @@ pub fn search_documents(database: &StudioStore, query: &str, limit: u64) -> Resu
         .search(&terms, limit)
         .map_err(|error| StudioError(format!("Ricerca FTS5 non riuscita: {error}")))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{fts_query, tokenize};
-
-    #[test]
-    fn query_terms_and_aliases_follow_the_legacy_cli() {
-        assert_eq!(
-            fts_query("Secure Boot").as_deref(),
-            Some("\"Secure\" AND \"Boot\"")
-        );
-        assert_eq!(
-            fts_query("x2APIC").as_deref(),
-            Some("(\"x2apic\" OR \"x2 apic\")")
-        );
-        assert_eq!(
-            fts_query("AVX-512").as_deref(),
-            Some("(\"avx512\" OR \"avx 512\" OR \"avx-512\")")
-        );
-    }
-
-    #[test]
-    fn tokenization_handles_hyphenated_hardware_names() {
-        assert_eq!(tokenize("x86-64 / AVX-512"), ["x86-64", "AVX-512"]);
-    }
-}

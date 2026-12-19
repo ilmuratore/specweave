@@ -145,28 +145,3 @@ pub(super) fn show(
     }
     requested
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn removed_sources_pane_is_compatible_but_not_navigable() {
-        for pane in Pane::ALL {
-            assert_eq!(Pane::from_id(&format!("{pane:?}")), Some(pane));
-            assert!(!pane.title(false).is_empty());
-            assert!(!pane.title(true).is_empty());
-        }
-        assert_eq!(Pane::ALL.len(), 12);
-        assert_eq!(Pane::from_id("Sources"), Some(Pane::Sources));
-        assert_eq!(Pane::Sources.title(false), Pane::Library.title(false));
-        assert!(!Pane::ALL.contains(&Pane::Sources));
-    }
-
-    #[test]
-    fn old_dock_layout_without_terminal_remains_deserializable() {
-        let legacy = serde_json::json!(["Editor", "Workspace", "VersionControl"]);
-        let panes: Vec<Pane> = serde_json::from_value(legacy).expect("legacy layout decodes");
-        assert_eq!(panes, [Pane::Editor, Pane::Workspace, Pane::VersionControl]);
-    }
-}

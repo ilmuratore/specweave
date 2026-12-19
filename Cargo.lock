@@ -4744,7 +4744,6 @@ dependencies = [
 name = "studio-app"
 version = "0.1.0-alpha"
 dependencies = [
- "lopdf",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4755,7 +4754,6 @@ dependencies = [
  "studio-indexer",
  "studio-search",
  "studio-workspace",
- "zip",
 ]
 
 [[package]]
@@ -4831,7 +4829,6 @@ version = "0.1.0-alpha"
 dependencies = [
  "eframe",
  "egui_dock",
- "lopdf",
  "pdfium-render",
  "rfd",
  "serde",

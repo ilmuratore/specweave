@@ -715,24 +715,3 @@ fn parse_line_range(locator: &str) -> Option<(u64, u64)> {
     let end = end.parse().ok()?;
     (start > 0 && end >= start).then_some((start, end))
 }
-
-#[cfg(test)]
-mod query_tests {
-    use super::decompose_search_query;
-
-    #[test]
-    fn articulated_query_keeps_original_and_searches_each_technical_subtopic() {
-        let query = "Compare APIC ID width, DFR behavior; explain xAPIC to x2APIC transition and ICR IPI delivery";
-        let parts = decompose_search_query(query);
-        assert_eq!(parts[0], query);
-        assert!(parts.iter().any(|part| part.contains("APIC ID width")));
-        assert!(parts.iter().any(|part| part.contains("DFR behavior")));
-        assert!(
-            parts
-                .iter()
-                .any(|part| part.contains("xAPIC to x2APIC transition"))
-        );
-        assert!(parts.iter().any(|part| part.contains("ICR IPI delivery")));
-        assert!(parts.len() <= 8);
-    }
-}

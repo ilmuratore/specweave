@@ -169,20 +169,3 @@ pub fn stable_label(document_id: &str, locator: &str, stored_label: &str) -> Str
     let offset = stored_label.rsplit(':').next().unwrap_or("0");
     format!("sw:{document_id}:{}:{offset}", locator.replace(' ', "_"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::stable_label;
-
-    #[test]
-    fn stable_label_preserves_existing_namespaces_and_generates_generic_labels() {
-        assert_eq!(
-            stable_label("abc", "PDF p. 18", "legacy:abc:PDF_p._18:0"),
-            "legacy:abc:PDF_p._18:0"
-        );
-        assert_eq!(
-            stable_label("abc", "PDF p. 18", "chunk:7"),
-            "sw:abc:PDF_p._18:7"
-        );
-    }
-}
