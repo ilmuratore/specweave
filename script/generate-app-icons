@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Generates the SpecWeave application icons of every release channel from
+# crates/zed/resources/app-icon.svg.in. Needs rsvg-convert (librsvg) and
+# ImageMagick.
+
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+resources=crates/zed/resources
+template="$resources/app-icon.svg.in"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# channel suffix, gradient start, gradient end, thread colour
+channels=(
+    ":#14b8a6:#4338ca:#99f6e4"
+    "-preview:#38bdf8:#1d4ed8:#bae6fd"
+    "-nightly:#a855f7:#1e1b4b:#e9d5ff"
+    "-dev:#f59e0b:#b91c1c:#fde68a"
+)
+ico_sizes=(16 20 24 30 32 36 40 48 60 64 72 96 128 256)
+
+for channel in "${channels[@]}"; do
+    IFS=: read -r suffix from to thread <<<"$channel"
+    svg="$work/app-icon$suffix.svg"
+    sed -e "s/@FROM@/$from/" -e "s/@TO@/$to/" -e "s/@THREAD@/$thread/" "$template" >"$svg"
+
+    rsvg-convert -w 512 -h 512 "$svg" -o "$resources/app-icon$suffix.png"
+    rsvg-convert -w 1024 -h 1024 "$svg" -o "$resources/app-icon$suffix@2x.png"
+
+    sizes=()
+    for size in "${ico_sizes[@]}"; do
+        rsvg-convert -w "$size" -h "$size" "$svg" -o "$work/$size.png"
+        sizes+=("$work/$size.png")
+    done
+    convert "${sizes[@]}" "$resources/windows/app-icon$suffix.ico"
+done

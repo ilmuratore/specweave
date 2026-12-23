@@ -2,10 +2,10 @@
 AppId={#AppId}
 AppName={#AppName}
 AppVerName={#AppDisplayName}
-AppPublisher=Zed Industries
-AppPublisherURL=https://www.zed.dev/
-AppSupportURL=https://www.zed.dev/
-AppUpdatesURL=https://www.zed.dev/
+AppPublisher=Simone Iengo
+AppPublisherURL=https://github.com/ilmuratore/specweave
+AppSupportURL=https://github.com/ilmuratore/specweave/issues
+AppUpdatesURL=https://github.com/ilmuratore/specweave
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
@@ -32,10 +32,6 @@ WizardStyle=modern
 
 CloseApplications=force
 
-#if GetEnv("ZED_SIGN_BUNDLE") != ""
-SignTool=Defaultsign
-#endif
-
 DefaultDirName={autopf}\{#AppName}
 PrivilegesRequired=lowest
 
@@ -43,12 +39,13 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 
 [Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl,{#ResourcesDir}\messages\en.isl"; LicenseFile: "script\terms\terms.rtf"
-Name: "simplifiedChinese"; MessagesFile: "{#ResourcesDir}\messages\Default.zh-cn.isl,{#ResourcesDir}\messages\zh-cn.isl"; LicenseFile: "script\terms\terms.rtf"
+Name: "english"; MessagesFile: "compiler:Default.isl,{#ResourcesDir}\messages\en.isl"; LicenseFile: "{#ResourcesDir}\license.txt"
+Name: "simplifiedChinese"; MessagesFile: "{#ResourcesDir}\messages\Default.zh-cn.isl,{#ResourcesDir}\messages\zh-cn.isl"; LicenseFile: "{#ResourcesDir}\license.txt"
 
 [UninstallDelete]
 ; Delete logs
 Type: filesandordirs; Name: "{app}\tools"
+Type: filesandordirs; Name: "{app}\remote_servers"
 Type: filesandordirs; Name: "{app}\updates"
 ; Delete newer files which may not have been added by the initial installation
 Type: filesandordirs; Name: "{app}\x64"
@@ -66,12 +63,13 @@ Name: "addtopath"; Description: "{cm:AddToPath}"; GroupDescription: "{cm:Other}"
 Name: "{app}"; AfterInstall: DisableAppDirInheritance
 
 [Files]
-Source: "{#ResourcesDir}\Zed.exe"; DestDir: "{code:GetInstallDir}"; Flags: ignoreversion
+Source: "{#ResourcesDir}\{#AppExeName}.exe"; DestDir: "{code:GetInstallDir}"; Flags: ignoreversion
 Source: "{#ResourcesDir}\bin\*"; DestDir: "{code:GetInstallDir}\bin"; Flags: ignoreversion
 Source: "{#ResourcesDir}\tools\*"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "{#ResourcesDir}\remote_servers\*"; DestDir: "{app}\remote_servers"; Flags: ignoreversion
 #ifdef WithExplorerExtension
 ; Inno calls install hooks once per matched file, so bracket the package files explicitly.
-Source: "{#ResourcesDir}\appx\Zed.appx"; DestDir: "{app}\appx"; BeforeInstall: RemoveAppxPackage; Flags: ignoreversion; Check: IsWindows11OrLater
+Source: "{#ResourcesDir}\appx\SpecWeave.appx"; DestDir: "{app}\appx"; BeforeInstall: RemoveAppxPackage; Flags: ignoreversion; Check: IsWindows11OrLater
 Source: "{#ResourcesDir}\appx\Logo.png"; DestDir: "{app}\appx"; Flags: ignoreversion; Check: IsWindows11OrLater
 Source: "{#ResourcesDir}\appx\explorer_command.dll"; DestDir: "{app}\appx"; AfterInstall: AddAppxPackage; Flags: ignoreversion; Check: IsWindows11OrLater
 #endif
@@ -288,12 +286,6 @@ Root: HKCU; Subkey: "Software\Classes\Drive\shell\{#RegValueName}\command"; Valu
 ; Environment
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{code:AddToPath|{app}\bin}"; Tasks: addtopath; Check: NeedsAddToPath(ExpandConstant('{app}\bin'))
 
-; URI Scheme
-Root: HKCU; Subkey: "Software\Classes\zed"; ValueType: "string"; ValueData: "URL:zed Protocol"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\zed"; ValueType: "string"; ValueName: "URL Protocol"; ValueData: ""
-Root: HKCU; Subkey: "Software\Classes\zed\DefaultIcon"; ValueType: "string"; ValueData: """{app}\{#AppExeName}.exe"",-1"
-Root: HKCU; Subkey: "Software\Classes\zed\shell\open\command"; ValueType: "string"; ValueData: """{app}\Zed.exe"" ""%1"""
-
 [Code]
 function NeedsTextType(Extension: String): Boolean;
 begin
@@ -438,9 +430,6 @@ procedure RemoveAppxPackage();
 begin
   if not RunAppxHelper('{#UnregisterExplorerExtension}') then
     exit;
-  // Older installations registered these files relative to the appx subdirectory.
-  DeleteFile(ExpandConstant('{app}\appx\zed_explorer_command_injector.appx'));
-  DeleteFile(ExpandConstant('{app}\appx\zed_explorer_command_injector.dll'));
   if not WizardIsTaskSelected('addcontextmenufiles') then begin
     RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\{#RegValueName}ContextMenu');
   end;

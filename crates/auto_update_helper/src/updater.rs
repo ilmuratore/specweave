@@ -29,10 +29,10 @@ pub(crate) enum Job {
 
 pub(crate) const JOBS: &[Job] = &[
     Job::CreateDir("old"),
-    Job::Move("Zed.exe", r"old\Zed.exe"),
+    Job::Move("SpecWeave.exe", r"old\SpecWeave.exe"),
     Job::CreateDir(r"old\bin"),
-    Job::Move(r"bin\Zed.exe", r"old\bin\Zed.exe"),
-    Job::Move(r"bin\zed", r"old\bin\zed"),
+    Job::Move(r"bin\specweave.exe", r"old\bin\specweave.exe"),
+    Job::Move(r"bin\specweave", r"old\bin\specweave"),
     // ConPTY prefers a legacy host next to conpty.dll over the architecture-specific one.
     Job::MoveIfExists("OpenConsole.exe", r"old\OpenConsole.exe"),
     Job::CreateDir(r"old\x64"),
@@ -40,9 +40,9 @@ pub(crate) const JOBS: &[Job] = &[
     Job::MoveIfExists(r"x64\OpenConsole.exe", r"old\x64\OpenConsole.exe"),
     Job::MoveIfExists(r"arm64\OpenConsole.exe", r"old\arm64\OpenConsole.exe"),
     Job::Move("conpty.dll", r"old\conpty.dll"),
-    Job::Move(r"install\Zed.exe", "Zed.exe"),
-    Job::Move(r"install\bin\Zed.exe", r"bin\Zed.exe"),
-    Job::Move(r"install\bin\zed", r"bin\zed"),
+    Job::Move(r"install\SpecWeave.exe", "SpecWeave.exe"),
+    Job::Move(r"install\bin\specweave.exe", r"bin\specweave.exe"),
+    Job::Move(r"install\bin\specweave", r"bin\specweave"),
     Job::CreateDirIfStaged("x64"),
     Job::CreateDirIfStaged("arm64"),
     Job::MoveIfExists(r"install\x64\OpenConsole.exe", r"x64\OpenConsole.exe"),
@@ -148,9 +148,9 @@ fn replace_files(app_dir: &Path, mut on_progress: impl FnMut()) -> Result<()> {
 /// the retry logic.
 fn release_file_handles(app_dir: &Path) -> Result<()> {
     let files_to_release = [
-        app_dir.join("Zed.exe"),
-        app_dir.join("bin\\Zed.exe"),
-        app_dir.join("bin\\zed"),
+        app_dir.join("SpecWeave.exe"),
+        app_dir.join("bin\\specweave.exe"),
+        app_dir.join("bin\\specweave"),
         app_dir.join("conpty.dll"),
     ];
 
@@ -231,7 +231,7 @@ fn release_file_handles(app_dir: &Path) -> Result<()> {
 
 #[allow(clippy::disallowed_methods, reason = "doesn't run in the main binary")]
 fn zed_launch_command(app_dir: &Path, launch_arguments: &[OsString]) -> std::process::Command {
-    let mut command = std::process::Command::new(app_dir.join("Zed.exe"));
+    let mut command = std::process::Command::new(app_dir.join("SpecWeave.exe"));
     command.args(launch_arguments);
     command
 }
@@ -252,7 +252,7 @@ pub(crate) fn perform_update(
         #[allow(clippy::disallowed_methods, reason = "doesn't run in the main binary")]
         let _child = zed_launch_command(app_dir, launch_arguments)
             .spawn()
-            .context("Failed to launch Zed after update")?;
+            .context("Failed to launch SpecWeave after update")?;
     }
     log::info!("Update completed successfully");
     Ok(())
@@ -274,7 +274,7 @@ mod test {
 
         assert_eq!(
             command.get_program(),
-            Path::new(r"C:\Program Files\Zed\Zed.exe").as_os_str()
+            Path::new(r"C:\Program Files\Zed\SpecWeave.exe").as_os_str()
         );
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
@@ -285,7 +285,12 @@ mod test {
         );
     }
 
-    const REQUIRED: [&str; 4] = ["Zed.exe", "bin/Zed.exe", "bin/zed", "conpty.dll"];
+    const REQUIRED: [&str; 4] = [
+        "SpecWeave.exe",
+        "bin/specweave.exe",
+        "bin/specweave",
+        "conpty.dll",
+    ];
 
     fn write_installation(directory: &Path, version: &str, hosts: &[&str]) -> anyhow::Result<()> {
         fs::create_dir_all(directory.join("bin"))?;
@@ -333,8 +338,11 @@ mod test {
         write_installation(&app.join("install"), "new", &["arm64"])?;
 
         assert!(replace_files(app, || {}).is_err());
-        assert_eq!(fs::read_to_string(app.join("old/Zed.exe"))?, "backup");
-        assert_eq!(fs::read_to_string(app.join("install/Zed.exe"))?, "new");
+        assert_eq!(fs::read_to_string(app.join("old/SpecWeave.exe"))?, "backup");
+        assert_eq!(
+            fs::read_to_string(app.join("install/SpecWeave.exe"))?,
+            "new"
+        );
         Ok(())
     }
 
@@ -358,7 +366,12 @@ mod test {
             assert_eq!(fs::read_to_string(app.join(file))?, "old");
         }
         assert_eq!(fs::read_to_string(app.join("x64/keep"))?, "untouched");
-        for file in ["Zed.exe", "bin/Zed.exe", "bin/zed", "arm64/OpenConsole.exe"] {
+        for file in [
+            "SpecWeave.exe",
+            "bin/specweave.exe",
+            "bin/specweave",
+            "arm64/OpenConsole.exe",
+        ] {
             assert_eq!(fs::read_to_string(staged.join(file))?, "new");
         }
         assert!(!app.join("old").exists());

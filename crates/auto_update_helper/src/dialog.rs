@@ -126,7 +126,7 @@ pub(crate) fn show_error(mut content: String) {
         MessageBoxW(
             None,
             &HSTRING::from(content),
-            w!("Error: Zed update failed."),
+            w!("Error: SpecWeave update failed."),
             MB_ICONERROR | MB_SYSTEMMODAL,
         )
     };

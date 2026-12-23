@@ -5,39 +5,82 @@
 | Campo | Valore |
 |---|---|
 | Base Zed | `7fc0876349576444bde0d3f09c4a342e5f3832b8` (2026-12-23) |
-| Passo attivo | 1 — rinomina e servizi di Zed disattivati |
+| Passo attivo | 1 e 1b — rinomina, servizi di Zed disattivati, pacchetti, icone e server remoto |
 | Vecchio SpecWeave | ramo `legacy-codex` |
 
 ## Passi
 
 | Passo | Contenuto | Stato |
 |---|---|---|
-| 1 | Nome, eseguibile, identificatori e cartelle propri; servizi di Zed spenti nelle impostazioni predefinite; documenti | In corso |
-| 1b | Script di pacchetto e installer (`script/bundle-*`, `crates/zed/resources`, CLI e auto-update helper) e icone proprie | Da fare: oggi si esegue con `cargo run` |
+| 1 | Nome, eseguibile, identificatori e cartelle propri; servizi di Zed spenti nelle impostazioni predefinite; documenti | Fatto, da provare su Windows |
+| 1b | Pacchetti e installer per Windows e Linux, icone proprie, server remoto incluso nel pacchetto, aggiornamenti di Zed bloccati | Fatto, da provare su Windows |
 | 2 | Motore documenti (`specweave_docs`): indice, ricerca, parser e manifest da `legacy-codex`, lettura di `catalog.json` | Da fare |
 | 3 | Motore AI locale (`specweave_llm`): llama.cpp con Vulkan come fornitore di modelli | Da fare |
 | 4 | Strumenti Torven: citazioni, tracciabilità, gate e log | Da fare |
 
+## Pacchetti
+
+| Piattaforma | Comando | Risultato |
+|---|---|---|
+| Windows | `script/bundle-windows.ps1 [-LinuxRemoteServer <file>]` | `target\SpecWeave-<arch>.exe` (Inno Setup, non firmato) |
+| Linux | `script/bundle-linux` | `target/release/specweave-linux-<arch>.tar.gz` e `target/specweave-remote-server-linux-<arch>.gz` |
+| Linux, installazione locale | `script/install-linux` | `~/.local/specweave.app`, comando `~/.local/bin/specweave`; rimozione con `script/uninstall.sh` |
+
+Struttura installata:
+
+| | Windows | Linux |
+|---|---|---|
+| Applicazione | `SpecWeave.exe` | `libexec/specweave-editor` |
+| CLI | `bin\specweave.exe`, `bin\specweave` (WSL) | `bin/specweave` |
+| Server remoti | `remote_servers\specweave-remote-server-<os>-<arch>.{zip,gz}` | `libexec/remote_servers/` |
+
+Icone: sorgente `crates/zed/resources/app-icon.svg.in`; `script/generate-app-icons` rigenera PNG e ICO dei quattro canali (richiede `rsvg-convert` e ImageMagick).
+
+## Server remoto
+
+- Sull'host remoto il server si chiama `specweave-remote-server-<canale>-<versione>` e sta in `~/.specweave_server`: non si confonde con quello di Zed (`~/.zed_server`), anche a parità di versione.
+- Non si scarica nulla: `AutoUpdater::download_remote_server_release` restituisce l'archivio incluso nel pacchetto, accanto all'eseguibile in `remote_servers/`, compilato dallo stesso commit. Se manca, la connessione fallisce con un messaggio che indica il file atteso.
+- L'installer Windows include il server per Windows; quello per Linux (SSH e WSL verso Linux) va compilato con `script/bundle-linux`, per esempio in WSL, e passato con `-LinuxRemoteServer`.
+- Canale dev (`cargo run`): Zed compila il server dal sorgente (`ZED_BUILD_REMOTE_SERVER`, attivo per default nelle build di debug).
+
 ## Limiti noti
 
-- **Icone:** sono ancora quelle di Zed, da sostituire nel passo 1b.
-- **Pacchetti e installer:** gli script cercano ancora l'eseguibile `zed`; la CLI (`crates/cli`), l'helper di aggiornamento e `install_cli` cercano percorsi `zed`/`Zed.exe`. Fino al passo 1b si usa `cargo run`.
+- **Firma:** installer ed eseguibili Windows non sono firmati; Windows SmartScreen li segnala alla prima esecuzione. Per lo stesso motivo il comando di Esplora file di Windows 11 (pacchetto Appx) non è incluso; restano le voci classiche del menu contestuale.
+- **Aggiornamenti:** `ZED_UPDATE_EXPLANATION` in `.cargo/config.toml` blocca i controlli automatici e manuali, che altrimenti scaricherebbero Zed da zed.dev. Le nuove versioni si installano a mano. Il codice di aggiornamento è rinominato e resta spento finché non esisterà un canale di release di SpecWeave.
+- **Protocollo `zed://`:** non è registrato nel sistema operativo, per non contendere i link a Zed; gli URI `zed://` interni all'applicazione restano invariati.
+- **Testi dell'interfaccia:** menu, finestra "About" e marchio nella pagina di benvenuto sono di SpecWeave; segnalazioni di bug e richieste di funzionalità aprono le issue di SpecWeave. Altri testi di Zed (descrizioni delle impostazioni, glifi dell'agente e delle previsioni) restano quelli originali.
+- **Versione:** `crates/zed` mantiene la versione di Zed della base (oggi 1.36.0).
 - **Modello predefinito dell'agente:** resta il fornitore `zed.dev`, inutilizzabile senza account: il codice di Zed richiede che sia definito. Il motore locale del passo 3 lo sostituirà.
 - **Estensioni:** il catalogo delle estensioni passa ancora da `server_url` (zed.dev); scelta da decidere.
+- **CI e altri pacchetti di Zed:** i workflow in `.github/workflows` girano solo nel repository `zed-industries` e qui risultano saltati; `nix/` e i documenti in `docs/src/` restano quelli di Zed e non sono mantenuti per SpecWeave.
 
 ## File di Zed modificati
 
 | File | Modifica |
 |---|---|
 | `README.md` | README di SpecWeave; l'originale è in `docs/specweave/README-ZED.md` |
-| `crates/paths/src/paths.rs` | `APP_NAME = "SpecWeave"` |
-| `crates/release_channel/src/lib.rs` | Nomi visualizzati e identificatori per canale |
-| `crates/zed/Cargo.toml` | Eseguibile `specweave`, metadati dei pacchetti |
-| `crates/zed/src/main.rs` | Nome del comando e del binario per i crash report |
-| `crates/windows_resources/src/windows_resources.rs` | Nome del prodotto e copyright nelle risorse Windows |
+| `.cargo/config.toml` | `ZED_UPDATE_EXPLANATION`: aggiornamenti di Zed bloccati |
+| `.gitignore` | Rimossa la voce di Flatpak |
 | `assets/settings/default.json` | Telemetria, aggiornamento automatico, accesso, collaborazione e previsioni ospitate disattivati |
+| `assets/images/zed_logo.svg`, `assets/icons/ai_zed.svg` | Marchio di SpecWeave al posto di quello di Zed |
+| `crates/auto_update/src/auto_update.rs` | Server remoto dal pacchetto, nessun download; nomi dell'asset e della cartella Linux; titolo del messaggio sugli aggiornamenti; test del predefinito. `test_auto_update_downloads` sostituito da `test_auto_update_never_checks_for_releases` (con `auto_update` attivo nessuna richiesta al server delle release) e rimosso l'aggancio di test `InstallOverride`, che serviva solo al test sostituito |
+| `crates/auto_update_helper/src/*.rs` | Nomi dei file installati e dei pacchetti Appx |
+| `crates/feedback/src/feedback.rs` | Bug report e richieste di funzionalità verso le issue di SpecWeave; azione "Email Zed" non registrata |
+| `crates/cli/src/main.rs` | Nome del comando, help, `--version` e percorsi dell'applicazione |
+| `crates/paths/src/paths.rs` | `APP_NAME = "SpecWeave"`; cartelle e prefisso del server remoto; rimosso `remote_servers_dir` |
+| `crates/release_channel/src/lib.rs` | Nomi visualizzati e identificatori per canale |
+| `crates/remote/src/transport/{ssh,wsl,docker}.rs` | Prefisso del server remoto |
+| `crates/remote_server/src/server.rs` | Prefisso del server remoto (crash report e pulizia delle vecchie versioni) |
 | `crates/settings/src/settings_store.rs` | `test_settings_store_basic`: valori di `auto_update` invertiti per il nuovo predefinito, stesso significato del test |
 | `crates/settings/src/settings_file.rs` | `test_settings()`: provider delle edit prediction `"zed"` solo nei test, perché le suite di Zed sono scritte per quel predefinito (con `"none"` i test di `edit_prediction` restano in attesa senza fine) |
+| `crates/util/src/util.rs` | Percorso della CLI installata; messaggio sull'esecuzione come root |
+| `crates/windows_resources/src/windows_resources.rs` | Nome del prodotto e copyright nelle risorse Windows |
+| `crates/zed/Cargo.toml` | Eseguibile `specweave`; rimossi i metadati di `cargo bundle` (macOS) |
+| `crates/zed/src/main.rs` | Nome del comando e del binario per i crash report |
+| `crates/zed/src/zed.rs`, `crates/zed/src/zed/app_menus.rs` | Menu e finestra "About"; nel menu Help i collegamenti a Zed sostituiti dal repository di SpecWeave |
+| `crates/zed/resources/` | Icone, file `.desktop`, installer `zed.iss`, `zed.sh`, `license.txt`; rimossi i file di macOS, Flatpak e Snap |
+| `script/bundle-linux`, `script/bundle-windows.ps1`, `script/install.sh`, `script/install-linux`, `script/uninstall.sh` | Riscritti per SpecWeave: in un merge da upstream si tiene la versione di SpecWeave |
+| `script/` | Rimossi `bundle-mac`, `bundle-freebsd`, `flatpak/`, `snap-*`, `verify-macos-document-icon`, `generate-terms-rtf`, `terms/`; aggiunto `generate-app-icons` |
 
 ## Decisioni
 
@@ -47,3 +90,7 @@
 | SW-D02 | 2026-12-23 | Licenza delle modifiche: GPL-3.0-or-later, come l'applicazione Zed |
 | SW-D03 | 2026-12-23 | Servizi di Zed disattivati dalle impostazioni predefinite, senza rimuovere crate |
 | SW-D04 | 2026-12-23 | Motore AI locale candidato: llama.cpp con Vulkan, integrato nell'applicazione |
+| SW-D05 | 2026-12-23 | Pacchetti solo per Windows e Linux; script e risorse di macOS, FreeBSD, Flatpak e Snap rimossi |
+| SW-D06 | 2026-12-23 | Server remoto incluso nel pacchetto e caricato sull'host, con nome e cartella propri; nessun download da zed.dev |
+| SW-D07 | 2026-12-23 | Aggiornamento automatico rinominato e bloccato con `ZED_UPDATE_EXPLANATION` fino a un canale di release di SpecWeave |
+| SW-D08 | 2026-12-23 | Icona provvisoria: S con due fili di trama, colori diversi per canale, generata da un unico SVG |

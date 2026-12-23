@@ -279,41 +279,5 @@ search = { workspace = true, features = ["test-support"] }
 repl = { workspace = true, features = ["test-support"] }
 
 
-[package.metadata.bundle-dev]
-icon = ["resources/app-icon-dev@2x.png", "resources/app-icon-dev.png"]
-identifier = "io.github.ilmuratore.SpecWeave-Dev"
-name = "SpecWeave Dev"
-category = "Developer Tool"
-osx_minimum_system_version = "12.0"
-osx_info_plist_exts = ["resources/info/*"]
-osx_url_schemes = ["zed"]
-
-[package.metadata.bundle-nightly]
-icon = ["resources/app-icon-nightly@2x.png", "resources/app-icon-nightly.png"]
-identifier = "io.github.ilmuratore.SpecWeave-Nightly"
-name = "SpecWeave Nightly"
-category = "Developer Tool"
-osx_minimum_system_version = "12.0"
-osx_info_plist_exts = ["resources/info/*"]
-osx_url_schemes = ["zed"]
-
-[package.metadata.bundle-preview]
-icon = ["resources/app-icon-preview@2x.png", "resources/app-icon-preview.png"]
-identifier = "io.github.ilmuratore.SpecWeave-Preview"
-name = "SpecWeave Preview"
-category = "Developer Tool"
-osx_minimum_system_version = "12.0"
-osx_info_plist_exts = ["resources/info/*"]
-osx_url_schemes = ["zed"]
-
-[package.metadata.bundle-stable]
-icon = ["resources/app-icon@2x.png", "resources/app-icon.png"]
-identifier = "io.github.ilmuratore.SpecWeave"
-name = "SpecWeave"
-category = "Developer Tool"
-osx_minimum_system_version = "12.0"
-osx_info_plist_exts = ["resources/info/*"]
-osx_url_schemes = ["zed"]
-
 [package.metadata.cargo-shear]
 ignored = ["profiling", "tracing"]

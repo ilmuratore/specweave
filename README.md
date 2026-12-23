@@ -18,10 +18,12 @@ SpecWeave è un fork di [Zed](https://github.com/zed-industries/zed), importato 
 
 ## Cosa cambia rispetto a Zed
 
-Passo 1 (questa base):
+Passi 1 e 1b (questa base):
 
-- nome dell'applicazione, eseguibile `specweave`, identificatori e cartelle di dati e configurazione propri, così SpecWeave non tocca un'eventuale installazione di Zed;
-- servizi di Zed disattivati nelle impostazioni predefinite: telemetria, aggiornamento automatico, pulsante di accesso, pannello di collaborazione, previsioni di modifica ospitate.
+- nome dell'applicazione, eseguibile `specweave`, identificatori, icone e cartelle di dati e configurazione propri, così SpecWeave non tocca un'eventuale installazione di Zed;
+- servizi di Zed disattivati nelle impostazioni predefinite: telemetria, aggiornamento automatico, pulsante di accesso, pannello di collaborazione, previsioni di modifica ospitate;
+- aggiornamenti di Zed bloccati: SpecWeave non scarica mai versioni di Zed;
+- pacchetti per Windows e Linux; il server per i workspace remoti (SSH, WSL) è incluso nel pacchetto e non viene scaricato da zed.dev.
 
 Il piano completo e le decisioni sono in [ARCHITETTURA](docs/specweave/ARCHITETTURA.md) e [TRACKER](docs/specweave/TRACKER.md).
 
@@ -33,7 +35,14 @@ Prerequisiti e dipendenze di sistema sono quelli di Zed, descritti in `docs/src/
 cargo run --release
 ```
 
-L'eseguibile si chiama `specweave`. Gli script di pacchetto e di installazione (`script/bundle-*`, installer Windows) non sono ancora adattati: vedere il [TRACKER](docs/specweave/TRACKER.md).
+L'eseguibile si chiama `specweave`.
+
+Pacchetti:
+
+- Windows: `script/bundle-windows.ps1` crea l'installer `target\SpecWeave-x86_64.exe` (servono Visual Studio con gli strumenti C++ e Inno Setup 6). Per i workspace remoti su Linux, compilare prima il server con `script/bundle-linux`, per esempio in WSL, e passarlo con `-LinuxRemoteServer`.
+- Linux: `script/bundle-linux` crea `target/release/specweave-linux-x86_64.tar.gz`; `script/install-linux` compila e installa in `~/.local`.
+
+Dettagli e limiti nel [TRACKER](docs/specweave/TRACKER.md#pacchetti).
 
 ## Ecosistema Torven
 

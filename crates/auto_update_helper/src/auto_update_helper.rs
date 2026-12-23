@@ -19,7 +19,7 @@ fn main() -> std::process::ExitCode {
             log::error!("Failed to {action:?} Explorer extension: {error:#}");
             eprintln!("Failed to {action:?} Explorer extension: {error:#}");
         } else {
-            log::error!("Zed update failed: {error:?}");
+            log::error!("SpecWeave update failed: {error:?}");
             dialog::show_error(format!("Error: {error:?}"));
         }
         return std::process::ExitCode::FAILURE;
@@ -69,10 +69,10 @@ mod windows_impl {
 
         // Never move the live installation unless Setup has staged its replacement.
         ensure!(
-            app_dir.join("install/Zed.exe").is_file(),
-            "No staged Zed update"
+            app_dir.join("install/SpecWeave.exe").is_file(),
+            "No staged SpecWeave update"
         );
-        log::info!("======= Starting Zed update =======");
+        log::info!("======= Starting SpecWeave update =======");
         let args = parse_args(arguments);
         dialog::run(app_dir.to_path_buf(), args.launch, args.launch_arguments)
     }
