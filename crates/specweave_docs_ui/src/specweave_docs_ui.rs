@@ -6,7 +6,7 @@ mod store;
 
 use std::path::PathBuf;
 
-use gpui::{App, Pixels, actions};
+use gpui::{App, ClipboardItem, Pixels, actions};
 use settings::{IntoGpui as _, RegisterSetting, Settings};
 use workspace::{Workspace, dock::DockPosition};
 
@@ -27,6 +27,8 @@ actions!(
         SetLibrary,
         /// Copies the citation of the page shown in the PDF reader.
         CopyCitation,
+        /// Copies the working prompt for agents on Torven, to give to an agent.
+        CopyAgentPrompt,
         /// Shows the next page in the PDF reader.
         NextPage,
         /// Shows the previous page in the PDF reader.
@@ -91,6 +93,11 @@ pub fn init(cx: &mut App) {
             })
             .register_action(|workspace, _: &SetLibrary, _, cx| {
                 store::choose_library(workspace.app_state().fs.clone(), cx);
+            })
+            .register_action(|_, _: &CopyAgentPrompt, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(
+                    specweave_docs::tools::AGENT_PROMPT.to_string(),
+                ));
             });
     })
     .detach();
