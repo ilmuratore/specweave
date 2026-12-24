@@ -39,7 +39,7 @@ L'eseguibile si chiama `specweave`.
 
 Pacchetti:
 
-- Windows: `script/bundle-windows.ps1` crea l'installer `target\SpecWeave-x86_64.exe` (servono Visual Studio con gli strumenti C++ e Inno Setup 6). Per i workspace remoti su Linux, compilare prima il server con `script/bundle-linux`, per esempio in WSL, e passarlo con `-LinuxRemoteServer`.
+- Windows: `script/bundle-windows.ps1` crea l'installer `target\SpecWeave-x86_64.exe` (servono Visual Studio con gli strumenti C++, CMake e Inno Setup 6 o 7). Per i workspace remoti su Linux, compilare prima il server con `script/bundle-linux`, per esempio in WSL, e passarlo con `-LinuxRemoteServer`.
 - Linux: `script/bundle-linux` crea `target/release/specweave-linux-x86_64.tar.gz`; `script/install-linux` compila e installa in `~/.local`.
 
 Dettagli e limiti nel [TRACKER](docs/specweave/TRACKER.md#pacchetti).

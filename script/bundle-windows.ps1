@@ -184,12 +184,19 @@ function CollectConpty {
 }
 
 function BuildInstaller {
-    $innoSetupPath = @(
-        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-        "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
-    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    # winget installs Inno Setup per user or per machine, as version 6 or 7.
+    $innoSetupPath = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
     if (-not $innoSetupPath) {
-        throw "Inno Setup 6 was not found: install it with 'winget install -e --id JRSoftware.InnoSetup'"
+        $innoSetupPath = @(
+            "${env:ProgramFiles}\Inno Setup *\ISCC.exe",
+            "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup *\ISCC.exe"
+        ) | ForEach-Object { Get-Item -Path $_ -ErrorAction SilentlyContinue } |
+            Sort-Object { $_.VersionInfo.FileVersionRaw } -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (-not $innoSetupPath) {
+        throw "Inno Setup was not found: install it with 'winget install -e --id JRSoftware.InnoSetup'"
     }
 
     $definitions = @{
