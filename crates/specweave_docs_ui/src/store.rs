@@ -57,10 +57,14 @@ struct GlobalDocsStore(Entity<DocsStore>);
 impl Global for GlobalDocsStore {}
 
 pub(crate) fn init(cx: &mut App) {
+    init_with_index(paths::data_dir().join("docs").join(INDEX_FILE), cx);
+}
+
+fn init_with_index(index_path: PathBuf, cx: &mut App) {
     let store = cx.new(|cx| {
         let mut store = DocsStore {
             library_root: DocsSettings::get_global(cx).library.clone(),
-            index_path: paths::data_dir().join("docs").join(INDEX_FILE),
+            index_path,
             engine: pdf_engine(),
             reader: None,
             library: None,
@@ -246,8 +250,8 @@ impl DocsStore {
             let mut work = work.fuse();
             let mut ready_rx = ready_rx.fuse();
             let outcome = loop {
+                // The snapshot is sent before the work ends, so it is always applied first.
                 futures::select_biased! {
-                    outcome = work => break outcome,
                     snapshot = ready_rx => {
                         if let Ok(snapshot) = snapshot {
                             this.update(cx, |store, cx| {
@@ -269,6 +273,7 @@ impl DocsStore {
                             .ok();
                         }
                     }
+                    outcome = work => break outcome,
                 }
             };
             this.update(cx, |store, cx| {
@@ -342,4 +347,82 @@ struct Snapshot {
     library: Arc<Library>,
     status: IndexStatus,
     facets: Facets,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use sha2::{Digest as _, Sha256};
+    use specweave_docs::SourceKind;
+
+    const MANUAL: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../specweave_docs/tests/fixtures/manual.pdf"
+    );
+
+    #[gpui::test]
+    async fn indexes_the_configured_library(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let library = directory.path().join("library");
+        std::fs::create_dir_all(library.join("vendor")).expect("library folder");
+        let manual = std::fs::read(MANUAL).expect("fixture");
+        std::fs::write(library.join("vendor/manual.pdf"), &manual).expect("fixture copy");
+        let sha256: String = Sha256::digest(&manual)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let catalog = serde_json::json!({
+            "schema": 1,
+            "documents": [{
+                "id": "test-manual", "title": "Test manual", "revision": "001",
+                "path": "vendor/manual.pdf", "sha256": sha256, "vendor": "Intel",
+            }],
+        });
+        std::fs::write(library.join("catalog.json"), catalog.to_string()).expect("catalog");
+
+        let index_path = directory.path().join("index.db");
+        let library_setting = library.to_string_lossy().into_owned();
+        cx.update(|cx| {
+            let mut settings = SettingsStore::test(cx);
+            settings
+                .set_user_settings(
+                    &serde_json::json!({ "specweave": { "docs": { "library": library_setting } } })
+                        .to_string(),
+                    cx,
+                )
+                .expect("user settings");
+            cx.set_global(settings);
+            init_with_index(index_path, cx);
+        });
+        cx.run_until_parked();
+
+        let store = cx.update(|cx| DocsStore::global(cx));
+        store.read_with(cx, |store, _| {
+            assert_eq!(store.state(), &IndexingState::Idle);
+            assert_eq!(store.error(), None);
+            assert_eq!(store.engine_error(), None);
+            assert_eq!(store.status().documents, 1);
+            assert_eq!(store.facets().vendors, vec!["Intel"]);
+        });
+
+        let search = store.read_with(cx, |store, cx| {
+            store.search(
+                SearchQuery {
+                    text: "encrypted".into(),
+                    limit: 5,
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        let hits = search.await.expect("search");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].kind, SourceKind::Pdf);
+        assert_eq!(hits[0].citation(), "`test-manual` rev. 001 §12.11.1 (p. 2)");
+
+        let render = store.read_with(cx, |store, cx| store.render("test-manual", 1, 200, cx));
+        let page = render.await.expect("render");
+        assert_eq!(page.width, 200);
+    }
 }
