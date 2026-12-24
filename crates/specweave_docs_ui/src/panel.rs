@@ -1,0 +1,572 @@
+use std::{sync::Arc, time::Duration};
+
+use editor::{Editor, EditorEvent};
+use fs::Fs;
+use gpui::{
+    Action, App, AsyncWindowContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Pixels, Render, SharedString, Subscription, Task, WeakEntity, Window,
+};
+use settings::Settings as _;
+use specweave_docs::{HIGHLIGHT_END, HIGHLIGHT_START, SearchHit, SearchQuery, SourceKind};
+use ui::{
+    Button, ContextMenu, DropdownMenu, HighlightedLabel, IconButton, IconName, Label, LabelSize,
+    Tooltip, prelude::*,
+};
+use util::ResultExt as _;
+use workspace::{
+    Workspace,
+    dock::{DockPosition, Panel, PanelEvent},
+};
+
+use crate::{
+    CancelIndexing, DocsSettings, DocsStore, IndexingState, Reindex, SetLibrary, ToggleFocus,
+    reader,
+};
+
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
+const RESULT_LIMIT: usize = 50;
+
+pub struct DocsPanel {
+    workspace: WeakEntity<Workspace>,
+    fs: Arc<dyn Fs>,
+    focus_handle: FocusHandle,
+    query_editor: Entity<Editor>,
+    store: Entity<DocsStore>,
+    filters: Filters,
+    results: Vec<SearchHit>,
+    search_error: Option<SharedString>,
+    show_problems: bool,
+    search: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    Vendor,
+    Set,
+    Kind,
+    Relevance,
+}
+
+impl Filter {
+    const ALL: [Filter; 4] = [Filter::Vendor, Filter::Set, Filter::Kind, Filter::Relevance];
+
+    fn name(self) -> &'static str {
+        match self {
+            Filter::Vendor => "Vendor",
+            Filter::Set => "Set",
+            Filter::Kind => "Kind",
+            Filter::Relevance => "Relevance",
+        }
+    }
+}
+
+#[derive(Default)]
+struct Filters {
+    vendor: Option<String>,
+    set: Option<String>,
+    kind: Option<String>,
+    relevance: Option<String>,
+}
+
+impl Filters {
+    fn get(&self, filter: Filter) -> &Option<String> {
+        match filter {
+            Filter::Vendor => &self.vendor,
+            Filter::Set => &self.set,
+            Filter::Kind => &self.kind,
+            Filter::Relevance => &self.relevance,
+        }
+    }
+
+    fn get_mut(&mut self, filter: Filter) -> &mut Option<String> {
+        match filter {
+            Filter::Vendor => &mut self.vendor,
+            Filter::Set => &mut self.set,
+            Filter::Kind => &mut self.kind,
+            Filter::Relevance => &mut self.relevance,
+        }
+    }
+}
+
+impl DocsPanel {
+    pub fn load(
+        workspace: WeakEntity<Workspace>,
+        cx: AsyncWindowContext,
+    ) -> Task<anyhow::Result<Entity<Self>>> {
+        cx.spawn(async move |cx| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                let fs = workspace.app_state().fs.clone();
+                let workspace = cx.weak_entity();
+                cx.new(|cx| Self::new(workspace, fs, window, cx))
+            })
+        })
+    }
+
+    fn new(
+        workspace: WeakEntity<Workspace>,
+        fs: Arc<dyn Fs>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let query_editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("Search the documentation…", window, cx);
+            editor
+        });
+        let store = DocsStore::global(cx);
+        let subscriptions = vec![
+            cx.subscribe_in(&query_editor, window, |panel, _, event, _, cx| {
+                if let EditorEvent::BufferEdited = event {
+                    panel.schedule_search(cx);
+                }
+            }),
+            cx.observe(&store, |panel, _, cx| {
+                panel.schedule_search(cx);
+                cx.notify();
+            }),
+        ];
+        Self {
+            workspace,
+            fs,
+            focus_handle: cx.focus_handle(),
+            query_editor,
+            store,
+            filters: Filters::default(),
+            results: Vec::new(),
+            search_error: None,
+            show_problems: false,
+            search: Task::ready(()),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn schedule_search(&mut self, cx: &mut Context<Self>) {
+        let query = SearchQuery {
+            text: self.query_editor.read(cx).text(cx),
+            vendor: self.filters.vendor.clone(),
+            set: self.filters.set.clone(),
+            document_kind: self.filters.kind.clone(),
+            relevance: self.filters.relevance.clone(),
+            limit: RESULT_LIMIT,
+        };
+        if query.text.trim().is_empty() {
+            self.results.clear();
+            self.search_error = None;
+            self.search = Task::ready(());
+            cx.notify();
+            return;
+        }
+        self.search = cx.spawn(async move |panel, cx| {
+            cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+            let Ok(search) = panel.update(cx, |panel, cx| panel.store.read(cx).search(query, cx))
+            else {
+                return;
+            };
+            let result = search.await;
+            panel
+                .update(cx, |panel, cx| {
+                    match result {
+                        Ok(results) => {
+                            panel.results = results;
+                            panel.search_error = None;
+                        }
+                        Err(error) => panel.search_error = Some(format!("{error:#}").into()),
+                    }
+                    cx.notify();
+                })
+                .log_err();
+        });
+    }
+
+    fn set_filter(&mut self, filter: Filter, value: Option<String>, cx: &mut Context<Self>) {
+        *self.filters.get_mut(filter) = value;
+        self.schedule_search(cx);
+        cx.notify();
+    }
+
+    fn open_hit(&mut self, hit: &SearchHit, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        match hit.kind {
+            SourceKind::Pdf => {
+                workspace.update(cx, |workspace, cx| {
+                    reader::open(workspace, hit.key.clone(), hit.page, window, cx);
+                });
+            }
+            SourceKind::Markdown => {
+                let Some(path) = self.store.read(cx).source_path(&hit.key) else {
+                    return;
+                };
+                reader::open_markdown(workspace, path, hit.section.clone(), window, cx);
+            }
+        }
+    }
+
+    fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let store = self.store.read(cx);
+        let mut lines = v_flex().gap_1();
+
+        if store.library_root().is_none() {
+            return lines
+                .child(Label::new("No documentation library is configured.").color(Color::Muted))
+                .child(
+                    Button::new("choose-library", "Choose the torven-docs folder…").on_click(
+                        |_, window, cx| window.dispatch_action(SetLibrary.boxed_clone(), cx),
+                    ),
+                );
+        }
+
+        let status = store.status();
+        let mut summary = format!("{} documents, {} pages", status.documents, status.pages);
+        if let Some(mirror) = store.mirror() {
+            summary.push_str(&format!(
+                " · Torven {} ({})",
+                mirror.short_commit(),
+                mirror.date.get(..10).unwrap_or(&mirror.date)
+            ));
+        }
+        lines = lines.child(
+            Label::new(summary)
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+        );
+
+        match store.state() {
+            IndexingState::Idle => {}
+            IndexingState::Loading => {
+                lines = lines.child(Label::new("Opening the library…").size(LabelSize::Small));
+            }
+            IndexingState::Indexing(progress) => {
+                lines = lines.child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Label::new(format!(
+                                "Indexing {}/{} · {}",
+                                progress.done + 1,
+                                progress.total,
+                                progress.current
+                            ))
+                            .size(LabelSize::Small)
+                            .truncate(),
+                        )
+                        .child(
+                            IconButton::new("cancel-indexing", IconName::Close)
+                                .tooltip(Tooltip::text("Stop indexing"))
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(CancelIndexing.boxed_clone(), cx)
+                                }),
+                        ),
+                );
+            }
+        }
+
+        if let Some(error) = store.engine_error() {
+            lines = lines.child(
+                Label::new(format!(
+                    "PDFium is not available, PDFs cannot be indexed or shown: {error}"
+                ))
+                .size(LabelSize::Small)
+                .color(Color::Warning),
+            );
+        }
+        if let Some(error) = store.error() {
+            lines = lines.child(
+                Label::new(error.clone())
+                    .size(LabelSize::Small)
+                    .color(Color::Error),
+            );
+        }
+        if store.last_report().is_some_and(|report| report.cancelled) {
+            lines = lines.child(
+                Label::new("Indexing was stopped; the index is partial.")
+                    .size(LabelSize::Small)
+                    .color(Color::Warning),
+            );
+        }
+
+        let problems = status.problems.clone();
+        if !problems.is_empty() {
+            lines = lines.child(
+                Button::new(
+                    "toggle-problems",
+                    format!("{} documents not indexed", problems.len()),
+                )
+                .label_size(LabelSize::Small)
+                .color(Color::Warning)
+                .on_click(cx.listener(|panel, _, _, cx| {
+                    panel.show_problems = !panel.show_problems;
+                    cx.notify();
+                })),
+            );
+            if self.show_problems {
+                lines = lines.children(problems.into_iter().map(|(key, problem)| {
+                    Label::new(format!("{key}: {problem}"))
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                }));
+            }
+        }
+
+        lines.child(
+            h_flex().child(
+                Button::new("reindex", "Update index")
+                    .label_size(LabelSize::Small)
+                    .disabled(!matches!(store.state(), IndexingState::Idle))
+                    .on_click(|_, window, cx| window.dispatch_action(Reindex.boxed_clone(), cx)),
+            ),
+        )
+    }
+
+    fn render_filters(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let facets = self.store.read(cx).facets().clone();
+        let panel = cx.weak_entity();
+        h_flex()
+            .gap_1()
+            .flex_wrap()
+            .children(Filter::ALL.map(|filter| {
+                let values = match filter {
+                    Filter::Vendor => facets.vendors.clone(),
+                    Filter::Set => facets.sets.clone(),
+                    Filter::Kind => facets.document_kinds.clone(),
+                    Filter::Relevance => facets.relevances.clone(),
+                };
+                let selected = self.filters.get(filter).clone();
+                let label = selected
+                    .clone()
+                    .unwrap_or_else(|| filter.name().to_string());
+                let panel = panel.clone();
+                DropdownMenu::new(
+                    filter.name(),
+                    label,
+                    ContextMenu::build(window, cx, move |mut menu, _, _| {
+                        menu = menu.toggleable_entry(
+                            format!("Any {}", filter.name().to_lowercase()),
+                            selected.is_none(),
+                            IconPosition::End,
+                            None,
+                            {
+                                let panel = panel.clone();
+                                move |_, cx| {
+                                    panel
+                                        .update(cx, |panel, cx| panel.set_filter(filter, None, cx))
+                                        .ok();
+                                }
+                            },
+                        );
+                        for value in values {
+                            let is_selected = selected.as_deref() == Some(value.as_str());
+                            let panel = panel.clone();
+                            menu = menu.toggleable_entry(
+                                value.clone(),
+                                is_selected,
+                                IconPosition::End,
+                                None,
+                                move |_, cx| {
+                                    panel
+                                        .update(cx, |panel, cx| {
+                                            panel.set_filter(filter, Some(value.clone()), cx)
+                                        })
+                                        .ok();
+                                },
+                            );
+                        }
+                        menu
+                    }),
+                )
+                .trigger_size(ButtonSize::Compact)
+            }))
+    }
+
+    fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut list = v_flex()
+            .id("docs-results")
+            .flex_1()
+            .overflow_y_scroll()
+            .gap_2();
+        if let Some(error) = &self.search_error {
+            list = list.child(Label::new(error.clone()).color(Color::Error));
+        } else if self.results.is_empty() && !self.query_editor.read(cx).is_empty(cx) {
+            list = list.child(Label::new("No results").color(Color::Muted));
+        }
+        list.children(self.results.iter().enumerate().map(|(index, hit)| {
+            let (snippet, highlights) = highlighted_snippet(&hit.snippet);
+            let location = match (&hit.kind, &hit.section) {
+                (SourceKind::Pdf, Some(section)) => format!("p. {} · {section}", hit.page),
+                (SourceKind::Pdf, None) => format!("p. {}", hit.page),
+                (SourceKind::Markdown, Some(section)) => section.clone(),
+                (SourceKind::Markdown, None) => String::new(),
+            };
+            let citation = hit.citation();
+            let open_hit = hit.clone();
+            v_flex()
+                .id(("docs-result", index))
+                .p_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|style| style.bg(cx.theme().colors().element_hover))
+                .on_click(cx.listener(move |panel, _, window, cx| {
+                    panel.open_hit(&open_hit, window, cx);
+                }))
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            Label::new(format!("{} · rev. {}", hit.title, hit.revision))
+                                .size(LabelSize::Small)
+                                .truncate(),
+                        )
+                        .child(
+                            IconButton::new(("copy-citation", index), IconName::Copy)
+                                .icon_size(IconSize::Small)
+                                .tooltip(Tooltip::text("Copy citation"))
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        citation.clone(),
+                                    ));
+                                }),
+                        ),
+                )
+                .child(
+                    Label::new(location)
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted)
+                        .truncate(),
+                )
+                .child(
+                    HighlightedLabel::new(snippet, highlights)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+        }))
+    }
+}
+
+/// Removes the highlight markers of an FTS5 snippet and returns the byte positions of every
+/// highlighted character.
+fn highlighted_snippet(snippet: &str) -> (String, Vec<usize>) {
+    let mut text = String::with_capacity(snippet.len());
+    let mut highlights = Vec::new();
+    let mut highlighted = false;
+    for character in snippet.chars() {
+        match character {
+            HIGHLIGHT_START => highlighted = true,
+            HIGHLIGHT_END => highlighted = false,
+            '\n' | '\r' | '\t' => text.push(' '),
+            character => {
+                if highlighted {
+                    highlights.push(text.len());
+                }
+                text.push(character);
+            }
+        }
+    }
+    (text, highlights)
+}
+
+impl EventEmitter<PanelEvent> for DocsPanel {}
+
+impl Focusable for DocsPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for DocsPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .key_context("DocsPanel")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .p_2()
+            .gap_2()
+            .child(self.render_status(cx))
+            .child(
+                div()
+                    .px_1()
+                    .py_0p5()
+                    .border_1()
+                    .rounded_sm()
+                    .border_color(cx.theme().colors().border)
+                    .child(self.query_editor.clone()),
+            )
+            .child(self.render_filters(window, cx))
+            .child(self.render_results(cx))
+    }
+}
+
+impl Panel for DocsPanel {
+    fn persistent_name() -> &'static str {
+        "DocsPanel"
+    }
+
+    fn panel_key() -> &'static str {
+        "DocsPanel"
+    }
+
+    fn activation_focus_handle(&self, cx: &App) -> FocusHandle {
+        self.query_editor.focus_handle(cx)
+    }
+
+    fn position(&self, _window: &Window, cx: &App) -> DockPosition {
+        DocsSettings::get_global(cx).dock
+    }
+
+    fn position_is_valid(&self, _position: DockPosition) -> bool {
+        true
+    }
+
+    fn set_position(
+        &mut self,
+        position: DockPosition,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        settings::update_settings_file(self.fs.clone(), cx, move |settings, _| {
+            settings
+                .specweave
+                .get_or_insert_default()
+                .docs
+                .get_or_insert_default()
+                .dock = Some(position.into());
+        });
+    }
+
+    fn default_size(&self, _window: &Window, cx: &App) -> Pixels {
+        DocsSettings::get_global(cx).default_width
+    }
+
+    fn icon(&self, _window: &Window, cx: &App) -> Option<IconName> {
+        DocsSettings::get_global(cx)
+            .button
+            .then_some(IconName::Book)
+    }
+
+    fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
+        Some("Documentation")
+    }
+
+    fn toggle_action(&self) -> Box<dyn Action> {
+        Box::new(ToggleFocus)
+    }
+
+    fn activation_priority(&self) -> u32 {
+        8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snippet_markers_become_highlight_positions() {
+        let (text, highlights) = highlighted_snippet("a \u{2}bé\u{3}\nc");
+        assert_eq!(text, "a bé c");
+        assert_eq!(highlights, vec![2, 3]);
+    }
+}

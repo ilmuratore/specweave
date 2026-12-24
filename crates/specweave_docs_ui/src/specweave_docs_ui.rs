@@ -1,0 +1,97 @@
+//! The documentation panel and PDF reader of SpecWeave, on top of `specweave_docs`.
+
+mod panel;
+mod reader;
+mod store;
+
+use std::path::PathBuf;
+
+use gpui::{App, Pixels, actions};
+use settings::{IntoGpui as _, RegisterSetting, Settings};
+use workspace::{Workspace, dock::DockPosition};
+
+pub use panel::DocsPanel;
+pub use reader::DocsReader;
+pub use store::{DocsStore, IndexingState};
+
+actions!(
+    docs,
+    [
+        /// Toggles focus on the documentation panel.
+        ToggleFocus,
+        /// Updates the index of the documentation library.
+        Reindex,
+        /// Stops the update of the documentation index.
+        CancelIndexing,
+        /// Chooses the folder of the documentation library (a clone of torven-docs).
+        SetLibrary,
+        /// Copies the citation of the page shown in the PDF reader.
+        CopyCitation,
+        /// Shows the next page in the PDF reader.
+        NextPage,
+        /// Shows the previous page in the PDF reader.
+        PreviousPage,
+        /// Enlarges the page in the PDF reader.
+        ZoomIn,
+        /// Reduces the page in the PDF reader.
+        ZoomOut,
+    ]
+);
+
+#[derive(Clone, Debug, RegisterSetting)]
+pub struct DocsSettings {
+    pub library: Option<PathBuf>,
+    pub button: bool,
+    pub dock: DockPosition,
+    pub default_width: Pixels,
+}
+
+impl Settings for DocsSettings {
+    fn from_settings(content: &settings::SettingsContent) -> Self {
+        let docs = content
+            .specweave
+            .as_ref()
+            .and_then(|specweave| specweave.docs.as_ref())
+            .expect("default settings define specweave.docs");
+        Self {
+            library: docs
+                .library
+                .as_deref()
+                .map(str::trim)
+                .filter(|library| !library.is_empty())
+                .map(PathBuf::from),
+            button: docs
+                .button
+                .expect("default settings define specweave.docs.button"),
+            dock: docs
+                .dock
+                .expect("default settings define specweave.docs.dock")
+                .into(),
+            default_width: docs
+                .default_width
+                .expect("default settings define specweave.docs.default_width")
+                .into_gpui(),
+        }
+    }
+}
+
+pub fn init(cx: &mut App) {
+    store::init(cx);
+    reader::init(cx);
+    cx.observe_new(|workspace: &mut Workspace, _, _| {
+        workspace
+            .register_action(|workspace, _: &ToggleFocus, window, cx| {
+                workspace.toggle_panel_focus::<DocsPanel>(window, cx);
+            })
+            .register_action(|_, _: &Reindex, _, cx| {
+                DocsStore::global(cx).update(cx, |store, cx| store.reindex(cx));
+            })
+            .register_action(|_, _: &CancelIndexing, _, cx| {
+                DocsStore::global(cx).update(cx, |store, _| store.cancel());
+            })
+            .register_action(|workspace, _: &SetLibrary, _, cx| {
+                store::choose_library(workspace.app_state().fs.clone(), cx);
+            });
+    })
+    .detach();
+}

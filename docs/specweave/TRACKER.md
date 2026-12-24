@@ -63,7 +63,7 @@ Icone: sorgente `crates/zed/resources/app-icon.svg.in`; `script/generate-app-ico
 | `README.md` | README di SpecWeave; l'originale è in `docs/specweave/README-ZED.md` |
 | `.cargo/config.toml` | `ZED_UPDATE_EXPLANATION`: aggiornamenti di Zed bloccati |
 | `.gitignore` | Rimossa la voce di Flatpak |
-| `assets/settings/default.json` | Telemetria, aggiornamento automatico, accesso, collaborazione e previsioni ospitate disattivati |
+| `assets/settings/default.json` | Telemetria, aggiornamento automatico, accesso, collaborazione e previsioni ospitate disattivati; predefiniti di `specweave.docs` |
 | `assets/images/zed_logo.svg`, `assets/icons/ai_zed.svg` | Marchio di SpecWeave al posto di quello di Zed |
 | `crates/auto_update/src/auto_update.rs` | Server remoto dal pacchetto, nessun download; nomi dell'asset e della cartella Linux; titolo del messaggio sugli aggiornamenti; test del predefinito. `test_auto_update_downloads` sostituito da `test_auto_update_never_checks_for_releases` (con `auto_update` attivo nessuna richiesta al server delle release) e rimosso l'aggancio di test `InstallOverride`, che serviva solo al test sostituito |
 | `crates/auto_update_helper/src/*.rs` | Nomi dei file installati e dei pacchetti Appx |
@@ -76,11 +76,16 @@ Icone: sorgente `crates/zed/resources/app-icon.svg.in`; `script/generate-app-ico
 | `crates/settings/src/settings_store.rs` | `test_settings_store_basic`: valori di `auto_update` invertiti per il nuovo predefinito, stesso significato del test |
 | `crates/settings/src/settings_file.rs` | `test_settings()`: provider delle edit prediction `"zed"` solo nei test, perché le suite di Zed sono scritte per quel predefinito (con `"none"` i test di `edit_prediction` restano in attesa senza fine) |
 | `crates/workspace/src/welcome.rs`, `crates/onboarding/src/{onboarding,basics_page}.rs` | Titolo e sottotitolo di benvenuto e onboarding; le opzioni di telemetria e crash report dicono che i dati vanno a Zed Industries |
+| `Cargo.toml` | Crate `specweave_docs` e `specweave_docs_ui`, dipendenza `pdfium-render` |
+| `crates/settings_content/src/settings_content.rs`, `crates/settings/src/vscode_import.rs` | Sezione `specweave` delle impostazioni (`specweave.docs`) |
+| `crates/zed/src/main.rs`, `crates/zed/src/zed.rs` | Inizializzazione di `specweave_docs_ui` e `specweave_docs_agent`, pannello Docs nel dock |
+| `crates/agent/src/thread.rs` | `register_additional_tools`: aggancio con cui crate esterni aggiungono strumenti all'agente |
+| `crates/settings_content/src/agent.rs`, `assets/settings/default.json` | Strumenti `docs_search` e `docs_read_page` nello schema e nei profili "write" e "ask" |
 | `crates/util/src/util.rs` | Percorso della CLI installata; messaggio sull'esecuzione come root |
 | `crates/windows_resources/src/windows_resources.rs` | Nome del prodotto e copyright nelle risorse Windows |
 | `crates/zed/Cargo.toml` | Eseguibile `specweave`; rimossi i metadati di `cargo bundle` (macOS) |
 | `crates/zed/src/main.rs` | Nome del comando e del binario per i crash report |
-| `crates/zed/src/zed.rs`, `crates/zed/src/zed/app_menus.rs` | Menu e finestra "About"; nel menu Help i collegamenti a Zed sostituiti dal repository di SpecWeave |
+| `crates/zed/src/zed.rs`, `crates/zed/src/zed/app_menus.rs` | Menu e finestra "About"; nel menu Help i collegamenti a Zed sostituiti dal repository di SpecWeave; voce "Documentation Panel" nel menu View |
 | `crates/zed/resources/` | Icone, file `.desktop`, installer `zed.iss`, `zed.sh`, `license.txt`; rimossi i file di macOS, Flatpak e Snap |
 | `script/bundle-linux`, `script/bundle-windows.ps1`, `script/install.sh`, `script/install-linux`, `script/uninstall.sh` | Riscritti per SpecWeave: in un merge da upstream si tiene la versione di SpecWeave |
 | `script/` | Rimossi `bundle-mac`, `bundle-freebsd`, `flatpak/`, `snap-*`, `verify-macos-document-icon`, `generate-terms-rtf`, `terms/`; aggiunto `generate-app-icons` |
