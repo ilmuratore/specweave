@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Downloads PDFium, used by the documentation engine, into target/pdfium/ for
+# `cargo run` and the tests. The version must match the pdfium-render feature
+# in Cargo.toml (pdfium_7543).
+
+set -euo pipefail
+
+version="7543"
+case "$(uname -m)" in
+    x86_64) package="pdfium-linux-x64.tgz"; sha256="9329a3c4b19b3c8d0a93af5440f44be84e4bd879a204e47b1a7a160e96809da4" ;;
+    *) echo "No pinned PDFium package for $(uname -m)" >&2; exit 1 ;;
+esac
+
+cd "$(dirname "$0")/.."
+destination="${1:-target/pdfium}"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+curl -fsSL -o "$work/$package" "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F${version}/${package}"
+echo "${sha256}  $work/$package" | sha256sum --check --quiet
+tar -xzf "$work/$package" -C "$work" lib/libpdfium.so LICENSE licenses
+rm -rf "$destination"
+mkdir -p "$destination/licenses"
+cp "$work/lib/libpdfium.so" "$destination/"
+cp "$work/LICENSE" "$destination/licenses/pdfium-binaries.txt"
+cp "$work"/licenses/* "$destination/licenses/"
+echo "PDFium chromium/${version} in ${destination}"

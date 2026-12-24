@@ -1,0 +1,744 @@
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
+
+use anyhow::{Context as _, Result, bail};
+use sqlez::connection::Connection;
+
+use crate::{
+    library::{FileProblem, Library, Source, SourceKind, sha256_hex, verify_file},
+    markdown,
+    pdf::{Bookmark, PdfEngine},
+};
+
+const MIGRATION_DOMAIN: &str = "specweave_docs";
+const MIGRATIONS: &[&str] = &[r#"
+    CREATE TABLE documents (
+        key TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        vendor TEXT,
+        set_name TEXT,
+        document_kind TEXT,
+        relevance TEXT,
+        pages INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE pages (
+        id INTEGER PRIMARY KEY,
+        document TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        section TEXT,
+        body TEXT NOT NULL,
+        UNIQUE (document, number)
+    ) STRICT;
+    CREATE TABLE bookmarks (
+        document TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        page INTEGER NOT NULL,
+        level INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        PRIMARY KEY (document, position)
+    ) STRICT;
+    CREATE TABLE problems (
+        key TEXT PRIMARY KEY,
+        problem TEXT NOT NULL
+    ) STRICT;
+    CREATE VIRTUAL TABLE pages_fts USING fts5(
+        body,
+        section,
+        content = 'pages',
+        content_rowid = 'id',
+        tokenize = 'unicode61 remove_diacritics 2'
+    );
+    CREATE TRIGGER pages_after_insert AFTER INSERT ON pages BEGIN
+        INSERT INTO pages_fts (rowid, body, section) VALUES (new.id, new.body, new.section);
+    END;
+    CREATE TRIGGER pages_after_delete AFTER DELETE ON pages BEGIN
+        INSERT INTO pages_fts (pages_fts, rowid, body, section)
+        VALUES ('delete', old.id, old.body, old.section);
+    END;
+"#];
+
+/// Highlighted terms in [`SearchHit::snippet`] are wrapped in these characters.
+pub const HIGHLIGHT_START: char = '\u{2}';
+pub const HIGHLIGHT_END: char = '\u{3}';
+const SNIPPET_TOKENS: i32 = 24;
+
+/// The searchable index of a library, stored in SQLite with FTS5.
+pub struct Index {
+    connection: Connection,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchQuery {
+    pub text: String,
+    pub vendor: Option<String>,
+    pub set: Option<String>,
+    pub document_kind: Option<String>,
+    pub relevance: Option<String>,
+    pub limit: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHit {
+    pub key: String,
+    pub kind: SourceKind,
+    pub title: String,
+    pub revision: String,
+    pub page: u32,
+    pub section: Option<String>,
+    pub snippet: String,
+}
+
+impl SearchHit {
+    pub fn citation(&self) -> String {
+        citation(
+            self.kind,
+            &self.key,
+            &self.revision,
+            self.section.as_deref(),
+            self.page,
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexedDocument {
+    pub key: String,
+    pub kind: SourceKind,
+    pub title: String,
+    pub revision: String,
+    pub pages: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexedPage {
+    pub number: u32,
+    pub section: Option<String>,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateProgress {
+    pub done: usize,
+    pub total: usize,
+    pub current: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdateReport {
+    pub indexed: usize,
+    pub unchanged: usize,
+    pub removed: usize,
+    pub problems: usize,
+    pub cancelled: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IndexStatus {
+    pub documents: usize,
+    pub pages: usize,
+    /// Documents that could not be indexed in the last update, with the reason.
+    pub problems: Vec<(String, String)>,
+}
+
+impl Index {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        let uri = path
+            .to_str()
+            .with_context(|| format!("{} is not valid UTF-8", path.display()))?;
+        let connection = Connection::open_file(uri);
+        // `open_file` falls back to an in-memory database when the file cannot be opened.
+        if !connection.persistent() {
+            bail!("cannot open the documentation index {}", path.display());
+        }
+        Self::migrate(connection)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        Self::migrate(Connection::open_memory(None))
+    }
+
+    fn migrate(connection: Connection) -> Result<Self> {
+        connection.migrate(MIGRATION_DOMAIN, MIGRATIONS, &mut |_, _, _| false)?;
+        Ok(Self { connection })
+    }
+
+    /// Brings the index in line with `library`: indexes new and changed documents and removes
+    /// documents no longer in the library. Each document is committed on its own, so an
+    /// interrupted update keeps the documents already indexed.
+    pub fn update(
+        &self,
+        library: &Library,
+        engine: Option<&PdfEngine>,
+        cancelled: &dyn Fn() -> bool,
+        progress: &mut dyn FnMut(UpdateProgress),
+    ) -> Result<UpdateReport> {
+        let indexed = self.indexed_versions()?;
+        let sources = library.sources();
+        let mut report = UpdateReport::default();
+
+        let keys: HashSet<&str> = sources.iter().map(|source| source.key.as_str()).collect();
+        for key in indexed.keys().filter(|key| !keys.contains(key.as_str())) {
+            self.connection
+                .with_savepoint("remove_document", || self.remove_document(key))?;
+            report.removed += 1;
+        }
+        let problem_keys = self
+            .connection
+            .select::<String>("SELECT key FROM problems")?()?;
+        for key in problem_keys
+            .iter()
+            .filter(|key| !keys.contains(key.as_str()))
+        {
+            self.set_problem(key, None)?;
+        }
+
+        for (done, source) in sources.iter().enumerate() {
+            if cancelled() {
+                report.cancelled = true;
+                break;
+            }
+            progress(UpdateProgress {
+                done,
+                total: sources.len(),
+                current: source.key.clone(),
+            });
+            match self.update_source(source, indexed.get(&source.key), engine, cancelled)? {
+                SourceOutcome::Indexed => report.indexed += 1,
+                SourceOutcome::Unchanged => report.unchanged += 1,
+                SourceOutcome::Problem => report.problems += 1,
+                SourceOutcome::Cancelled => {
+                    report.cancelled = true;
+                    break;
+                }
+            }
+        }
+        Ok(report)
+    }
+
+    fn update_source(
+        &self,
+        source: &Source,
+        indexed: Option<&IndexedVersion>,
+        engine: Option<&PdfEngine>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<SourceOutcome> {
+        let content = match source.kind {
+            SourceKind::Pdf => match verify_file(source)? {
+                Ok(sha256) => SourceContent::Pdf { sha256 },
+                Err(problem) => {
+                    // An index built from the catalog revision stays valid while the file is
+                    // unavailable; one built from different content does not.
+                    self.connection.with_savepoint("file_problem", || {
+                        if matches!(problem, FileProblem::Sha256Mismatch { .. })
+                            && indexed.is_some()
+                        {
+                            self.remove_document(&source.key)?;
+                        }
+                        self.set_problem(&source.key, Some(&problem.to_string()))
+                    })?;
+                    return Ok(SourceOutcome::Problem);
+                }
+            },
+            SourceKind::Markdown => {
+                let text = std::fs::read_to_string(&source.path)
+                    .with_context(|| format!("reading {}", source.path.display()))?;
+                SourceContent::Markdown {
+                    sha256: sha256_hex(text.as_bytes()),
+                    text,
+                }
+            }
+        };
+
+        let unchanged = indexed.is_some_and(|indexed| {
+            indexed.sha256 == content.sha256() && indexed.revision == source.revision
+        });
+        if unchanged {
+            self.set_problem(&source.key, None)?;
+            return Ok(SourceOutcome::Unchanged);
+        }
+
+        let extracted = match content {
+            SourceContent::Pdf { sha256 } => {
+                let Some(engine) = engine else {
+                    self.set_problem(&source.key, Some("PDFium is not available"))?;
+                    return Ok(SourceOutcome::Problem);
+                };
+                let pdf = match engine.extract(&source.path, cancelled) {
+                    Ok(Some(pdf)) => pdf,
+                    Ok(None) => return Ok(SourceOutcome::Cancelled),
+                    Err(error) => {
+                        self.set_problem(&source.key, Some(&format!("{error:#}")))?;
+                        return Ok(SourceOutcome::Problem);
+                    }
+                };
+                let sections = page_sections(pdf.pages.len(), &pdf.bookmarks);
+                ExtractedDocument {
+                    title: source.title.clone(),
+                    sha256,
+                    pages: pdf.pages.into_iter().zip(sections).collect(),
+                    bookmarks: pdf.bookmarks,
+                }
+            }
+            SourceContent::Markdown { sha256, text } => {
+                let document = markdown::parse(&text);
+                ExtractedDocument {
+                    title: document.title.unwrap_or_else(|| source.title.clone()),
+                    sha256,
+                    pages: document
+                        .sections
+                        .into_iter()
+                        .map(|section| (section.text, section.heading))
+                        .collect(),
+                    bookmarks: Vec::new(),
+                }
+            }
+        };
+
+        self.connection.with_savepoint("index_document", || {
+            self.remove_document(&source.key)?;
+            self.insert_document(source, &extracted)?;
+            self.set_problem(&source.key, None)
+        })?;
+        Ok(SourceOutcome::Indexed)
+    }
+
+    fn insert_document(&self, source: &Source, document: &ExtractedDocument) -> Result<()> {
+        let pages = u32::try_from(document.pages.len()).context("too many pages")?;
+        self.connection.exec_bound::<(
+            &str,
+            &str,
+            &str,
+            &str,
+            &str,
+            Option<&str>,
+            Option<&str>,
+            Option<&str>,
+            Option<&str>,
+            u32,
+        )>(
+            "INSERT INTO documents (key, kind, title, revision, sha256, vendor, set_name, document_kind, relevance, pages)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )?((
+            &source.key,
+            source.kind.as_str(),
+            &document.title,
+            &source.revision,
+            &document.sha256,
+            source.vendor.as_deref(),
+            source.set.as_deref(),
+            source.document_kind.as_deref(),
+            source.relevance.as_deref(),
+            pages,
+        ))?;
+
+        let mut insert_page = self
+            .connection
+            .exec_bound::<(&str, u32, Option<&str>, &str)>(
+                "INSERT INTO pages (document, number, section, body) VALUES (?, ?, ?, ?)",
+            )?;
+        for (number, (text, section)) in (1..).zip(&document.pages) {
+            insert_page((&source.key, number, section.as_deref(), text))?;
+        }
+
+        let mut insert_bookmark = self.connection.exec_bound::<(&str, u32, u32, u16, &str)>(
+            "INSERT INTO bookmarks (document, position, page, level, title) VALUES (?, ?, ?, ?, ?)",
+        )?;
+        for (position, bookmark) in (0..).zip(&document.bookmarks) {
+            insert_bookmark((
+                &source.key,
+                position,
+                bookmark.page,
+                bookmark.level,
+                &bookmark.title,
+            ))?;
+        }
+        Ok(())
+    }
+
+    fn remove_document(&self, key: &str) -> Result<()> {
+        for statement in [
+            "DELETE FROM pages WHERE document = ?",
+            "DELETE FROM bookmarks WHERE document = ?",
+            "DELETE FROM documents WHERE key = ?",
+            "DELETE FROM problems WHERE key = ?",
+        ] {
+            self.connection.exec_bound::<&str>(statement)?(key)?;
+        }
+        Ok(())
+    }
+
+    fn set_problem(&self, key: &str, problem: Option<&str>) -> Result<()> {
+        match problem {
+            Some(problem) => self.connection.exec_bound::<(&str, &str)>(
+                "INSERT INTO problems (key, problem) VALUES (?, ?)
+                 ON CONFLICT (key) DO UPDATE SET problem = excluded.problem",
+            )?((key, problem)),
+            None => self
+                .connection
+                .exec_bound::<&str>("DELETE FROM problems WHERE key = ?")?(key),
+        }
+    }
+
+    fn indexed_versions(&self) -> Result<HashMap<String, IndexedVersion>> {
+        let rows = self
+            .connection
+            .select::<(String, String, String)>("SELECT key, sha256, revision FROM documents")?(
+        )?;
+        Ok(rows
+            .into_iter()
+            .map(|(key, sha256, revision)| (key, IndexedVersion { sha256, revision }))
+            .collect())
+    }
+
+    pub fn status(&self) -> Result<IndexStatus> {
+        let documents = self
+            .connection
+            .select_row::<usize>("SELECT count(*) FROM documents")?()?
+        .unwrap_or(0);
+        let pages = self
+            .connection
+            .select_row::<usize>("SELECT count(*) FROM pages")?()?
+        .unwrap_or(0);
+        let problems = self
+            .connection
+            .select::<(String, String)>("SELECT key, problem FROM problems ORDER BY key")?(
+        )?;
+        Ok(IndexStatus {
+            documents,
+            pages,
+            problems,
+        })
+    }
+
+    pub fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>> {
+        let Some(fts_query) = fts_query(&query.text) else {
+            return Ok(Vec::new());
+        };
+        let limit = u32::try_from(query.limit).unwrap_or(u32::MAX);
+        let rows = self.connection.select_bound::<(
+            &str,
+            Option<&str>,
+            Option<&str>,
+            Option<&str>,
+            Option<&str>,
+            u32,
+        ), (String, String, String, String, u32, Option<String>, String)>(
+            &format!(
+                "SELECT d.key, d.kind, d.title, d.revision, p.number, p.section,
+                    snippet(pages_fts, 0, char({start}), char({end}), '…', {SNIPPET_TOKENS})
+             FROM pages_fts
+             JOIN pages p ON p.id = pages_fts.rowid
+             JOIN documents d ON d.key = p.document
+             WHERE pages_fts MATCH ?1
+               AND (?2 IS NULL OR d.vendor = ?2)
+               AND (?3 IS NULL OR d.set_name = ?3)
+               AND (?4 IS NULL OR d.document_kind = ?4)
+               AND (?5 IS NULL OR d.relevance = ?5)
+             ORDER BY bm25(pages_fts)
+             LIMIT ?6",
+                start = HIGHLIGHT_START as u32,
+                end = HIGHLIGHT_END as u32,
+            ),
+        )?((
+            &fts_query,
+            query.vendor.as_deref(),
+            query.set.as_deref(),
+            query.document_kind.as_deref(),
+            query.relevance.as_deref(),
+            limit,
+        ))?;
+        rows.into_iter()
+            .map(|(key, kind, title, revision, page, section, snippet)| {
+                Ok(SearchHit {
+                    kind: parse_kind(&kind)?,
+                    key,
+                    title,
+                    revision,
+                    page,
+                    section,
+                    snippet,
+                })
+            })
+            .collect()
+    }
+
+    pub fn document(&self, key: &str) -> Result<Option<IndexedDocument>> {
+        let row = self
+            .connection
+            .select_row_bound::<&str, (String, String, String, String, u32)>(
+                "SELECT key, kind, title, revision, pages FROM documents WHERE key = ?",
+            )?(key)?;
+        row.map(|(key, kind, title, revision, pages)| {
+            Ok(IndexedDocument {
+                kind: parse_kind(&kind)?,
+                key,
+                title,
+                revision,
+                pages,
+            })
+        })
+        .transpose()
+    }
+
+    pub fn page(&self, key: &str, number: u32) -> Result<Option<IndexedPage>> {
+        let row = self
+            .connection
+            .select_row_bound::<(&str, u32), (Option<String>, String)>(
+                "SELECT section, body FROM pages WHERE document = ? AND number = ?",
+            )?((key, number))?;
+        Ok(row.map(|(section, text)| IndexedPage {
+            number,
+            section,
+            text,
+        }))
+    }
+
+    pub fn bookmarks(&self, key: &str) -> Result<Vec<Bookmark>> {
+        let rows = self.connection.select_bound::<&str, (String, u32, u16)>(
+            "SELECT title, page, level FROM bookmarks WHERE document = ? ORDER BY position",
+        )?(key)?;
+        Ok(rows
+            .into_iter()
+            .map(|(title, page, level)| Bookmark { title, page, level })
+            .collect())
+    }
+}
+
+struct IndexedVersion {
+    sha256: String,
+    revision: String,
+}
+
+enum SourceContent {
+    Pdf { sha256: String },
+    Markdown { sha256: String, text: String },
+}
+
+impl SourceContent {
+    fn sha256(&self) -> &str {
+        match self {
+            SourceContent::Pdf { sha256 } | SourceContent::Markdown { sha256, .. } => sha256,
+        }
+    }
+}
+
+struct ExtractedDocument {
+    title: String,
+    sha256: String,
+    /// Text and section heading of each page, or of each Markdown section.
+    pages: Vec<(String, Option<String>)>,
+    bookmarks: Vec<Bookmark>,
+}
+
+enum SourceOutcome {
+    Indexed,
+    Unchanged,
+    Problem,
+    Cancelled,
+}
+
+fn parse_kind(kind: &str) -> Result<SourceKind> {
+    match kind {
+        "pdf" => Ok(SourceKind::Pdf),
+        "markdown" => Ok(SourceKind::Markdown),
+        other => bail!("unknown document kind {other:?} in the index"),
+    }
+}
+
+/// The section of each page: the last bookmark, in outline order, that starts on or before it.
+fn page_sections(page_count: usize, bookmarks: &[Bookmark]) -> Vec<Option<String>> {
+    let mut starts: Vec<(u32, usize)> = bookmarks
+        .iter()
+        .enumerate()
+        .map(|(position, bookmark)| (bookmark.page, position))
+        .collect();
+    starts.sort_unstable();
+    let mut starts = starts.into_iter().peekable();
+    let mut current = None;
+    (1..=page_count)
+        .map(|page| {
+            while let Some(&(start, position)) = starts.peek() {
+                if start as usize > page {
+                    break;
+                }
+                current = bookmarks
+                    .get(position)
+                    .map(|bookmark| bookmark.title.clone());
+                starts.next();
+            }
+            current.clone()
+        })
+        .collect()
+}
+
+/// Converts what the user types into an FTS5 query: words, "quoted phrases" and `prefix*`
+/// terms, all required. FTS5 operators typed by the user are matched as plain text.
+pub fn fts_query(input: &str) -> Option<String> {
+    let mut terms = Vec::new();
+    let mut rest = input;
+    while let Some(start) = rest.find(|character: char| !character.is_whitespace()) {
+        rest = &rest[start..];
+        let (term, prefix, remaining) = if let Some(after_quote) = rest.strip_prefix('"') {
+            match after_quote.find('"') {
+                Some(end) => (&after_quote[..end], false, &after_quote[end + 1..]),
+                None => (after_quote, false, ""),
+            }
+        } else {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            let word = &rest[..end];
+            match word.strip_suffix('*') {
+                Some(stem) => (stem, true, &rest[end..]),
+                None => (word, false, &rest[end..]),
+            }
+        };
+        rest = remaining;
+        let term = term.trim();
+        if term.is_empty() {
+            continue;
+        }
+        let quoted = format!("\"{}\"", term.replace('"', "\"\""));
+        terms.push(if prefix { format!("{quoted}*") } else { quoted });
+    }
+    (!terms.is_empty()).then(|| terms.join(" "))
+}
+
+/// The number at the start of a section title: `12.11.1` in "12.11.1 Microcode Update",
+/// `A.1` in "A.1 GUIDs". A title without such a number has none.
+fn section_number(title: &str) -> Option<&str> {
+    let (number, rest) = title.split_once(char::is_whitespace)?;
+    if rest.trim().is_empty() {
+        return None;
+    }
+    let mut parts = number.split('.');
+    let first = parts.next()?;
+    let first_is_letter = first.len() == 1
+        && first
+            .chars()
+            .all(|character| character.is_ascii_uppercase());
+    let first_is_number =
+        !first.is_empty() && first.chars().all(|character| character.is_ascii_digit());
+    let rest_are_numbers = parts
+        .clone()
+        .all(|part| !part.is_empty() && part.chars().all(|character| character.is_ascii_digit()));
+    let has_more_parts = parts.next().is_some();
+    ((first_is_number || (first_is_letter && has_more_parts)) && rest_are_numbers).then_some(number)
+}
+
+/// A citation in the format of Torven's GOVERNANCE, for example
+/// `` `intel-sdm-vol3a` rev. 093 §12.11.1 (p. 400) ``.
+pub fn citation(
+    kind: SourceKind,
+    key: &str,
+    revision: &str,
+    section: Option<&str>,
+    page: u32,
+) -> String {
+    match kind {
+        SourceKind::Pdf => match section.and_then(section_number) {
+            Some(number) => format!("`{key}` rev. {revision} §{number} (p. {page})"),
+            None => format!("`{key}` rev. {revision} (p. {page})"),
+        },
+        SourceKind::Markdown => match section {
+            Some(section) => format!("`{key}` §{section} (torven {revision})"),
+            None => format!("`{key}` (torven {revision})"),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn user_input_becomes_a_safe_fts_query() {
+        assert_eq!(
+            fts_query("microcode update").as_deref(),
+            Some(r#""microcode" "update""#)
+        );
+        assert_eq!(
+            fts_query(r#""signature table" micro* NEAR(x)"#).as_deref(),
+            Some(r#""signature table" "micro"* "NEAR(x)""#)
+        );
+        assert_eq!(fts_query(r#"say "hi"#).as_deref(), Some(r#""say" "hi""#));
+        assert_eq!(fts_query(r#"a"b"#).as_deref(), Some(r#""a""b""#));
+        assert_eq!(fts_query("   * \"\" "), None);
+    }
+
+    #[test]
+    fn citations_follow_the_governance_format() {
+        assert_eq!(
+            citation(
+                SourceKind::Pdf,
+                "intel-sdm-vol3a",
+                "093",
+                Some("12.11.1 Microcode Update"),
+                400
+            ),
+            "`intel-sdm-vol3a` rev. 093 §12.11.1 (p. 400)"
+        );
+        assert_eq!(
+            citation(SourceKind::Pdf, "uefi", "2.11", Some("A.1 GUIDs"), 10),
+            "`uefi` rev. 2.11 §A.1 (p. 10)"
+        );
+        assert_eq!(
+            citation(SourceKind::Pdf, "uefi", "2.11", Some("Preface"), 3),
+            "`uefi` rev. 2.11 (p. 3)"
+        );
+        assert_eq!(
+            citation(
+                SourceKind::Markdown,
+                "docs/adr/ADR-9101.md",
+                "b751f91",
+                Some("Decisione"),
+                2
+            ),
+            "`docs/adr/ADR-9101.md` §Decisione (torven b751f91)"
+        );
+    }
+
+    #[test]
+    fn section_numbers_are_recognised() {
+        assert_eq!(section_number("12.11.1 Microcode Update"), Some("12.11.1"));
+        assert_eq!(section_number("3 Overview"), Some("3"));
+        assert_eq!(section_number("A.1 GUIDs"), Some("A.1"));
+        assert_eq!(section_number("A Note"), None);
+        assert_eq!(section_number("Preface"), None);
+        assert_eq!(section_number("12.11.1"), None);
+        assert_eq!(section_number("12..1 Broken"), None);
+        assert_eq!(section_number("2026 Release Notes"), Some("2026"));
+    }
+
+    #[test]
+    fn pages_take_the_last_bookmark_that_starts_before_them() {
+        let bookmark = |title: &str, page, level| Bookmark {
+            title: title.into(),
+            page,
+            level,
+        };
+        let bookmarks = [
+            bookmark("1 Introduction", 1, 1),
+            bookmark("12 Processor Management", 2, 1),
+            bookmark("12.11.1 Microcode Update", 2, 2),
+            bookmark("Index", 9, 1),
+        ];
+        assert_eq!(
+            page_sections(3, &bookmarks),
+            vec![
+                Some("1 Introduction".into()),
+                Some("12.11.1 Microcode Update".into()),
+                Some("12.11.1 Microcode Update".into()),
+            ]
+        );
+        assert_eq!(page_sections(2, &[]), vec![None, None]);
+    }
+}

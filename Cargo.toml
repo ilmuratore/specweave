@@ -191,6 +191,7 @@ members = [
     "crates/snippet",
     "crates/snippet_provider",
     "crates/snippets_ui",
+    "crates/specweave_docs",
     "crates/sqlez",
     "crates/sqlez_macros",
     "crates/streaming_diff",
@@ -453,6 +454,7 @@ sidebar = { path = "crates/sidebar" }
 snippet = { path = "crates/snippet" }
 snippet_provider = { path = "crates/snippet_provider" }
 snippets_ui = { path = "crates/snippets_ui" }
+specweave_docs = { path = "crates/specweave_docs" }
 sqlez = { path = "crates/sqlez" }
 sqlez_macros = { path = "crates/sqlez_macros" }
 streaming_diff = { path = "crates/streaming_diff" }
@@ -726,6 +728,7 @@ pet-virtualenv = { git = "https://github.com/microsoft/python-environment-tools.
 piper = "0.2"
 plist = "1.3"
 postage = { version = "0.5", default-features = false }
+pdfium-render = { version = "0.8.37", default-features = false, features = ["pdfium_7543", "sync"] }
 pretty_assertions = { version = "1.3.0", features = ["unstable"] }
 proc-macro2 = "1.0.93"
 profiling = "1"
