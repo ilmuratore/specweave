@@ -31,6 +31,8 @@ Passi 2 e 2b (motore documenti):
 - lettore PDF integrato e citazione in un clic nel formato di GOVERNANCE di Torven, per esempio `intel-sdm-vol3a` rev. 093 §12.11.1 (p. 400);
 - strumenti `docs_search` e `docs_read_page` per l'agente integrato e, tramite il server MCP `specweave-docs`, per Claude Agent e Codex, che così cercano e citano la biblioteca invece di cercare su internet.
 
+Le regole di lavoro su Torven per gli agenti (fonti, citazioni, ruoli, regole del progetto e Git) sono nel prompt `torven`: comando con la barra negli agenti che supportano i prompt MCP, oppure `docs: copy agent prompt` per incollarlo.
+
 Per usarlo: comando `docs: set library` (o impostazione `specweave.docs.library`) con il percorso del clone di `torven-docs`; la prima indicizzazione richiede circa due minuti, poi è incrementale.
 
 Il piano completo e le decisioni sono in [ARCHITETTURA](docs/specweave/ARCHITETTURA.md) e [TRACKER](docs/specweave/TRACKER.md).

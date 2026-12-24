@@ -9,8 +9,10 @@ const SERVER_NAME: &str = "specweave-docs";
 /// Protocol versions this server speaks, newest first.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const INSTRUCTIONS: &str = "Documentation library of Torven: vendor manuals and specifications \
-and Torven's own documentation. Search it with docs_search and read pages with docs_read_page \
-instead of searching the web, and quote the citations they return.";
+and Torven's own documentation. Search it with docs_search instead of searching the web. Search \
+results are snippets: before stating values, offsets, bits or sequences, read the whole page with \
+docs_read_page, and the next page when a table or section continues. Quote the citations of the \
+pages you read. The prompt `torven` holds the full working rules of the project.";
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -35,6 +37,11 @@ struct CallParams {
     name: String,
     #[serde(default)]
     arguments: Value,
+}
+
+#[derive(Deserialize)]
+struct GetPromptParams {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -90,6 +97,24 @@ impl Server {
             "initialize" => Ok(initialize_result(&params)),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tool_definitions() })),
+            "prompts/list" => Ok(json!({ "prompts": [{
+                "name": tools::AGENT_PROMPT_NAME,
+                "description": tools::AGENT_PROMPT_DESCRIPTION,
+            }] })),
+            "prompts/get" => {
+                let params: GetPromptParams = serde_json::from_value(params)
+                    .map_err(|error| (INVALID_PARAMS, error.to_string()))?;
+                if params.name != tools::AGENT_PROMPT_NAME {
+                    return Err((INVALID_PARAMS, format!("unknown prompt: {}", params.name)));
+                }
+                Ok(json!({
+                    "description": tools::AGENT_PROMPT_DESCRIPTION,
+                    "messages": [{
+                        "role": "user",
+                        "content": { "type": "text", "text": tools::AGENT_PROMPT },
+                    }],
+                }))
+            }
             "tools/call" => {
                 let params: CallParams = serde_json::from_value(params)
                     .map_err(|error| (INVALID_PARAMS, error.to_string()))?;
@@ -147,7 +172,10 @@ fn initialize_result(params: &Value) -> Value {
         .unwrap_or(PROTOCOL_VERSIONS[0]);
     json!({
         "protocolVersion": version,
-        "capabilities": { "tools": { "listChanged": false } },
+        "capabilities": {
+            "tools": { "listChanged": false },
+            "prompts": { "listChanged": false },
+        },
         "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
         "instructions": INSTRUCTIONS,
     })
@@ -266,6 +294,7 @@ mod tests {
         assert_eq!(response["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(response["result"]["serverInfo"]["name"], "specweave-docs");
         assert!(response["result"]["capabilities"]["tools"].is_object());
+        assert!(response["result"]["capabilities"]["prompts"].is_object());
 
         let newer = request(
             &server,
@@ -324,6 +353,28 @@ mod tests {
                 false
             )
         );
+    }
+
+    #[test]
+    fn offers_the_torven_prompt() {
+        let (_directory, server) = server();
+        let list = request(
+            &server,
+            json!({ "jsonrpc": "2.0", "id": 20, "method": "prompts/list" }),
+        );
+        assert_eq!(list["result"]["prompts"][0]["name"], "torven");
+        let prompt = request(
+            &server,
+            json!({ "jsonrpc": "2.0", "id": 21, "method": "prompts/get", "params": { "name": "torven" } }),
+        );
+        let message = &prompt["result"]["messages"][0];
+        assert_eq!(message["role"], "user");
+        assert_eq!(message["content"]["text"], tools::AGENT_PROMPT);
+        let unknown = request(
+            &server,
+            json!({ "jsonrpc": "2.0", "id": 22, "method": "prompts/get", "params": { "name": "other" } }),
+        );
+        assert_eq!(unknown["error"]["code"], INVALID_PARAMS);
     }
 
     #[test]

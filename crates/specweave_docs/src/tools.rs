@@ -13,14 +13,23 @@ pub const READ_PAGE_TOOL_NAME: &str = "docs_read_page";
 pub const SEARCH_TOOL_DESCRIPTION: &str = "Searches the documentation library of Torven: vendor \
 manuals and specifications (Intel, AMD, UEFI, ACPI, PCI, USB, VirtIO, TCG, Khronos and others) \
 and Torven's own documentation (ADRs, designs, trackers). Use it instead of searching the web for \
-hardware and specification details.\n\nEvery result has a citation such as `intel-sdm-vol3a` rev. \
-093 §12.11.1 (p. 400). Quote these citations when you rely on a document, and read the page with \
-`docs_read_page` before stating details from it. Words are all required; use \"double quotes\" for \
-exact phrases and a trailing `*` for prefixes.";
+hardware and specification details.\n\nThe results are short snippets, not enough to rely on: \
+before stating values, offsets, bits, sequences or conditions, read each page you use with \
+`docs_read_page`, and the following page too when a table or section continues. Quote the \
+citation of every page you read, such as `intel-sdm-vol3a` rev. 093 §12.11.1 (p. 400). Words are \
+all required; use \"double quotes\" for exact phrases and a trailing `*` for prefixes.";
 
 pub const READ_PAGE_TOOL_DESCRIPTION: &str = "Reads one page of a PDF of the documentation \
 library, or one section of a document of Torven, as found by `docs_search`. Returns the text \
-exactly as indexed, with its citation.";
+exactly as indexed, with its citation. When a table or section continues past the end of the \
+page, read the next page as well.";
+
+/// The working prompt for agents on Torven, offered as the MCP prompt [`AGENT_PROMPT_NAME`] and
+/// by the `docs: copy agent prompt` action.
+pub const AGENT_PROMPT: &str = include_str!("agent_prompt.md");
+pub const AGENT_PROMPT_NAME: &str = "torven";
+pub const AGENT_PROMPT_DESCRIPTION: &str =
+    "Rules for working on Torven: sources, citations, roles, project rules and Git";
 
 pub const DEFAULT_SEARCH_RESULTS: u32 = 10;
 pub const MAX_SEARCH_RESULTS: u32 = 30;
