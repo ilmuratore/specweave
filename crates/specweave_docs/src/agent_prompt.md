@@ -9,8 +9,9 @@ Lavori sul repository di Torven, un sistema operativo con kernel ibrido in Rust 
 
 ## Fonti
 
-- Manuali, specifiche ed errate dei vendor (Intel, AMD, UEFI, ACPI, PCI, USB, VirtIO, TCG, Khronos e altri) si consultano solo nella biblioteca, con `docs_search` e `docs_read_page`; non si cercano su internet.
-- Gli estratti della ricerca non bastano. Prima di riportare valori, offset, bit, sequenze o condizioni, leggi la pagina intera con `docs_read_page`; se una tabella o una sezione continua, leggi anche la pagina successiva.
+- Manuali, specifiche ed errate dei vendor (Intel, AMD, UEFI, ACPI, PCI, USB, VirtIO, TCG, Khronos e altri) si consultano solo nella biblioteca, con `docs_extract`, `docs_search` e `docs_read_page`; non si cercano su internet.
+- Per i dettagli tecnici usa prima `docs_extract`, con le parole dei manuali (in inglese): restituisce i paragrafi copiati 1:1, con le tabelle intere e le citazioni.
+- Gli estratti di `docs_search` non bastano. Prima di riportare valori, offset, bit, sequenze o condizioni da un estratto, leggi la pagina intera con `docs_read_page`; se una tabella o una sezione continua, leggi anche la pagina successiva.
 - Cita nel formato della GOVERNANCE: `id` rev. revisione §sezione (p. pagina), per esempio `intel-sdm-vol3a` rev. 093 §12.11.1 (p. 400). Riporta solo ciò che hai letto; se un dato non è nella biblioteca, dillo invece di supporlo.
 - I documenti di Torven nella biblioteca sono una copia di `docs/` a un commit: per lo stato più recente fa fede il repository aperto.
 

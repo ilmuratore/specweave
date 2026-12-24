@@ -19,11 +19,32 @@ Ogni lotto è utilizzabile da solo, con la sua PR e la sua prova su Windows.
 
 ### 3a — Indice per paragrafo e `docs_extract`, senza modelli
 
-- Estrazione con le posizioni: righe dai segmenti, blocchi dagli spazi verticali e dai rientri; righe di tabella intere (prima colonna più continuazioni), con la didascalia della tabella ("Table 12-7. …") collegata alle sue righe; intestazioni e piè di pagina ripetuti esclusi.
+- Estrazione con le posizioni: righe dai caratteri, blocchi dagli spazi verticali e dai rientri; righe di tabella intere (prima colonna più continuazioni), con la didascalia della tabella ("Table 12-7. …") collegata alle sue righe; intestazioni e piè di pagina ripetuti esclusi.
 - Ogni paragrafo: documento, pagina, posizione, sezione, tipo (prosa, riga di tabella, titolo, nota), testo esatto, e se prosegue sulla pagina successiva.
 - Markdown di Torven: un paragrafo per blocco (paragrafo, elemento di elenco, riga di tabella, blocco di codice).
 - Strumento `docs_extract(question, limit)`: ricerca FTS5 sui paragrafi, poi per ogni paragrafo scelto aggiunge la didascalia della sua tabella e la continuazione sulla pagina seguente. Restituisce i paragrafi raggruppati per documento e pagina, ognuno con la citazione.
 - Stima: circa 1,2 milioni di paragrafi; la reindicizzazione completa sale da 131 s a qualche minuto.
+
+#### 3a come realizzato
+
+Fatto su Linux, misurato sulla biblioteca reale (287 documenti, 78.050 pagine): 1.025.000 paragrafi circa, reindicizzazione completa in 210 s (131 s prima), indice da 254 a 714 MB, risposte di `docs_extract` fra 12 e 211 ms.
+
+Scelte di realizzazione, entro il progetto approvato:
+
+- **Righe dai caratteri, non dai segmenti.** Il testo dei segmenti di PDFium ripete un carattere al bordo fra due segmenti ("model, l, and stepping" invece di "model, and stepping") e costa quattro volte il testo della pagina. Le righe si costruiscono dai singoli caratteri (codice Unicode e riquadro), fra le interruzioni di riga di PDFium e nel suo ordine di lettura: il testo coincide con quello di `docs_read_page`, e le pagine su due colonne non si mescolano.
+- **Parola spezzata a fine riga.** PDFium restituisce `U+0002` al posto di un trattino seguito da a capo. Nei paragrafi la parola si ricompone ("microcode"); nel testo delle pagine diventa trattino e a capo, come stampato. Così sparisce anche un difetto precedente: lo stesso carattere evidenziava i termini negli estratti di `docs_search`, che su 11.122 pagine mostravano `**` spuri.
+- **Interlinea.** È il passo più piccolo, fra righe distanti almeno un'altezza di riga: una pagina di righe di tabella su una riga sola ha pochi passi di riga, e un passo tipico sarebbe lo spazio fra le righe.
+- **Celle con più paragrafi.** Un paragrafo che inizia nella colonna dove proseguono le righe sopra, a destra di dove iniziano, è il paragrafo successivo della stessa cella e resta con la sua riga di tabella, separato da un a capo.
+- **Intestazioni e piè di pagina:** righe dei margini ripetute, cifre a parte, su almeno 3 pagine; le intestazioni di capitolo si ripetono solo nel loro capitolo.
+- **Indici e sommari esclusi:** le voci con i puntini di guida ("Figure 17-9. CPPC_ENABLE . . . 704") non entrano fra i paragrafi.
+- **Titoli:** numero puntato ("12.11.1", "A.1"), maiuscola dopo il numero, spazio sopra; così "63 1 0" (bit di una figura) e "1.5 V supply" restano testo.
+- **Contesto nella ricerca:** ogni paragrafo si cerca insieme al titolo della sua sezione e alla didascalia della sua tabella, con peso 0,5 contro 1 per il suo testo; il testo restituito resta solo il suo. Senza, una riga come "Header Version 0 4" non contiene le parole della domanda.
+- **Citazione per sezione:** i passi si dividono per pagina e per sezione e citano il titolo sotto cui stanno; prima la citazione era l'ultimo segnalibro che inizia sulla pagina, quindi §17.6.4 per un paragrafo di §17.6.3.1.
+- **Domanda:** basta una qualsiasi delle parole, senza le parole vuote (articoli, preposizioni) in inglese e in italiano, ordinate per pertinenza BM25.
+
+**Da approvare (oltre il progetto):** quando la domanda trova la didascalia di una tabella, o almeno due sue righe, `docs_extract` restituisce la tabella intera, fino al titolo o alla tabella successiva, con le continuazioni "(Contd.)" sulle pagine seguenti, al massimo 80 paragrafi. È la regola che porta tutti i dieci campi della tabella 12-7 dell'SDM in una sola risposta.
+
+Limiti noti: le etichette delle figure ("CPU", "BIOS") restano paragrafi; la prosa che segue una tabella senza un nuovo titolo o una nuova didascalia rientra nella tabella intera; una domanda in italiano trova i manuali in inglese solo con le parole tecniche comuni, come i nomi dei registri, ed è il compito del lotto 3c.
 
 ### 3b — Reranker locale con llama.cpp
 

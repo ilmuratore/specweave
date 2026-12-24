@@ -12,6 +12,8 @@ pub struct MarkdownDocument {
 pub struct MarkdownSection {
     pub heading: Option<String>,
     pub text: String,
+    /// The paragraphs, list items, table rows and code blocks of the section, in order.
+    pub blocks: Vec<String>,
 }
 
 pub fn parse(source: &str) -> MarkdownDocument {
@@ -20,7 +22,9 @@ pub fn parse(source: &str) -> MarkdownDocument {
     let mut sections = vec![MarkdownSection {
         heading: None,
         text: String::new(),
+        blocks: Vec::new(),
     }];
+    let mut block = String::new();
     let mut heading: Option<(HeadingLevel, String)> = None;
     let mut in_metadata = false;
 
@@ -39,21 +43,40 @@ pub fn parse(source: &str) -> MarkdownDocument {
                     sections.push(MarkdownSection {
                         heading: Some(text),
                         text: String::new(),
+                        blocks: Vec::new(),
                     });
                 }
             }
             Event::Text(text) | Event::Code(text) => match &mut heading {
                 Some((_, heading_text)) => heading_text.push_str(&text),
-                None => push_text(&mut sections, &text),
+                None => {
+                    push_text(&mut sections, &text);
+                    block.push_str(&text);
+                }
             },
             Event::SoftBreak | Event::HardBreak => match &mut heading {
                 Some((_, heading_text)) => heading_text.push(' '),
-                None => push_text(&mut sections, "\n"),
+                None => {
+                    push_text(&mut sections, "\n");
+                    block.push(' ');
+                }
             },
-            Event::End(TagEnd::Paragraph | TagEnd::Item | TagEnd::TableRow | TagEnd::CodeBlock) => {
-                push_text(&mut sections, "\n")
+            // A nested list starts inside the text of its parent item.
+            Event::Start(Tag::Item) => finish_block(&mut sections, &mut block),
+            Event::End(
+                TagEnd::Paragraph
+                | TagEnd::Item
+                | TagEnd::TableHead
+                | TagEnd::TableRow
+                | TagEnd::CodeBlock,
+            ) => {
+                push_text(&mut sections, "\n");
+                finish_block(&mut sections, &mut block);
             }
-            Event::End(TagEnd::TableCell) => push_text(&mut sections, "\t"),
+            Event::End(TagEnd::TableCell) => {
+                push_text(&mut sections, "\t");
+                block.push_str(" | ");
+            }
             _ => {}
         }
     }
@@ -63,6 +86,15 @@ pub fn parse(source: &str) -> MarkdownDocument {
     }
     sections.retain(|section| section.heading.is_some() || !section.text.is_empty());
     MarkdownDocument { title, sections }
+}
+
+fn finish_block(sections: &mut [MarkdownSection], block: &mut String) {
+    let text = block.trim();
+    let text = text.strip_suffix('|').unwrap_or(text).trim_end();
+    if let (false, Some(section)) = (text.is_empty(), sections.last_mut()) {
+        section.blocks.push(text.to_string());
+    }
+    block.clear();
 }
 
 fn push_text(sections: &mut [MarkdownSection], text: &str) {
@@ -88,10 +120,16 @@ mod tests {
                 MarkdownSection {
                     heading: Some("ADR-9101 Energia".into()),
                     text: "Introduzione.".into(),
+                    blocks: vec!["Introduzione.".into()],
                 },
                 MarkdownSection {
                     heading: Some("Decisione".into()),
                     text: "Usare HWP e CPPC.\npunto uno\npunto due".into(),
+                    blocks: vec![
+                        "Usare HWP e CPPC.".into(),
+                        "punto uno".into(),
+                        "punto due".into(),
+                    ],
                 },
             ]
         );
@@ -106,7 +144,26 @@ mod tests {
             vec![MarkdownSection {
                 heading: None,
                 text: "Testo senza titolo.".into(),
+                blocks: vec!["Testo senza titolo.".into()],
             }]
+        );
+    }
+
+    #[test]
+    fn blocks_keep_paragraphs_items_rows_and_code() {
+        let document = parse(
+            "## Tabella\n\nUna riga\nche continua.\n\n| ID | Valore |\n|---|---|\n| D1 | sì |\n\n- esterno\n  - interno\n\n```\nlet a = 1;\nlet b = 2;\n```\n",
+        );
+        assert_eq!(
+            document.sections[0].blocks,
+            vec![
+                "Una riga che continua.",
+                "ID | Valore",
+                "D1 | sì",
+                "esterno",
+                "interno",
+                "let a = 1;\nlet b = 2;",
+            ]
         );
     }
 }

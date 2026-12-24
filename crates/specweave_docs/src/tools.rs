@@ -5,15 +5,28 @@ use std::fmt::Write as _;
 
 use anyhow::{Result, anyhow};
 
-use crate::{HIGHLIGHT_END, HIGHLIGHT_START, Index, SearchQuery, SourceKind, citation};
+use crate::{
+    ExtractQuery, HIGHLIGHT_END, HIGHLIGHT_START, Index, SearchQuery, SourceKind, citation,
+};
 
 pub const SEARCH_TOOL_NAME: &str = "docs_search";
 pub const READ_PAGE_TOOL_NAME: &str = "docs_read_page";
+pub const EXTRACT_TOOL_NAME: &str = "docs_extract";
+
+pub const EXTRACT_TOOL_DESCRIPTION: &str = "Answers a technical question about hardware or \
+specifications with the paragraphs of the documentation library of Torven that match it best, \
+copied exactly as they appear in the manuals and in Torven's own documentation, each page with \
+its citation. Table rows come whole, with the caption of their table, and text that continues \
+across a page break comes with its continuation. Use it first for details such as fields, \
+offsets, bits, registers, sequences and conditions; ask in the words of the manuals (English) for \
+the best matches. Quote the citations of the passages you use; when the passages leave something \
+open, read the whole page with `docs_read_page`.";
 
 pub const SEARCH_TOOL_DESCRIPTION: &str = "Searches the documentation library of Torven: vendor \
 manuals and specifications (Intel, AMD, UEFI, ACPI, PCI, USB, VirtIO, TCG, Khronos and others) \
 and Torven's own documentation (ADRs, designs, trackers). Use it instead of searching the web for \
-hardware and specification details.\n\nThe results are short snippets, not enough to rely on: \
+hardware and specification details; for the paragraphs that answer a question, use \
+`docs_extract`.\n\nThe results are short snippets, not enough to rely on: \
 before stating values, offsets, bits, sequences or conditions, read each page you use with \
 `docs_read_page`, and the following page too when a table or section continues. Quote the \
 citation of every page you read, such as `intel-sdm-vol3a` rev. 093 §12.11.1 (p. 400). Words are \
@@ -30,6 +43,12 @@ pub const AGENT_PROMPT: &str = include_str!("agent_prompt.md");
 pub const AGENT_PROMPT_NAME: &str = "torven";
 pub const AGENT_PROMPT_DESCRIPTION: &str =
     "Rules for working on Torven: sources, citations, roles, project rules and Git";
+
+pub const DEFAULT_EXTRACT_PARAGRAPHS: u32 = 12;
+pub const MAX_EXTRACT_PARAGRAPHS: u32 = 40;
+/// Passages past this length are left out, whole, so that one answer does not fill the context
+/// window.
+pub const MAX_EXTRACT_CHARACTERS: usize = 24_000;
 
 pub const DEFAULT_SEARCH_RESULTS: u32 = 10;
 pub const MAX_SEARCH_RESULTS: u32 = 30;
@@ -68,6 +87,59 @@ pub fn search(
             hit.title,
             hit.key,
             plain_snippet(&hit.snippet)
+        )?;
+    }
+    Ok(output)
+}
+
+/// Runs `docs_extract`: the passages that answer `question`, one block per page with its
+/// citation and the paragraphs in reading order.
+pub fn extract(
+    index: &Index,
+    question: &str,
+    vendor: Option<String>,
+    limit: Option<u32>,
+) -> Result<String> {
+    let limit = limit
+        .unwrap_or(DEFAULT_EXTRACT_PARAGRAPHS)
+        .clamp(1, MAX_EXTRACT_PARAGRAPHS);
+    let passages = index.extract(&ExtractQuery {
+        text: question.to_string(),
+        vendor,
+        limit: usize::try_from(limit).unwrap_or(usize::MAX),
+    })?;
+    if passages.is_empty() {
+        return Ok(format!("No passages for “{question}”."));
+    }
+    let mut output = format!(
+        "Passages for “{question}”, copied exactly from the library; table captions and text \
+         continued across pages are included as context.\n"
+    );
+    let mut left_out = 0;
+    for passage in &passages {
+        let location = match passage.kind {
+            SourceKind::Pdf => format!("page {}", passage.page),
+            SourceKind::Markdown => format!("section {}", passage.page),
+        };
+        let mut block = format!(
+            "\n### {}\n{} — id `{}`, {location}\n",
+            passage.citation(),
+            passage.title,
+            passage.key
+        );
+        for paragraph in &passage.paragraphs {
+            write!(block, "\n{paragraph}\n")?;
+        }
+        if output.len() + block.len() > MAX_EXTRACT_CHARACTERS {
+            left_out += 1;
+        } else {
+            output.push_str(&block);
+        }
+    }
+    if left_out > 0 {
+        write!(
+            output,
+            "\n[{left_out} more passages left out for length; ask a narrower question]\n"
         )?;
     }
     Ok(output)

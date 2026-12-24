@@ -1342,6 +1342,7 @@
         "context_servers": {
           "specweave-docs": {
             "tools": {
+              "docs_extract": false,
               "docs_read_page": false,
               "docs_search": false,
             },
@@ -1355,6 +1356,7 @@
           "create_thread": true,
           "delete_path": true,
           "diagnostics": true,
+          "docs_extract": true,
           "docs_read_page": true,
           "docs_search": true,
           "edit_file": true,
@@ -1384,6 +1386,7 @@
           "ask_user": false,
           "create_thread": true,
           "diagnostics": true,
+          "docs_extract": true,
           "docs_read_page": true,
           "docs_search": true,
           "fetch": true,

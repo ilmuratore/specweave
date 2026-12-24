@@ -635,6 +635,7 @@ fn agent_profile_tools_schema(_: &mut schemars::SchemaGenerator) -> schemars::Sc
         "create_thread",
         "delete_path",
         "diagnostics",
+        "docs_extract",
         "docs_read_page",
         "docs_search",
         "edit_file",

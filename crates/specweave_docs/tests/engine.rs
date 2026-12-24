@@ -470,3 +470,63 @@ fn agent_tools_return_citations_and_exact_text() {
         "`test-manual` has 3 pages; page 9 does not exist"
     );
 }
+
+#[test]
+fn extracts_whole_tables_and_text_continued_across_pages() {
+    let library = TestLibrary::new();
+    library.write(
+        "vendor/table.pdf",
+        &std::fs::read(format!("{FIXTURES}/table.pdf")).expect("fixture"),
+    );
+    library.write_catalog(&["manual", "plain", "table"]);
+    let index = Index::open_in_memory().expect("index");
+    library.update(&index, Some(engine()));
+
+    // The caption matches: the table comes whole, through its continuation on page 2, with
+    // the running header left out and each passage cited under its own section.
+    let table =
+        tools::extract(&index, "update header fields", Some("AMD".into()), None).expect("extract");
+    assert_eq!(
+        table,
+        "Passages for “update header fields”, copied exactly from the library; table captions \
+         and text continued across pages are included as context.\n\
+         \n### `test-table` rev. 001 §9.1.1 (p. 1)\nTest table — id `test-table`, page 1\n\
+         \n9.1.1 Update Header\n\
+         \nThe header is 48 bytes and is followed by the update data.\n\
+         \nTable 9-1. Update Header Fields\n\
+         \nHeader Version 0 4 Version of the header.\n\
+         \nUpdate Revision 4 4 Revision of the update.\n\
+         \n### `test-table` rev. 001 §9.1.1 (p. 2)\nTest table — id `test-table`, page 2\n\
+         \nTable 9-1. Update Header Fields (Contd.)\n\
+         \nDate 8 4 Date of the update.\n\
+         \nChecksum 12 4 Checksum of the update.\n\
+         \n### `test-table` rev. 001 §9.1.2 (p. 2)\nTest table — id `test-table`, page 2\n\
+         \nThe loader writes the address of the update data to the\n\
+         \n### `test-table` rev. 001 §9.1.2 (p. 3)\nTest table — id `test-table`, page 3\n\
+         \ntrigger register and reads back the revision.\n"
+    );
+
+    // A paragraph that does not end on its page comes with its continuation.
+    let continued = tools::extract(&index, "loader writes address", None, None).expect("extract");
+    assert_eq!(
+        continued,
+        "Passages for “loader writes address”, copied exactly from the library; table captions \
+         and text continued across pages are included as context.\n\
+         \n### `test-table` rev. 001 §9.1.2 (p. 2)\nTest table — id `test-table`, page 2\n\
+         \nThe loader writes the address of the update data to the\n\
+         \n### `test-table` rev. 001 §9.1.2 (p. 3)\nTest table — id `test-table`, page 3\n\
+         \ntrigger register and reads back the revision.\n"
+    );
+
+    // Documents of Torven give one paragraph per block.
+    let markdown = tools::extract(&index, "HWP frequenze", None, None).expect("extract");
+    assert!(markdown.ends_with(
+        "\n### `docs/adr/ADR-9101.md` §Decisione (torven b751f91)\n\
+         ADR-9101 Energia — id `docs/adr/ADR-9101.md`, section 2\n\
+         \nUsare HWP e CPPC per le frequenze.\n"
+    ));
+    assert_eq!(
+        tools::extract(&index, "the of", None, None).expect("extract"),
+        "No passages for “the of”."
+    );
+}

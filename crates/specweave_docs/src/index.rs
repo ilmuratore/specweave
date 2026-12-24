@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
 };
 
@@ -9,11 +9,13 @@ use sqlez::connection::Connection;
 use crate::{
     library::{FileProblem, Library, Source, SourceKind, sha256_hex, verify_file},
     markdown,
+    paragraphs::{Paragraph, ParagraphKind, document_paragraphs},
     pdf::{Bookmark, PdfEngine},
 };
 
 const MIGRATION_DOMAIN: &str = "specweave_docs";
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
     CREATE TABLE documents (
         key TEXT PRIMARY KEY,
         kind TEXT NOT NULL,
@@ -60,12 +62,50 @@ const MIGRATIONS: &[&str] = &[r#"
         INSERT INTO pages_fts (pages_fts, rowid, body, section)
         VALUES ('delete', old.id, old.body, old.section);
     END;
-"#];
+"#,
+    r#"
+    CREATE TABLE paragraphs (
+        id INTEGER PRIMARY KEY,
+        document TEXT NOT NULL,
+        page INTEGER NOT NULL,
+        position INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        continues INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        -- The section heading and table caption the paragraph falls under, searched with it.
+        context TEXT NOT NULL,
+        -- The heading of the section the paragraph is in, or the paragraph itself if it is one.
+        section TEXT,
+        UNIQUE (document, position)
+    ) STRICT;
+    CREATE VIRTUAL TABLE paragraphs_fts USING fts5(
+        body,
+        context,
+        content = 'paragraphs',
+        content_rowid = 'id',
+        tokenize = 'unicode61 remove_diacritics 2'
+    );
+    CREATE TRIGGER paragraphs_after_insert AFTER INSERT ON paragraphs BEGIN
+        INSERT INTO paragraphs_fts (rowid, body, context) VALUES (new.id, new.body, new.context);
+    END;
+    CREATE TRIGGER paragraphs_after_delete AFTER DELETE ON paragraphs BEGIN
+        INSERT INTO paragraphs_fts (paragraphs_fts, rowid, body, context)
+        VALUES ('delete', old.id, old.body, old.context);
+    END;
+    -- Documents indexed before paragraphs existed are indexed again by the next update.
+    UPDATE documents SET sha256 = '';
+"#,
+];
 
 /// Highlighted terms in [`SearchHit::snippet`] are wrapped in these characters.
 pub const HIGHLIGHT_START: char = '\u{2}';
 pub const HIGHLIGHT_END: char = '\u{3}';
 const SNIPPET_TOKENS: i32 = 24;
+/// The weight in `docs_extract` of the heading and caption a paragraph falls under, against 1
+/// for its own text: they place a table row such as "Header Version 0 4" under its subject.
+const CONTEXT_WEIGHT: f64 = 0.5;
+/// The most paragraphs of one table that `docs_extract` returns whole.
+const MAX_TABLE_PARAGRAPHS: u32 = 80;
 
 /// The searchable index of a library, stored in SQLite with FTS5.
 pub struct Index {
@@ -94,6 +134,40 @@ pub struct SearchHit {
 }
 
 impl SearchHit {
+    pub fn citation(&self) -> String {
+        citation(
+            self.kind,
+            &self.key,
+            &self.revision,
+            self.section.as_deref(),
+            self.page,
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExtractQuery {
+    pub text: String,
+    pub vendor: Option<String>,
+    /// The most paragraphs to match; their context comes on top.
+    pub limit: usize,
+}
+
+/// Paragraphs of one page, or of one section of a Markdown document, in reading order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Passage {
+    pub key: String,
+    pub kind: SourceKind,
+    pub title: String,
+    pub revision: String,
+    pub page: u32,
+    pub section: Option<String>,
+    /// The matched paragraphs and their context: the caption of the table of a matched
+    /// paragraph, or the text it continues from or into on another page.
+    pub paragraphs: Vec<String>,
+}
+
+impl Passage {
     pub fn citation(&self) -> String {
         citation(
             self.kind,
@@ -290,23 +364,45 @@ impl Index {
                     }
                 };
                 let sections = page_sections(pdf.pages.len(), &pdf.bookmarks);
+                let paragraphs = (1..)
+                    .zip(document_paragraphs(&pdf.layouts))
+                    .flat_map(|(page, paragraphs)| {
+                        paragraphs
+                            .into_iter()
+                            .map(move |paragraph| (page, paragraph))
+                    })
+                    .collect();
                 ExtractedDocument {
                     title: source.title.clone(),
                     sha256,
                     pages: pdf.pages.into_iter().zip(sections).collect(),
+                    paragraphs,
                     bookmarks: pdf.bookmarks,
                 }
             }
             SourceContent::Markdown { sha256, text } => {
                 let document = markdown::parse(&text);
+                let mut paragraphs = Vec::new();
+                let mut pages = Vec::new();
+                for (page, section) in (1..).zip(document.sections) {
+                    let heading = section.heading.iter().map(|heading| Paragraph {
+                        kind: ParagraphKind::Heading,
+                        text: heading.clone(),
+                        continues: false,
+                    });
+                    let blocks = section.blocks.into_iter().map(|text| Paragraph {
+                        kind: ParagraphKind::Text,
+                        text,
+                        continues: false,
+                    });
+                    paragraphs.extend(heading.chain(blocks).map(|paragraph| (page, paragraph)));
+                    pages.push((section.text, section.heading));
+                }
                 ExtractedDocument {
                     title: document.title.unwrap_or_else(|| source.title.clone()),
                     sha256,
-                    pages: document
-                        .sections
-                        .into_iter()
-                        .map(|section| (section.text, section.heading))
-                        .collect(),
+                    pages,
+                    paragraphs,
                     bookmarks: Vec::new(),
                 }
             }
@@ -358,6 +454,43 @@ impl Index {
             insert_page((&source.key, number, section.as_deref(), text))?;
         }
 
+        let mut insert_paragraph = self
+            .connection
+            .exec_bound::<(&str, u32, u32, &str, bool, &str, &str, Option<&str>)>(
+                "INSERT INTO paragraphs (document, page, position, kind, continues, body, context, section)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )?;
+        let mut heading: Option<&str> = None;
+        let mut caption: Option<&str> = None;
+        for (position, (page, paragraph)) in (0..).zip(&document.paragraphs) {
+            let context = match paragraph.kind {
+                ParagraphKind::Heading => {
+                    heading = Some(&paragraph.text);
+                    caption = None;
+                    String::new()
+                }
+                ParagraphKind::Caption => heading.unwrap_or_default().to_string(),
+                ParagraphKind::Text => [heading, caption]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            };
+            insert_paragraph((
+                &source.key,
+                *page,
+                position,
+                paragraph.kind.as_str(),
+                paragraph.continues,
+                &paragraph.text,
+                &context,
+                heading,
+            ))?;
+            if paragraph.kind == ParagraphKind::Caption {
+                caption = Some(&paragraph.text);
+            }
+        }
+
         let mut insert_bookmark = self.connection.exec_bound::<(&str, u32, u32, u16, &str)>(
             "INSERT INTO bookmarks (document, position, page, level, title) VALUES (?, ?, ?, ?, ?)",
         )?;
@@ -376,6 +509,7 @@ impl Index {
     fn remove_document(&self, key: &str) -> Result<()> {
         for statement in [
             "DELETE FROM pages WHERE document = ?",
+            "DELETE FROM paragraphs WHERE document = ?",
             "DELETE FROM bookmarks WHERE document = ?",
             "DELETE FROM documents WHERE key = ?",
             "DELETE FROM problems WHERE key = ?",
@@ -494,6 +628,159 @@ impl Index {
             .collect()
     }
 
+    /// The paragraphs that best match any word of `query`, with the caption of their table and
+    /// the text they continue from or into on the next page. Passages are grouped by document,
+    /// best match first, and follow the page order within each document.
+    pub fn extract(&self, query: &ExtractQuery) -> Result<Vec<Passage>> {
+        let Some(fts_query) = fts_any_query(&query.text) else {
+            return Ok(Vec::new());
+        };
+        let limit = u32::try_from(query.limit).unwrap_or(u32::MAX);
+        let hits = self
+            .connection
+            .select_bound::<(&str, Option<&str>, u32), StoredParagraph>(&format!(
+                "SELECT p.document, p.position, p.page, p.kind, p.continues, p.body, p.section
+                     FROM paragraphs_fts
+                     JOIN paragraphs p ON p.id = paragraphs_fts.rowid
+                     JOIN documents d ON d.key = p.document
+                     WHERE paragraphs_fts MATCH ?1 AND (?2 IS NULL OR d.vendor = ?2)
+                     ORDER BY bm25(paragraphs_fts, 1.0, {CONTEXT_WEIGHT})
+                     LIMIT ?3"
+            ))?((&fts_query, query.vendor.as_deref(), limit))?;
+
+        let mut order: Vec<String> = Vec::new();
+        let mut chosen: HashMap<String, BTreeMap<u32, StoredParagraph>> = HashMap::new();
+        // Matches in each table, by its caption: a matched caption counts as two.
+        let mut tables: BTreeMap<(String, u32), (StoredParagraph, usize)> = BTreeMap::new();
+        for hit in hits {
+            let document = hit.0.clone();
+            if !chosen.contains_key(&document) {
+                order.push(document.clone());
+            }
+            let (caption, weight) = if hit.3 == ParagraphKind::Caption.as_str() {
+                (Some(hit.clone()), 2)
+            } else {
+                (self.table_caption(&hit)?, 1)
+            };
+            let paragraphs = chosen.entry(document).or_default();
+            if let Some(caption) = caption {
+                let key = (caption.0.clone(), caption.1);
+                paragraphs.insert(caption.1, caption.clone());
+                tables.entry(key).or_insert((caption, 0)).1 += weight;
+            }
+            for continued in self.continued_text(&hit)? {
+                paragraphs.insert(continued.1, continued);
+            }
+            paragraphs.insert(hit.1, hit);
+        }
+        for (caption, matches) in tables.into_values() {
+            if matches >= 2 {
+                let paragraphs = chosen.entry(caption.0.clone()).or_default();
+                for row in self.table(&caption)? {
+                    paragraphs.insert(row.1, row);
+                }
+            }
+        }
+
+        let mut passages = Vec::new();
+        for key in order {
+            let Some(document) = self.document(&key)? else {
+                continue;
+            };
+            let mut current: Option<Passage> = None;
+            for (_, _, page, _, _, text, section) in
+                chosen.remove(&key).unwrap_or_default().into_values()
+            {
+                // Paragraphs under a detected heading cite it; others cite the page's section.
+                let section = match section {
+                    Some(section) => Some(section),
+                    None => self.page(&key, page)?.and_then(|page| page.section),
+                };
+                if current
+                    .as_ref()
+                    .is_some_and(|passage| passage.page != page || passage.section != section)
+                {
+                    passages.extend(current.take());
+                }
+                let passage = match &mut current {
+                    Some(passage) => passage,
+                    None => current.insert(Passage {
+                        key: document.key.clone(),
+                        kind: document.kind,
+                        title: document.title.clone(),
+                        revision: document.revision.clone(),
+                        page,
+                        section,
+                        paragraphs: Vec::new(),
+                    }),
+                };
+                passage.paragraphs.push(text);
+            }
+            passages.extend(current);
+        }
+        Ok(passages)
+    }
+
+    /// The caption of the table a text paragraph belongs to: the last heading or caption
+    /// before it, if that is a caption on its page or the one before.
+    fn table_caption(&self, paragraph: &StoredParagraph) -> Result<Option<StoredParagraph>> {
+        let (document, position, page, kind, _, _, _) = paragraph;
+        if kind != ParagraphKind::Text.as_str() {
+            return Ok(None);
+        }
+        let caption = self
+            .connection
+            .select_row_bound::<(&str, u32), StoredParagraph>(
+                "SELECT document, position, page, kind, continues, body, section FROM paragraphs
+                 WHERE document = ? AND position < ? AND kind IN ('heading', 'caption')
+                 ORDER BY position DESC LIMIT 1",
+            )?((document, *position))?;
+        Ok(caption.filter(|caption| {
+            caption.3 == ParagraphKind::Caption.as_str() && caption.2 + 1 >= *page
+        }))
+    }
+
+    /// The paragraphs a paragraph continues from or into across a page break.
+    fn continued_text(&self, paragraph: &StoredParagraph) -> Result<Vec<StoredParagraph>> {
+        let (document, position, page, _, continues, _, _) = paragraph;
+        let at = |position: u32| {
+            self.connection
+                .select_row_bound::<(&str, u32), StoredParagraph>(
+                "SELECT document, position, page, kind, continues, body, section FROM paragraphs
+                     WHERE document = ? AND position = ?",
+            )?((document, position))
+        };
+        let mut continued = Vec::new();
+        if let Some(before) = position.checked_sub(1) {
+            continued.extend(at(before)?.filter(|before| before.4 && before.2 + 1 == *page));
+        }
+        if *continues {
+            continued.extend(at(position + 1)?.filter(|after| after.2 == page + 1));
+        }
+        Ok(continued)
+    }
+
+    /// The paragraphs of the table that `caption` opens, through the captions of its
+    /// continuations on the next pages ("Table 12-7. … (Contd.)"), up to the next heading or
+    /// other table.
+    fn table(&self, caption: &StoredParagraph) -> Result<Vec<StoredParagraph>> {
+        let label = caption_label(&caption.5);
+        let following = self
+            .connection
+            .select_bound::<(&str, u32, u32), StoredParagraph>(
+                "SELECT document, position, page, kind, continues, body, section FROM paragraphs
+                 WHERE document = ? AND position > ? ORDER BY position LIMIT ?",
+            )?((&caption.0, caption.1, MAX_TABLE_PARAGRAPHS))?;
+        Ok(following
+            .into_iter()
+            .take_while(|paragraph| {
+                paragraph.3 == ParagraphKind::Text.as_str()
+                    || (paragraph.3 == ParagraphKind::Caption.as_str()
+                        && caption_label(&paragraph.5) == label)
+            })
+            .collect())
+    }
+
     pub fn document(&self, key: &str) -> Result<Option<IndexedDocument>> {
         let row = self
             .connection
@@ -536,6 +823,14 @@ impl Index {
     }
 }
 
+/// "Table 12-7." in "Table 12-7. Microcode Update Field Definitions (Contd.)".
+fn caption_label(caption: &str) -> Vec<&str> {
+    caption.split_whitespace().take(2).collect()
+}
+
+/// Document, position, page, kind, continues, text and section of a stored paragraph.
+type StoredParagraph = (String, u32, u32, String, bool, String, Option<String>);
+
 struct IndexedVersion {
     sha256: String,
     revision: String,
@@ -559,6 +854,8 @@ struct ExtractedDocument {
     sha256: String,
     /// Text and section heading of each page, or of each Markdown section.
     pages: Vec<(String, Option<String>)>,
+    /// Each paragraph with its page, or the number of its Markdown section.
+    paragraphs: Vec<(u32, Paragraph)>,
     bookmarks: Vec<Bookmark>,
 }
 
@@ -606,6 +903,41 @@ fn page_sections(page_count: usize, bookmarks: &[Bookmark]) -> Vec<Option<String
 /// Converts what the user types into an FTS5 query: words, "quoted phrases" and `prefix*`
 /// terms, all required. FTS5 operators typed by the user are matched as plain text.
 pub fn fts_query(input: &str) -> Option<String> {
+    let terms = fts_terms(input);
+    (!terms.is_empty()).then(|| {
+        terms
+            .into_iter()
+            .map(|(term, _)| term)
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+}
+
+/// Words that say nothing about the subject of a question, in English and Italian.
+const STOP_WORDS: &[&str] = &[
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for", "from", "how",
+    "in", "is", "it", "of", "on", "or", "that", "the", "this", "to", "what", "when", "which",
+    "with", "che", "come", "con", "cosa", "da", "del", "della", "dei", "di", "e", "il", "in", "la",
+    "le", "lo", "per", "quali", "quale", "si", "su", "un", "una",
+];
+
+/// Like [`fts_query`], but any term may match and plain words that say nothing about the
+/// subject are left out: for questions, ranked by how well paragraphs match.
+fn fts_any_query(input: &str) -> Option<String> {
+    let terms: Vec<String> = fts_terms(input)
+        .into_iter()
+        .filter(|(_, word)| {
+            word.as_deref()
+                .is_none_or(|word| !STOP_WORDS.contains(&word.to_lowercase().as_str()))
+        })
+        .map(|(term, _)| term)
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" OR "))
+}
+
+/// The FTS5 terms of `input`, each with the plain word it came from (none for phrases and
+/// prefixes).
+fn fts_terms(input: &str) -> Vec<(String, Option<String>)> {
     let mut terms = Vec::new();
     let mut rest = input;
     while let Some(start) = rest.find(|character: char| !character.is_whitespace()) {
@@ -629,14 +961,19 @@ pub fn fts_query(input: &str) -> Option<String> {
             continue;
         }
         let quoted = format!("\"{}\"", term.replace('"', "\"\""));
-        terms.push(if prefix { format!("{quoted}*") } else { quoted });
+        let plain_word = (!prefix && !term.contains(char::is_whitespace)).then(|| term.to_string());
+        terms.push(if prefix {
+            (format!("{quoted}*"), None)
+        } else {
+            (quoted, plain_word)
+        });
     }
-    (!terms.is_empty()).then(|| terms.join(" "))
+    terms
 }
 
 /// The number at the start of a section title: `12.11.1` in "12.11.1 Microcode Update",
 /// `A.1` in "A.1 GUIDs". A title without such a number has none.
-fn section_number(title: &str) -> Option<&str> {
+pub(crate) fn section_number(title: &str) -> Option<&str> {
     let (number, rest) = title.split_once(char::is_whitespace)?;
     if rest.trim().is_empty() {
         return None;
