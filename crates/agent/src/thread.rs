@@ -35,8 +35,8 @@ use futures::{
 };
 use futures::{StreamExt, stream};
 use gpui::{
-    App, AppContext, AsyncApp, Context, Entity, EventEmitter, ReadGlobal as _, SharedString, Task,
-    WeakEntity,
+    App, AppContext, AsyncApp, Context, Entity, EventEmitter, Global, ReadGlobal as _,
+    SharedString, Task, WeakEntity,
 };
 use heck::ToSnakeCase as _;
 use language_model::{
@@ -2395,6 +2395,14 @@ impl Thread {
         // `Thread::enabled_tools`.
         self.add_tool(CreateThreadTool::new(environment.clone()));
         self.add_tool(ListAgentsAndModelsTool::new(environment));
+
+        let additional_tools = cx
+            .try_global::<AdditionalTools>()
+            .map(|tools| tools.0.clone())
+            .unwrap_or_default();
+        for add_tools in additional_tools {
+            add_tools(self, cx);
+        }
     }
 
     pub fn add_tool<T: AgentTool>(&mut self, tool: T) {
@@ -5661,6 +5669,22 @@ impl ToolInputSender {
             .unbounded_send(ToolInputPayload::InvalidJson { error_message })
             .ok();
     }
+}
+
+/// Tools that crates outside `agent` add to every thread with [`register_additional_tools`].
+#[derive(Default)]
+struct AdditionalTools(Vec<Rc<dyn Fn(&mut Thread, &mut Context<Thread>)>>);
+
+impl Global for AdditionalTools {}
+
+/// Adds tools to every thread created from now on, after the default tools.
+pub fn register_additional_tools(
+    cx: &mut App,
+    add_tools: impl Fn(&mut Thread, &mut Context<Thread>) + 'static,
+) {
+    cx.default_global::<AdditionalTools>()
+        .0
+        .push(Rc::new(add_tools));
 }
 
 pub trait AgentTool

@@ -120,6 +120,20 @@
     // The unit for image file sizes: "binary" (KiB, MiB) or decimal (KB, MB)
     "unit": "binary",
   },
+  // SpecWeave settings
+  "specweave": {
+    // The documentation library and its panel.
+    "docs": {
+      // The local clone of torven-docs to index and search, for example "E:\\torven-docs".
+      "library": null,
+      // Whether to show the documentation panel button in the status bar.
+      "button": true,
+      // Where to dock the documentation panel: "left", "right" or "bottom".
+      "dock": "right",
+      // Default width of the documentation panel in pixels.
+      "default_width": 360,
+    },
+  },
   // Markdown preview settings
   "markdown_preview": {
     // The default font size for the markdown preview. Falls back to the UI font size if unset.
@@ -1332,6 +1346,8 @@
           "create_thread": true,
           "delete_path": true,
           "diagnostics": true,
+          "docs_read_page": true,
+          "docs_search": true,
           "edit_file": true,
           "fetch": true,
           "find_path": true,
@@ -1359,6 +1375,8 @@
           "ask_user": false,
           "create_thread": true,
           "diagnostics": true,
+          "docs_read_page": true,
+          "docs_search": true,
           "fetch": true,
           "find_path": true,
           "find_references": true,

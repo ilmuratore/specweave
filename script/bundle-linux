@@ -119,6 +119,12 @@ mkdir -p "${app_dir}/lib"
 mapfile -t libs < <(find_libs | grep .)
 cp "${libs[@]}" "${app_dir}/lib"
 
+# PDFium, loaded at run time by the documentation engine from ../lib.
+script/download-pdfium "${temp_dir}/pdfium"
+cp "${temp_dir}/pdfium/libpdfium.so" "${app_dir}/lib/"
+mkdir -p "${app_dir}/licenses"
+cp -r "${temp_dir}/pdfium/licenses" "${app_dir}/licenses/pdfium"
+
 # The application id must match ReleaseChannel::app_id(), which the windowing
 # system uses to associate windows with this .desktop file and icon.
 case "$channel" in

@@ -1,0 +1,436 @@
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
+
+use pretty_assertions::assert_eq;
+use serde_json::json;
+use sha2::{Digest as _, Sha256};
+use specweave_docs::{
+    HIGHLIGHT_END, HIGHLIGHT_START, Index, Library, PdfEngine, SearchQuery, SourceKind,
+    UpdateReport,
+};
+use tempfile::TempDir;
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+const PDFIUM_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/pdfium");
+
+/// PDFium allows one instance per process: dropping an instance shuts the library down.
+static ENGINE: LazyLock<PdfEngine> = LazyLock::new(|| {
+    PdfEngine::load(&[PathBuf::from(PDFIUM_DIR)])
+        .expect("PDFium is required by these tests: run script/download-pdfium")
+});
+
+fn engine() -> &'static PdfEngine {
+    &ENGINE
+}
+
+fn sha256(path: &Path) -> String {
+    let bytes = std::fs::read(path).expect("reading fixture");
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+struct TestLibrary {
+    directory: TempDir,
+}
+
+impl TestLibrary {
+    fn new() -> Self {
+        let directory = TempDir::new().expect("temporary directory");
+        let library = Self { directory };
+        library.write(
+            "vendor/manual.pdf",
+            &std::fs::read(format!("{FIXTURES}/manual.pdf")).expect("fixture"),
+        );
+        library.write(
+            "vendor/plain.pdf",
+            &std::fs::read(format!("{FIXTURES}/plain.pdf")).expect("fixture"),
+        );
+        library.write_catalog(&["manual", "plain"]);
+        library.write(
+            "torven/SOURCE.json",
+            br#"{"repository": "ilmuratore/torven", "ref": "main", "commit": "b751f918c5aa94267231620208e5ab920bd3822c", "date": "2026-12-24T02:23:45+01:00"}"#,
+        );
+        library.write(
+            "torven/docs/adr/ADR-9101.md",
+            b"---\ncovers: [kernel]\n---\n# ADR-9101 Energia\n\nIntroduzione.\n\n## Decisione\n\nUsare HWP e CPPC per le frequenze.\n",
+        );
+        library.write(
+            "torven/docs/INDEX.md",
+            b"# Indice\n\nTutti i documenti di Torven.\n",
+        );
+        library.write("torven/docs/diagram.svg", b"<svg/>");
+        library
+    }
+
+    fn root(&self) -> &Path {
+        self.directory.path()
+    }
+
+    fn write(&self, relative: &str, content: &[u8]) {
+        let path = self.root().join(relative);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("creating directories");
+        std::fs::write(path, content).expect("writing file");
+    }
+
+    fn write_catalog(&self, names: &[&str]) {
+        let documents: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let path = format!("vendor/{name}.pdf");
+                json!({
+                    "id": format!("test-{name}"),
+                    "title": format!("Test {name}"),
+                    "revision": "001",
+                    "path": path,
+                    "sha256": sha256(&self.root().join(&path)),
+                    "vendor": if *name == "manual" { "Intel" } else { "AMD" },
+                    "set": "test",
+                    "kind": "architecture-manual",
+                    "relevance": "target",
+                })
+            })
+            .collect();
+        let catalog = json!({ "schema": 1, "name": "test", "documents": documents });
+        self.write("catalog.json", catalog.to_string().as_bytes());
+    }
+
+    fn update(&self, index: &Index, engine: Option<&PdfEngine>) -> UpdateReport {
+        let library = Library::load(self.root()).expect("loading library");
+        index
+            .update(&library, engine, &|| false, &mut |_| {})
+            .expect("updating index")
+    }
+}
+
+fn search(index: &Index, text: &str) -> Vec<(String, u32, String)> {
+    index
+        .search(&SearchQuery {
+            text: text.into(),
+            limit: 10,
+            ..Default::default()
+        })
+        .expect("searching")
+        .into_iter()
+        .map(|hit| {
+            let citation = hit.citation();
+            (hit.key, hit.page, citation)
+        })
+        .collect()
+}
+
+#[test]
+fn indexes_pdfs_and_mirrored_markdown_with_citations() {
+    let library = TestLibrary::new();
+    let index = Index::open_in_memory().expect("index");
+    let engine = engine();
+    assert_eq!(
+        library.update(&index, Some(engine)),
+        UpdateReport {
+            indexed: 4,
+            ..Default::default()
+        }
+    );
+
+    assert_eq!(
+        search(&index, "encrypted"),
+        vec![(
+            "test-manual".into(),
+            2,
+            "`test-manual` rev. 001 §12.11.1 (p. 2)".into()
+        )]
+    );
+    assert_eq!(
+        search(&index, "firma processore"),
+        vec![(
+            "test-manual".into(),
+            3,
+            "`test-manual` rev. 001 §12.11.1 (p. 3)".into()
+        )]
+    );
+    assert_eq!(
+        search(&index, "interrupt"),
+        vec![(
+            "test-plain".into(),
+            1,
+            "`test-plain` rev. 001 (p. 1)".into()
+        )]
+    );
+    assert_eq!(
+        search(&index, "CPPC frequenze"),
+        vec![(
+            "docs/adr/ADR-9101.md".into(),
+            2,
+            "`docs/adr/ADR-9101.md` §Decisione (torven b751f91)".into()
+        )]
+    );
+    assert!(
+        search(&index, "covers").is_empty(),
+        "front matter is not indexed"
+    );
+    assert!(
+        search(&index, "svg").is_empty(),
+        "only Markdown is indexed from the mirror"
+    );
+
+    let hits = index
+        .search(&SearchQuery {
+            text: "microcode".into(),
+            limit: 10,
+            ..Default::default()
+        })
+        .expect("searching");
+    assert!(
+        hits[0]
+            .snippet
+            .contains(&format!("{HIGHLIGHT_START}microcode{HIGHLIGHT_END}"))
+    );
+
+    let document = index
+        .document("docs/adr/ADR-9101.md")
+        .expect("document")
+        .expect("indexed");
+    assert_eq!(document.title, "ADR-9101 Energia");
+    assert_eq!(document.kind, SourceKind::Markdown);
+    let page = index
+        .page("test-manual", 2)
+        .expect("page")
+        .expect("page exists");
+    assert_eq!(page.section.as_deref(), Some("12.11.1 Microcode Update"));
+    assert!(page.text.contains("encrypted data"));
+    let bookmarks: Vec<_> = index
+        .bookmarks("test-manual")
+        .expect("bookmarks")
+        .into_iter()
+        .map(|bookmark| (bookmark.title, bookmark.page, bookmark.level))
+        .collect();
+    assert_eq!(
+        bookmarks,
+        vec![
+            ("1 Introduction".into(), 1, 1),
+            ("12 Processor Management".into(), 2, 1),
+            ("12.11.1 Microcode Update".into(), 2, 2),
+        ]
+    );
+}
+
+#[test]
+fn filters_restrict_the_results() {
+    let library = TestLibrary::new();
+    let index = Index::open_in_memory().expect("index");
+    library.update(&index, Some(engine()));
+    let keys = |vendor: &str| -> Vec<String> {
+        index
+            .search(&SearchQuery {
+                text: "page OR processor".into(),
+                vendor: Some(vendor.into()),
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("searching")
+            .into_iter()
+            .map(|hit| hit.key)
+            .collect()
+    };
+    assert!(
+        keys("Intel").is_empty(),
+        "OR is matched as a word, not as an operator"
+    );
+    let processor = |vendor: &str| -> usize {
+        index
+            .search(&SearchQuery {
+                text: "processor".into(),
+                vendor: Some(vendor.into()),
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("searching")
+            .len()
+    };
+    assert_eq!(processor("Intel"), 2);
+    assert_eq!(processor("AMD"), 0);
+
+    let facets = index.facets().expect("facets");
+    assert_eq!(facets.vendors, vec!["AMD", "Intel", "Torven"]);
+    assert_eq!(facets.sets, vec!["test"]);
+    assert_eq!(
+        facets.document_kinds,
+        vec!["architecture-manual", "torven-doc"]
+    );
+    assert_eq!(facets.relevances, vec!["target"]);
+}
+
+#[test]
+fn updates_are_incremental() {
+    let library = TestLibrary::new();
+    let index = Index::open_in_memory().expect("index");
+    let engine = engine();
+    library.update(&index, Some(engine));
+    assert_eq!(
+        library.update(&index, Some(engine)),
+        UpdateReport {
+            unchanged: 4,
+            ..Default::default()
+        }
+    );
+
+    library.write(
+        "torven/docs/INDEX.md",
+        b"# Indice\n\nDocumenti aggiornati.\n",
+    );
+    library.write_catalog(&["manual"]);
+    assert_eq!(
+        library.update(&index, Some(engine)),
+        UpdateReport {
+            indexed: 1,
+            unchanged: 2,
+            removed: 1,
+            ..Default::default()
+        }
+    );
+    assert!(search(&index, "interrupt").is_empty());
+    assert_eq!(search(&index, "aggiornati").len(), 1);
+    assert_eq!(index.status().expect("status").documents, 3);
+}
+
+#[test]
+fn unavailable_files_are_reported() {
+    let library = TestLibrary::new();
+    let index = Index::open_in_memory().expect("index");
+    let engine = engine();
+    library.update(&index, Some(engine));
+
+    library.write(
+        "vendor/manual.pdf",
+        b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 1855\n",
+    );
+    library.write("vendor/plain.pdf", b"%PDF-1.4 different content");
+    let report = library.update(&index, Some(engine));
+    assert_eq!(report.problems, 2);
+
+    let status = index.status().expect("status");
+    let problems: Vec<_> = status
+        .problems
+        .iter()
+        .map(|(key, _)| key.as_str())
+        .collect();
+    assert_eq!(problems, vec!["test-manual", "test-plain"]);
+    assert!(status.problems[0].1.contains("git lfs pull"));
+    assert!(status.problems[1].1.contains("differs from the catalog"));
+    assert_eq!(
+        search(&index, "encrypted").len(),
+        1,
+        "an LFS pointer keeps the catalog revision indexed"
+    );
+    assert!(
+        search(&index, "interrupt").is_empty(),
+        "a different file is removed from the index"
+    );
+
+    std::fs::remove_file(library.root().join("vendor/manual.pdf")).expect("removing file");
+    library.update(&index, Some(engine));
+    assert!(
+        index.status().expect("status").problems[0]
+            .1
+            .contains("missing")
+    );
+}
+
+#[test]
+fn without_pdfium_markdown_is_still_indexed() {
+    let library = TestLibrary::new();
+    let index = Index::open_in_memory().expect("index");
+    let report = library.update(&index, None);
+    assert_eq!((report.indexed, report.problems), (2, 2));
+    assert_eq!(
+        index.status().expect("status").problems[0].1,
+        "PDFium is not available"
+    );
+}
+
+#[test]
+fn an_update_can_be_cancelled() {
+    let library = TestLibrary::new();
+    let index = Index::open_in_memory().expect("index");
+    let loaded = Library::load(library.root()).expect("library");
+    let calls = Cell::new(0);
+    let report = index
+        .update(
+            &loaded,
+            Some(engine()),
+            &|| {
+                calls.set(calls.get() + 1);
+                calls.get() > 1
+            },
+            &mut |_| {},
+        )
+        .expect("updating");
+    assert!(report.cancelled);
+    assert_eq!(index.status().expect("status").documents, 0);
+}
+
+#[test]
+fn the_index_persists_on_disk() {
+    let library = TestLibrary::new();
+    let path = library.root().join("index/docs.db");
+    {
+        let index = Index::open(&path).expect("index");
+        library.update(&index, Some(engine()));
+    }
+    let reopened = Index::open(&path).expect("reopening");
+    assert_eq!(reopened.status().expect("status").documents, 4);
+}
+
+#[test]
+fn pages_render_at_the_requested_width() {
+    let page = engine()
+        .render(&Path::new(FIXTURES).join("manual.pdf"), 1, 306)
+        .expect("rendering");
+    assert_eq!((page.width, page.height), (306, 396));
+    assert_eq!(page.bgra.len(), 306 * 396 * 4);
+}
+
+#[test]
+fn invalid_catalogs_are_rejected() {
+    let library = TestLibrary::new();
+    let error = |catalog: serde_json::Value| {
+        library.write("catalog.json", catalog.to_string().as_bytes());
+        format!(
+            "{:#}",
+            Library::load(library.root()).expect_err("invalid catalog")
+        )
+    };
+    let entry = |id: &str, path: &str| json!({ "id": id, "title": "t", "revision": "1", "path": path, "sha256": "00" });
+    assert!(error(json!({ "schema": 2, "documents": [] })).contains("expected 1"));
+    assert!(
+        error(json!({ "schema": 1, "documents": [entry("a", "a.pdf"), entry("a", "b.pdf")] }))
+            .contains("duplicate id a")
+    );
+    assert!(
+        error(json!({ "schema": 1, "documents": [entry("a", "../outside.pdf")] }))
+            .contains("inside the library")
+    );
+}
+
+#[test]
+fn concurrent_pdf_operations_are_safe() {
+    let manual = Path::new(FIXTURES).join("manual.pdf");
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                for _ in 0..10 {
+                    let pdf = engine()
+                        .extract(&manual, &|| false)
+                        .expect("extracting")
+                        .expect("not cancelled");
+                    assert_eq!(pdf.pages.len(), 3);
+                    engine().render(&manual, 2, 100).expect("rendering");
+                }
+            });
+        }
+    });
+}

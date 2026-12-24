@@ -5,16 +5,16 @@
 | Campo | Valore |
 |---|---|
 | Base Zed | `7fc0876349576444bde0d3f09c4a342e5f3832b8` (2026-12-23) |
-| Passo attivo | 1 e 1b — rinomina, servizi di Zed disattivati, pacchetti, icone e server remoto |
+| Passo attivo | 2 — motore documenti ([progetto](PASSO-2-DOCUMENTI.md)) |
 | Vecchio SpecWeave | ramo `legacy-codex` |
 
 ## Passi
 
 | Passo | Contenuto | Stato |
 |---|---|---|
-| 1 | Nome, eseguibile, identificatori e cartelle propri; servizi di Zed spenti nelle impostazioni predefinite; documenti | Fatto, da provare su Windows |
-| 1b | Pacchetti e installer per Windows e Linux, icone proprie, server remoto incluso nel pacchetto, aggiornamenti di Zed bloccati | Fatto, da provare su Windows |
-| 2 | Motore documenti (`specweave_docs`): indice, ricerca, parser e manifest da `legacy-codex`, lettura di `catalog.json` | Da fare |
+| 1 | Nome, eseguibile, identificatori e cartelle propri; servizi di Zed spenti nelle impostazioni predefinite; documenti | Fatto, provato su Windows (PR #16) |
+| 1b | Pacchetti e installer per Windows e Linux, icone proprie, server remoto incluso nel pacchetto, aggiornamenti di Zed bloccati | Fatto, installer provato su Windows (PR #16) |
+| 2 | Motore documenti: `catalog.json` e specchio della documentazione di Torven in `torven-docs`, indice FTS5, ricerca, lettore PDF, citazioni, strumenti per l'agente | Fatto su Linux, da provare su Windows |
 | 3 | Motore AI locale (`specweave_llm`): llama.cpp con Vulkan come fornitore di modelli | Da fare |
 | 4 | Strumenti Torven: citazioni, tracciabilità, gate e log | Da fare |
 
@@ -45,7 +45,21 @@ Icone: sorgente `crates/zed/resources/app-icon.svg.in`; `script/generate-app-ico
 - L'installer Windows include il server per Windows; quello per Linux (SSH e WSL verso Linux) va compilato con `script/bundle-linux`, per esempio in WSL, e passato con `-LinuxRemoteServer`.
 - Canale dev (`cargo run`): Zed compila il server dal sorgente (`ZED_BUILD_REMOTE_SERVER`, attivo per default nelle build di debug).
 
+## Motore documenti
+
+| Crate | Contenuto |
+|---|---|
+| `specweave_docs` | Biblioteca (`catalog.json`, specchio `torven/`), verifica dei file, PDFium, Markdown, indice SQLite FTS5, ricerca, citazioni |
+| `specweave_docs_ui` | `DocsStore` globale, pannello Docs, lettore PDF, impostazioni `specweave.docs`, azioni `docs: …` |
+| `specweave_docs_agent` | Strumenti `docs_search` e `docs_read_page` dell'agente |
+
+- Indice: `docs/index.db` nella cartella dati di SpecWeave. Misura su `torven-docs` (287 documenti, 78.050 pagine): prima indicizzazione 131 s, aggiornamento senza modifiche 0,4 s, ricerca circa 1 ms, 254 MB.
+- PDFium: `pdfium-render` 0.8.37 e binari `bblanchon/pdfium-binaries` chromium/7543 con SHA-256 fissati in `script/download-pdfium(.ps1)`. Una sola istanza per processo, e ogni operazione (aprire, leggere o disegnare, chiudere) è serializzata: PDFium va in crash con documenti usati da più thread, come ha mostrato un test.
+
 ## Limiti noti
+
+- **Lettore durante l'indicizzazione:** mentre un PDF viene estratto, il lettore aspetta la fine di quel documento (pochi secondi per i più grandi, come Vulkan).
+- **Aggiornamento automatico e PDFium:** l'helper di aggiornamento non conosce `pdfium.dll`; non conta finché gli aggiornamenti sono spenti.
 
 - **Firma:** installer ed eseguibili Windows non sono firmati; Windows SmartScreen li segnala alla prima esecuzione. Per lo stesso motivo il comando di Esplora file di Windows 11 (pacchetto Appx) non è incluso; restano le voci classiche del menu contestuale.
 - **Aggiornamenti:** `ZED_UPDATE_EXPLANATION` in `.cargo/config.toml` blocca i controlli automatici e manuali, che altrimenti scaricherebbero Zed da zed.dev. Le nuove versioni si installano a mano. Il codice di aggiornamento è rinominato e resta spento finché non esisterà un canale di release di SpecWeave.
@@ -63,7 +77,7 @@ Icone: sorgente `crates/zed/resources/app-icon.svg.in`; `script/generate-app-ico
 | `README.md` | README di SpecWeave; l'originale è in `docs/specweave/README-ZED.md` |
 | `.cargo/config.toml` | `ZED_UPDATE_EXPLANATION`: aggiornamenti di Zed bloccati |
 | `.gitignore` | Rimossa la voce di Flatpak |
-| `assets/settings/default.json` | Telemetria, aggiornamento automatico, accesso, collaborazione e previsioni ospitate disattivati |
+| `assets/settings/default.json` | Telemetria, aggiornamento automatico, accesso, collaborazione e previsioni ospitate disattivati; predefiniti di `specweave.docs` |
 | `assets/images/zed_logo.svg`, `assets/icons/ai_zed.svg` | Marchio di SpecWeave al posto di quello di Zed |
 | `crates/auto_update/src/auto_update.rs` | Server remoto dal pacchetto, nessun download; nomi dell'asset e della cartella Linux; titolo del messaggio sugli aggiornamenti; test del predefinito. `test_auto_update_downloads` sostituito da `test_auto_update_never_checks_for_releases` (con `auto_update` attivo nessuna richiesta al server delle release) e rimosso l'aggancio di test `InstallOverride`, che serviva solo al test sostituito |
 | `crates/auto_update_helper/src/*.rs` | Nomi dei file installati e dei pacchetti Appx |
@@ -76,11 +90,16 @@ Icone: sorgente `crates/zed/resources/app-icon.svg.in`; `script/generate-app-ico
 | `crates/settings/src/settings_store.rs` | `test_settings_store_basic`: valori di `auto_update` invertiti per il nuovo predefinito, stesso significato del test |
 | `crates/settings/src/settings_file.rs` | `test_settings()`: provider delle edit prediction `"zed"` solo nei test, perché le suite di Zed sono scritte per quel predefinito (con `"none"` i test di `edit_prediction` restano in attesa senza fine) |
 | `crates/workspace/src/welcome.rs`, `crates/onboarding/src/{onboarding,basics_page}.rs` | Titolo e sottotitolo di benvenuto e onboarding; le opzioni di telemetria e crash report dicono che i dati vanno a Zed Industries |
+| `Cargo.toml` | Crate `specweave_docs` e `specweave_docs_ui`, dipendenza `pdfium-render` |
+| `crates/settings_content/src/settings_content.rs`, `crates/settings/src/vscode_import.rs` | Sezione `specweave` delle impostazioni (`specweave.docs`) |
+| `crates/zed/src/main.rs`, `crates/zed/src/zed.rs` | Inizializzazione di `specweave_docs_ui` e `specweave_docs_agent`, pannello Docs nel dock |
+| `crates/agent/src/thread.rs` | `register_additional_tools`: aggancio con cui crate esterni aggiungono strumenti all'agente |
+| `crates/settings_content/src/agent.rs`, `assets/settings/default.json` | Strumenti `docs_search` e `docs_read_page` nello schema e nei profili "write" e "ask" |
 | `crates/util/src/util.rs` | Percorso della CLI installata; messaggio sull'esecuzione come root |
 | `crates/windows_resources/src/windows_resources.rs` | Nome del prodotto e copyright nelle risorse Windows |
 | `crates/zed/Cargo.toml` | Eseguibile `specweave`; rimossi i metadati di `cargo bundle` (macOS) |
 | `crates/zed/src/main.rs` | Nome del comando e del binario per i crash report |
-| `crates/zed/src/zed.rs`, `crates/zed/src/zed/app_menus.rs` | Menu e finestra "About"; nel menu Help i collegamenti a Zed sostituiti dal repository di SpecWeave |
+| `crates/zed/src/zed.rs`, `crates/zed/src/zed/app_menus.rs` | Menu e finestra "About"; nel menu Help i collegamenti a Zed sostituiti dal repository di SpecWeave; voce "Documentation Panel" nel menu View |
 | `crates/zed/resources/` | Icone, file `.desktop`, installer `zed.iss`, `zed.sh`, `license.txt`; rimossi i file di macOS, Flatpak e Snap |
 | `script/bundle-linux`, `script/bundle-windows.ps1`, `script/install.sh`, `script/install-linux`, `script/uninstall.sh` | Riscritti per SpecWeave: in un merge da upstream si tiene la versione di SpecWeave |
 | `script/` | Rimossi `bundle-mac`, `bundle-freebsd`, `flatpak/`, `snap-*`, `verify-macos-document-icon`, `generate-terms-rtf`, `terms/`; aggiunto `generate-app-icons` |
@@ -97,3 +116,4 @@ Icone: sorgente `crates/zed/resources/app-icon.svg.in`; `script/generate-app-ico
 | SW-D06 | 2026-12-23 | Server remoto incluso nel pacchetto e caricato sull'host, con nome e cartella propri; nessun download da zed.dev |
 | SW-D07 | 2026-12-23 | Aggiornamento automatico rinominato e bloccato con `ZED_UPDATE_EXPLANATION` fino a un canale di release di SpecWeave |
 | SW-D08 | 2026-12-23 | Icona provvisoria: S con due fili di trama, colori diversi per canale, generata da un unico SVG |
+| SW-D09 | 2026-12-24 | Passo 2: PDFium per estrazione e lettore; `torven-docs` unica fonte, con lo specchio della documentazione di Torven (decisioni D-2.1–D-2.6 in [PASSO-2-DOCUMENTI](PASSO-2-DOCUMENTI.md)) |

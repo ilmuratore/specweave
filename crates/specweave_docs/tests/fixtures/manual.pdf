@@ -1,0 +1,70 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Outlines 10 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 7 0 R 9 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Length 91 >>
+stream
+BT /F1 12 Tf 72 720 Td 16 TL (1 Introduction) ' (This manual describes the processor.) ' ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Length 108 >>
+stream
+BT /F1 12 Tf 72 720 Td 16 TL (12.11.1 Microcode Update) ' (A microcode update contains encrypted data.) ' ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 6 0 R >>
+endobj
+8 0 obj
+<< /Length 120 >>
+stream
+BT /F1 12 Tf 72 720 Td 16 TL (The processor signature selects the update.) ' (Verifica della firma del processore.) ' ET
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 8 0 R >>
+endobj
+10 0 obj
+<< /Type /Outlines /First 11 0 R /Last 12 0 R /Count 2 >>
+endobj
+11 0 obj
+<< /Title (1 Introduction) /Parent 10 0 R /Dest [5 0 R /XYZ 0 792 0] /Next 12 0 R >>
+endobj
+12 0 obj
+<< /Title (12 Processor Management) /Parent 10 0 R /Dest [7 0 R /XYZ 0 792 0] /Prev 11 0 R /First 13 0 R /Last 13 0 R /Count 1 >>
+endobj
+13 0 obj
+<< /Title (12.11.1 Microcode Update) /Parent 12 0 R /Dest [7 0 R /XYZ 0 792 0] >>
+endobj
+xref
+0 14
+0000000000 65535 f 
+0000000009 00000 n 
+0000000075 00000 n 
+0000000144 00000 n 
+0000000241 00000 n 
+0000000382 00000 n 
+0000000508 00000 n 
+0000000667 00000 n 
+0000000793 00000 n 
+0000000964 00000 n 
+0000001090 00000 n 
+0000001164 00000 n 
+0000001265 00000 n 
+0000001411 00000 n 
+trailer
+<< /Size 14 /Root 1 0 R >>
+startxref
+1509
+%%EOF

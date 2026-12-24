@@ -158,6 +158,14 @@ function BuildRemoteServers {
     }
 }
 
+function CollectPdfium {
+    & "$PSScriptRoot\download-pdfium.ps1" -Destination "$innoDir\pdfium"
+    Move-Item -Path "$innoDir\pdfium\pdfium.dll" -Destination "$innoDir\pdfium.dll" -Force
+    New-Item -Path "$innoDir\licenses" -ItemType Directory -Force
+    Move-Item -Path "$innoDir\pdfium\licenses" -Destination "$innoDir\licenses\pdfium" -Force
+    Remove-Item -Path "$innoDir\pdfium" -Recurse -Force
+}
+
 function DownloadConpty {
     $url = "https://github.com/microsoft/terminal/releases/download/v1.25.3131.0/Microsoft.Windows.Console.ConPTY.1.25.261109001.nupkg"
     $zipPath = ".\Microsoft.Windows.Console.ConPTY.1.25.261109001.nupkg"
@@ -234,6 +242,7 @@ PrepareForBundle
 GenerateLicenses
 BuildSpecWeave
 BuildRemoteServers
+CollectPdfium
 DownloadConpty
 CollectConpty
 BuildInstaller
