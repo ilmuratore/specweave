@@ -6338,6 +6338,7 @@ mod tests {
                 "debugger",
                 "dev",
                 "diagnostics",
+                "docs",
                 "edit_prediction",
                 "editor",
                 "encoding_selector",

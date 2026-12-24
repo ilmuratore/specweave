@@ -1,6 +1,6 @@
 # Passo 2 — Motore documenti
 
-Stato: **approvato** il 2026-12-24, con le decisioni D-2.1–D-2.6.
+Stato: **approvato** il 2026-12-24, con le decisioni D-2.1–D-2.6; **implementato** e provato su Linux, da provare su Windows.
 
 ## Obiettivo
 
@@ -104,3 +104,10 @@ Si riprendono le idee già validate: indicizzazione incrementale per SHA-256, st
 | D-2.4 | Biblioteche | Una sola biblioteca configurabile (`torven-docs`); più biblioteche quando servirà `torven-refs` |
 | D-2.5 | Documentazione di Torven | Specchio in `torven-docs/torven/`, aggiornato a mano con `tools/sync_torven.py` fino alla migrazione |
 | D-2.6 | Formato dei documenti indicizzati | PDF dal catalogo e Markdown dello specchio; gli SVG e i JSON dello specchio si copiano ma non si indicizzano |
+
+## Note di implementazione
+
+- **Concorrenza di PDFium:** `pdfium-render` serializza le singole chiamate, ma documenti usati da più thread mandano PDFium in crash (riprodotto da `concurrent_pdf_operations_are_safe`). Il motore tiene un lock per l'intera operazione; l'istanza è unica per processo (`OnceLock`), perché rilasciarne una chiude la libreria per tutte.
+- **Strumenti dell'agente:** Zed non ha un punto d'estensione per gli strumenti integrati; `agent::register_additional_tools` è un aggancio di poche righe nel crate `agent`, e gli strumenti stanno in `specweave_docs_agent`.
+- **Numeri di sezione:** si riconoscono senza regex (`12.11.1`, `A.1`): la `regex` del workspace è compilata senza le classi Unicode.
+- **Schema dei profili:** i nomi degli strumenti sono elencati nello schema JSON dei profili (`additionalProperties: false`), quindi `docs_search` e `docs_read_page` sono aggiunti anche lì.

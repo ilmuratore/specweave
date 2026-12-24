@@ -14,7 +14,7 @@
 |---|---|---|
 | 1 | Nome, eseguibile, identificatori e cartelle propri; servizi di Zed spenti nelle impostazioni predefinite; documenti | Fatto, provato su Windows (PR #16) |
 | 1b | Pacchetti e installer per Windows e Linux, icone proprie, server remoto incluso nel pacchetto, aggiornamenti di Zed bloccati | Fatto, installer provato su Windows (PR #16) |
-| 2 | Motore documenti: `catalog.json` e specchio della documentazione di Torven in `torven-docs`, indice FTS5, ricerca, lettore PDF, citazioni, strumenti per l'agente | In corso: progetto approvato |
+| 2 | Motore documenti: `catalog.json` e specchio della documentazione di Torven in `torven-docs`, indice FTS5, ricerca, lettore PDF, citazioni, strumenti per l'agente | Fatto su Linux, da provare su Windows |
 | 3 | Motore AI locale (`specweave_llm`): llama.cpp con Vulkan come fornitore di modelli | Da fare |
 | 4 | Strumenti Torven: citazioni, tracciabilità, gate e log | Da fare |
 
@@ -45,7 +45,21 @@ Icone: sorgente `crates/zed/resources/app-icon.svg.in`; `script/generate-app-ico
 - L'installer Windows include il server per Windows; quello per Linux (SSH e WSL verso Linux) va compilato con `script/bundle-linux`, per esempio in WSL, e passato con `-LinuxRemoteServer`.
 - Canale dev (`cargo run`): Zed compila il server dal sorgente (`ZED_BUILD_REMOTE_SERVER`, attivo per default nelle build di debug).
 
+## Motore documenti
+
+| Crate | Contenuto |
+|---|---|
+| `specweave_docs` | Biblioteca (`catalog.json`, specchio `torven/`), verifica dei file, PDFium, Markdown, indice SQLite FTS5, ricerca, citazioni |
+| `specweave_docs_ui` | `DocsStore` globale, pannello Docs, lettore PDF, impostazioni `specweave.docs`, azioni `docs: …` |
+| `specweave_docs_agent` | Strumenti `docs_search` e `docs_read_page` dell'agente |
+
+- Indice: `docs/index.db` nella cartella dati di SpecWeave. Misura su `torven-docs` (287 documenti, 78.050 pagine): prima indicizzazione 131 s, aggiornamento senza modifiche 0,4 s, ricerca circa 1 ms, 254 MB.
+- PDFium: `pdfium-render` 0.8.37 e binari `bblanchon/pdfium-binaries` chromium/7543 con SHA-256 fissati in `script/download-pdfium(.ps1)`. Una sola istanza per processo, e ogni operazione (aprire, leggere o disegnare, chiudere) è serializzata: PDFium va in crash con documenti usati da più thread, come ha mostrato un test.
+
 ## Limiti noti
+
+- **Lettore durante l'indicizzazione:** mentre un PDF viene estratto, il lettore aspetta la fine di quel documento (pochi secondi per i più grandi, come Vulkan).
+- **Aggiornamento automatico e PDFium:** l'helper di aggiornamento non conosce `pdfium.dll`; non conta finché gli aggiornamenti sono spenti.
 
 - **Firma:** installer ed eseguibili Windows non sono firmati; Windows SmartScreen li segnala alla prima esecuzione. Per lo stesso motivo il comando di Esplora file di Windows 11 (pacchetto Appx) non è incluso; restano le voci classiche del menu contestuale.
 - **Aggiornamenti:** `ZED_UPDATE_EXPLANATION` in `.cargo/config.toml` blocca i controlli automatici e manuali, che altrimenti scaricherebbero Zed da zed.dev. Le nuove versioni si installano a mano. Il codice di aggiornamento è rinominato e resta spento finché non esisterà un canale di release di SpecWeave.
