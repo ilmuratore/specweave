@@ -7,8 +7,8 @@
 set -euxo pipefail
 
 if [[ $# -gt 0 ]]; then
-    echo "Usage: ${0##*/}"
-    echo "Build a release .tar.gz of SpecWeave for Linux."
+    echo "Usage: [SPECWEAVE_CHANNEL=stable|preview|nightly|dev] ${0##*/}"
+    echo "Build a release .tar.gz of SpecWeave for Linux (default channel: stable)."
     exit 1
 fi
 
@@ -19,7 +19,14 @@ fi
 
 export ZED_BUNDLE=true
 
-channel=$(<crates/zed/RELEASE_CHANNEL)
+# The release channel is compiled in. Remote workspaces over SSH and Docker
+# need a channel other than dev to use the bundled remote server.
+channel="${SPECWEAVE_CHANNEL:-stable}"
+case "$channel" in
+    stable|preview|nightly|dev) ;;
+    *) echo "Unknown release channel: $channel" >&2; exit 1 ;;
+esac
+export ZED_RELEASE_CHANNEL="$channel" RELEASE_CHANNEL="$channel"
 target_dir="${CARGO_TARGET_DIR:-target}"
 
 version="$(script/get-crate-version zed)"

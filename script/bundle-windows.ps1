@@ -3,6 +3,7 @@ Param(
     [Parameter()][Alias('i')][switch]$Install,
     [Parameter()][Alias('h')][switch]$Help,
     [Parameter()][Alias('a')][string]$Architecture,
+    [Parameter()][ValidateSet('stable', 'preview', 'nightly', 'dev')][string]$Channel = 'stable',
     [Parameter()][string]$LinuxRemoteServer
 )
 
@@ -15,11 +16,12 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 if ($Help) {
-    Write-Output "Usage: script/bundle-windows.ps1 [-Install] [-Architecture <arch>] [-LinuxRemoteServer <path>]"
+    Write-Output "Usage: script/bundle-windows.ps1 [-Install] [-Architecture <arch>] [-Channel <channel>] [-LinuxRemoteServer <path>]"
     Write-Output "Build the SpecWeave installer for Windows."
     Write-Output ""
     Write-Output "Options:"
     Write-Output "  -Architecture, -a    Which architecture to build (x86_64 or aarch64)."
+    Write-Output "  -Channel             Release channel: stable (default), preview, nightly or dev."
     Write-Output "  -LinuxRemoteServer   specweave-remote-server-linux-x86_64.gz built by script/bundle-linux,"
     Write-Output "                       for SSH and WSL workspaces on Linux hosts. Default:"
     Write-Output "                       target\specweave-remote-server-linux-x86_64.gz, if it exists."
@@ -53,11 +55,11 @@ Push-Location
 & "$vsPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch (Get-VSArch -Arch $Architecture) -HostArch (Get-VSArch -Arch $OSArchitecture)
 Pop-Location
 
-Push-Location -Path crates/zed
-$channel = Get-Content "RELEASE_CHANNEL"
+# The release channel is compiled in. Remote workspaces over SSH and Docker
+# need a channel other than dev to use the bundled remote server.
+$channel = $Channel
 $env:ZED_RELEASE_CHANNEL = $channel
 $env:RELEASE_CHANNEL = $channel
-Pop-Location
 
 # AppUserId must match ReleaseChannel::app_id() and AppMutex must match
 # ReleaseChannel::app_identifier(), which the running application uses.

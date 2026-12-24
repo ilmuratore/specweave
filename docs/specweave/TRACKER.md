@@ -22,9 +22,11 @@
 
 | Piattaforma | Comando | Risultato |
 |---|---|---|
-| Windows | `script/bundle-windows.ps1 [-LinuxRemoteServer <file>]` | `target\SpecWeave-<arch>.exe` (Inno Setup, non firmato) |
+| Windows | `script/bundle-windows.ps1 [-Channel <canale>] [-LinuxRemoteServer <file>]` | `target\SpecWeave-<arch>.exe` (Inno Setup, non firmato) |
 | Linux | `script/bundle-linux` | `target/release/specweave-linux-<arch>.tar.gz` e `target/specweave-remote-server-linux-<arch>.gz` |
 | Linux, installazione locale | `script/install-linux` | `~/.local/specweave.app`, comando `~/.local/bin/specweave`; rimozione con `script/uninstall.sh` |
+
+Il canale è compilato nell'eseguibile: gli script usano `stable` per default (`-Channel` su Windows, `SPECWEAVE_CHANNEL` su Linux). Il canale `dev` resta per `cargo run`: con una build dev senza debug, i workspace SSH e Docker non trovano il server remoto, perché Zed in quel caso richiede `ZED_BUILD_REMOTE_SERVER`.
 
 Struttura installata:
 

@@ -11,8 +11,7 @@ if [[ $# -gt 0 ]]; then
   "
   exit 1
 fi
-SPECWEAVE_CHANNEL=$(<crates/zed/RELEASE_CHANNEL)
-export SPECWEAVE_CHANNEL
+export SPECWEAVE_CHANNEL="${SPECWEAVE_CHANNEL:-stable}"
 script/bundle-linux
 
 SPECWEAVE_BUNDLE_PATH="${CARGO_TARGET_DIR:-target}/release/specweave-linux-$(uname -m).tar.gz"
