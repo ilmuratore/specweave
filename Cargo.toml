@@ -193,6 +193,7 @@ members = [
     "crates/snippets_ui",
     "crates/specweave_docs",
     "crates/specweave_docs_agent",
+    "crates/specweave_docs_mcp",
     "crates/specweave_docs_ui",
     "crates/sqlez",
     "crates/sqlez_macros",
@@ -458,6 +459,7 @@ snippet_provider = { path = "crates/snippet_provider" }
 snippets_ui = { path = "crates/snippets_ui" }
 specweave_docs = { path = "crates/specweave_docs" }
 specweave_docs_agent = { path = "crates/specweave_docs_agent" }
+specweave_docs_mcp = { path = "crates/specweave_docs_mcp" }
 specweave_docs_ui = { path = "crates/specweave_docs_ui" }
 sqlez = { path = "crates/sqlez" }
 sqlez_macros = { path = "crates/sqlez_macros" }

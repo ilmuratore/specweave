@@ -17784,6 +17784,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "specweave_docs_mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "specweave_docs",
+ "tempfile",
+]
+
+[[package]]
 name = "specweave_docs_ui"
 version = "0.1.0"
 dependencies = [
