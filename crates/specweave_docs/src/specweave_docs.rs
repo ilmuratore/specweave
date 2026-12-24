@@ -6,6 +6,7 @@ mod index;
 mod library;
 mod markdown;
 mod pdf;
+pub mod tools;
 
 pub use index::{
     Facets, HIGHLIGHT_END, HIGHLIGHT_START, Index, IndexStatus, IndexedDocument, IndexedPage,
