@@ -385,7 +385,7 @@ pub fn get_zed_cli_path() -> Result<PathBuf> {
         })
         .with_context(|| {
             format!(
-                "could not find zed-cli from any of: {}",
+                "could not find the SpecWeave CLI from any of: {}",
                 possible_locations.join(", ")
             )
         })

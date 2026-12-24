@@ -50,7 +50,7 @@ Icone: sorgente `crates/zed/resources/app-icon.svg.in`; `script/generate-app-ico
 - **Firma:** installer ed eseguibili Windows non sono firmati; Windows SmartScreen li segnala alla prima esecuzione. Per lo stesso motivo il comando di Esplora file di Windows 11 (pacchetto Appx) non è incluso; restano le voci classiche del menu contestuale.
 - **Aggiornamenti:** `ZED_UPDATE_EXPLANATION` in `.cargo/config.toml` blocca i controlli automatici e manuali, che altrimenti scaricherebbero Zed da zed.dev. Le nuove versioni si installano a mano. Il codice di aggiornamento è rinominato e resta spento finché non esisterà un canale di release di SpecWeave.
 - **Protocollo `zed://`:** non è registrato nel sistema operativo, per non contendere i link a Zed; gli URI `zed://` interni all'applicazione restano invariati.
-- **Testi dell'interfaccia:** menu, finestra "About" e marchio nella pagina di benvenuto sono di SpecWeave; segnalazioni di bug e richieste di funzionalità aprono le issue di SpecWeave. Altri testi di Zed (descrizioni delle impostazioni, glifi dell'agente e delle previsioni) restano quelli originali.
+- **Testi dell'interfaccia:** menu, finestra "About" e marchio nella pagina di benvenuto sono di SpecWeave; segnalazioni di bug e richieste di funzionalità aprono le issue di SpecWeave. Altri testi di Zed restano quelli originali: descrizioni delle impostazioni, glifi dell'agente e delle previsioni, l'agente integrato "Zed Agent" (il nome è anche il suo identificatore) e le pagine dei piani Zed AI/Pro.
 - **Versione:** `crates/zed` mantiene la versione di Zed della base (oggi 1.36.0).
 - **Modello predefinito dell'agente:** resta il fornitore `zed.dev`, inutilizzabile senza account: il codice di Zed richiede che sia definito. Il motore locale del passo 3 lo sostituirà.
 - **Estensioni:** il catalogo delle estensioni passa ancora da `server_url` (zed.dev); scelta da decidere.
@@ -75,6 +75,7 @@ Icone: sorgente `crates/zed/resources/app-icon.svg.in`; `script/generate-app-ico
 | `crates/remote_server/src/server.rs` | Prefisso del server remoto (crash report e pulizia delle vecchie versioni) |
 | `crates/settings/src/settings_store.rs` | `test_settings_store_basic`: valori di `auto_update` invertiti per il nuovo predefinito, stesso significato del test |
 | `crates/settings/src/settings_file.rs` | `test_settings()`: provider delle edit prediction `"zed"` solo nei test, perché le suite di Zed sono scritte per quel predefinito (con `"none"` i test di `edit_prediction` restano in attesa senza fine) |
+| `crates/workspace/src/welcome.rs`, `crates/onboarding/src/{onboarding,basics_page}.rs` | Titolo e sottotitolo di benvenuto e onboarding; le opzioni di telemetria e crash report dicono che i dati vanno a Zed Industries |
 | `crates/util/src/util.rs` | Percorso della CLI installata; messaggio sull'esecuzione come root |
 | `crates/windows_resources/src/windows_resources.rs` | Nome del prodotto e copyright nelle risorse Windows |
 | `crates/zed/Cargo.toml` | Eseguibile `specweave`; rimossi i metadati di `cargo bundle` (macOS) |
