@@ -160,6 +160,11 @@ impl DocsStore {
         cx.global::<GlobalDocsStore>().0.clone()
     }
 
+    /// The SQLite file of the documentation index.
+    pub fn index_path(&self) -> &Path {
+        &self.index_path
+    }
+
     pub fn library_root(&self) -> Option<&Path> {
         self.library_root.as_deref()
     }

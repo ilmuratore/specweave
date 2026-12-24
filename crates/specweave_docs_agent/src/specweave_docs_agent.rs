@@ -1,22 +1,94 @@
-//! The documentation tools of the built-in agent. Their text comes from
-//! `specweave_docs::tools`, shared with the MCP server used by external agents.
+//! The documentation tools for agents: native tools for the built-in agent, and the
+//! `specweave-docs` MCP server for external agents (Claude Agent, Codex). Both take their text
+//! from `specweave_docs::tools`.
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use agent::{AgentTool, ToolCallEventStream, ToolInput};
 use agent_client_protocol::v2::schema as acp;
 use anyhow::Result;
-use gpui::{App, SharedString, Task};
+use context_server::ContextServerCommand;
+use gpui::{App, AsyncApp, Entity, SharedString, Task};
+use project::{
+    context_server_store::registry::{ContextServerDescriptor, ContextServerDescriptorRegistry},
+    worktree_store::WorktreeStore,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use specweave_docs::tools;
 use specweave_docs_ui::DocsStore;
+
+/// The id of the MCP server, also the key of its entry in `context_servers` of the default
+/// settings: external agents only receive servers that the settings list.
+const MCP_SERVER_ID: &str = "specweave-docs";
+const MCP_SERVER_EXECUTABLE: &str = "specweave-docs-mcp";
 
 pub fn init(cx: &mut App) {
     agent::register_additional_tools(cx, |thread, _| {
         thread.add_tool(DocsSearchTool);
         thread.add_tool(DocsReadPageTool);
     });
+    register_mcp_server(cx);
+}
+
+/// Registers `specweave-docs-mcp`, shipped next to the SpecWeave executable, so that every
+/// agent session receives it.
+fn register_mcp_server(cx: &mut App) {
+    let index = DocsStore::global(cx).read(cx).index_path().to_path_buf();
+    let command = std::env::current_exe()
+        .ok()
+        .and_then(|executable| mcp_server_command(executable.parent()?, &index));
+    match command {
+        Some(command) => register_mcp_server_command(command, cx),
+        None => log::warn!(
+            "{MCP_SERVER_EXECUTABLE} is not next to the SpecWeave executable: external agents will not see the documentation library"
+        ),
+    }
+}
+
+fn mcp_server_command(directory: &Path, index: &Path) -> Option<ContextServerCommand> {
+    let executable = directory.join(format!(
+        "{MCP_SERVER_EXECUTABLE}{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    executable.is_file().then(|| ContextServerCommand {
+        path: executable,
+        args: vec!["--index".to_string(), index.to_string_lossy().into_owned()],
+        env: None,
+        timeout: None,
+    })
+}
+
+fn register_mcp_server_command(command: ContextServerCommand, cx: &mut App) {
+    ContextServerDescriptorRegistry::default_global(cx).update(cx, |registry, cx| {
+        registry.register_context_server_descriptor(
+            MCP_SERVER_ID.into(),
+            Arc::new(DocsMcpServer { command }),
+            cx,
+        );
+    });
+}
+
+struct DocsMcpServer {
+    command: ContextServerCommand,
+}
+
+impl ContextServerDescriptor for DocsMcpServer {
+    fn command(
+        &self,
+        _worktree_store: Entity<WorktreeStore>,
+        _cx: &AsyncApp,
+    ) -> Task<Result<ContextServerCommand>> {
+        Task::ready(Ok(self.command.clone()))
+    }
+
+    fn configuration(
+        &self,
+        _worktree_store: Entity<WorktreeStore>,
+        _cx: &AsyncApp,
+    ) -> Task<Result<Option<extension::ContextServerConfiguration>>> {
+        Task::ready(Ok(None))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -133,5 +205,90 @@ impl AgentTool for DocsReadPageTool {
                 .await
                 .map_err(|error| format!("{error:#}"))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use context_server::{ContextServer, ContextServerId, test::create_fake_transport};
+    use fs::FakeFs;
+    use gpui::TestAppContext;
+    use project::Project;
+    use settings::{Settings as _, SettingsStore};
+    use util::path;
+
+    /// The built-in agent has the documentation tools natively, so the default profiles leave
+    /// the MCP copies of them off.
+    #[gpui::test]
+    fn default_profiles_skip_the_mcp_copies(cx: &mut gpui::App) {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        let agent = agent_settings::AgentSettings::get_global(cx);
+        for profile in ["write", "ask"] {
+            let profile = &agent.profiles[&agent_settings::AgentProfileId(profile.into())];
+            for tool in [tools::SEARCH_TOOL_NAME, tools::READ_PAGE_TOOL_NAME] {
+                assert!(!profile.is_context_server_tool_enabled(MCP_SERVER_ID, tool));
+                assert!(profile.tools.get(tool).copied().unwrap_or(false));
+            }
+        }
+    }
+
+    #[test]
+    fn the_command_points_at_the_executable_next_to_specweave() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let index = Path::new("index.db");
+        assert_eq!(mcp_server_command(directory.path(), index), None);
+
+        let executable = directory.path().join(format!(
+            "specweave-docs-mcp{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        std::fs::write(&executable, b"").expect("executable");
+        let command = mcp_server_command(directory.path(), index).expect("command");
+        assert_eq!(command.path, executable);
+        assert_eq!(
+            command.args,
+            vec!["--index".to_string(), "index.db".to_string()]
+        );
+    }
+
+    /// External agents receive the servers that `configured_server_ids` lists; the default
+    /// settings entry and the registered command together put `specweave-docs` there.
+    #[gpui::test]
+    async fn projects_configure_the_docs_server(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+        });
+        let command = ContextServerCommand {
+            path: path!("/opt/specweave/specweave-docs-mcp").into(),
+            args: vec!["--index".into(), path!("/data/index.db").into()],
+            env: None,
+            timeout: None,
+        };
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/test"), serde_json::json!({})).await;
+        let project = Project::test(fs, [path!("/test").as_ref()], cx).await;
+        let store = project.read_with(cx, |project, _| project.context_server_store());
+        let executor = cx.executor();
+        store.update(cx, |store, _| {
+            store.set_context_server_factory(Box::new(move |id, _| {
+                Arc::new(ContextServer::new(
+                    id.clone(),
+                    Arc::new(create_fake_transport(id.0.to_string(), executor.clone())),
+                ))
+            }));
+        });
+        // Registered after the fake transport is in place, so no real process starts.
+        cx.update(|cx| register_mcp_server_command(command.clone(), cx));
+        cx.run_until_parked();
+
+        store.read_with(cx, |store, _| {
+            let id = ContextServerId(MCP_SERVER_ID.into());
+            assert!(store.configured_server_ids().contains(&id));
+            let configuration = store.configuration_for_server(&id).expect("configuration");
+            assert_eq!(configuration.command(), Some(&command));
+        });
     }
 }

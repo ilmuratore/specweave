@@ -1,6 +1,6 @@
 # Passo 2b — Server MCP della documentazione
 
-Stato: **approvato** il 2026-12-24, con le decisioni D-2b.1–D-2b.5.
+Stato: **approvato** il 2026-12-24, con le decisioni D-2b.1–D-2b.5; **implementato** e provato su Linux, da provare su Windows.
 
 ## Obiettivo
 
@@ -44,3 +44,9 @@ Ha già `docs_search` e `docs_read_page` nativi; nel profilo "Write", che abilit
 | D-2b.3 | Registrazione | Registro dei server MCP di Zed più una voce di tipo estensione in `default.json`; nessuna modifica al codice ACP di Zed |
 | D-2b.4 | Testo dei risultati | Funzioni condivise in `specweave_docs`, usate da agente integrato e server MCP |
 | D-2b.5 | Doppioni nell'agente integrato | Strumenti MCP di `specweave-docs` disattivati nel profilo "Write" |
+
+## Note di implementazione
+
+- **Eseguibile mancante:** se `specweave-docs-mcp` non è accanto a SpecWeave il server non viene registrato e il log lo dice; la voce di `default.json` senza descrittore viene ignorata senza errori.
+- **Indice vuoto:** gli strumenti rispondono che l'indice è vuoto e indicano `docs: set library`.
+- **Prova sull'indice reale:** il server, sull'indice di `torven-docs`, restituisce le stesse citazioni del pannello (`intel-sdm-vol3a` rev. 093 §12.11.1 (p. 400)) e trova i documenti di Torven (per esempio l'emendamento E0 in `K5-BACKLOG.md`).

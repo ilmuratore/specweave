@@ -1338,6 +1338,15 @@
       "write": {
         "name": "Write",
         "enable_all_context_servers": true,
+        // The built-in agent has these tools natively.
+        "context_servers": {
+          "specweave-docs": {
+            "tools": {
+              "docs_read_page": false,
+              "docs_search": false,
+            },
+          },
+        },
         "tools": {
           "apply_code_action": true,
           "ask_user": false,
@@ -3065,7 +3074,13 @@
   // Default: 60
   "context_server_timeout": 60,
   // Configures context servers for use by the agent.
-  "context_servers": {},
+  "context_servers": {
+    // SpecWeave: the documentation library for external agents (Claude Agent, Codex). Its
+    // command is provided by SpecWeave; disable it with "enabled": false.
+    "specweave-docs": {
+      "settings": {},
+    },
+  },
   // Configures agent servers available in the agent panel.
   "agent_servers": {},
   "debugger": {

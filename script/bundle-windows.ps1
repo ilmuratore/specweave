@@ -123,8 +123,9 @@ function GenerateLicenses {
 
 function BuildSpecWeave {
     Write-Output "Building SpecWeave, its CLI and the update helper, for channel: $channel"
-    cargo --config .cargo/bundle-config.toml build --release --package zed --package cli --package auto_update_helper --target $target
+    cargo --config .cargo/bundle-config.toml build --release --package zed --package cli --package auto_update_helper --package specweave_docs_mcp --target $target
     Copy-Item -Path "$CargoOutDir\specweave.exe" -Destination "$innoDir\$appExeName.exe" -Force
+    Copy-Item -Path "$CargoOutDir\specweave-docs-mcp.exe" -Destination "$innoDir\specweave-docs-mcp.exe" -Force
     Copy-Item -Path "$CargoOutDir\cli.exe" -Destination "$innoDir\bin\specweave.exe" -Force
     Move-Item -Path "$innoDir\zed.sh" -Destination "$innoDir\bin\specweave" -Force
     Copy-Item -Path "$CargoOutDir\auto-update-helper.exe" -Destination "$innoDir\tools\auto_update_helper.exe" -Force
