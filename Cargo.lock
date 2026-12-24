@@ -17774,13 +17774,35 @@ version = "0.1.0"
 dependencies = [
  "agent",
  "agent-client-protocol",
+ "agent_settings",
  "anyhow",
+ "context_server",
+ "extension",
+ "fs",
  "gpui",
+ "log",
+ "project",
  "schemars 1.0.4",
  "serde",
  "serde_json",
+ "settings",
  "specweave_docs",
  "specweave_docs_ui",
+ "tempfile",
+ "util",
+ "workspace",
+]
+
+[[package]]
+name = "specweave_docs_mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "specweave_docs",
+ "tempfile",
 ]
 
 [[package]]

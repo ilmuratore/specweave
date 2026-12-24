@@ -9,7 +9,7 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use specweave_docs::{
     HIGHLIGHT_END, HIGHLIGHT_START, Index, Library, PdfEngine, SearchQuery, SourceKind,
-    UpdateReport,
+    UpdateReport, tools,
 };
 use tempfile::TempDir;
 
@@ -433,4 +433,40 @@ fn concurrent_pdf_operations_are_safe() {
             });
         }
     });
+}
+
+#[test]
+fn agent_tools_return_citations_and_exact_text() {
+    let library = TestLibrary::new();
+    let index = Index::open_in_memory().expect("index");
+    library.update(&index, Some(engine()));
+
+    let results = tools::search(&index, "encrypted", None, None).expect("search");
+    assert_eq!(
+        results,
+        "1. `test-manual` rev. 001 §12.11.1 (p. 2)\n   Test manual — id `test-manual`, page 2\n   12.11.1 Microcode Update A microcode update contains **encrypted** data.\n"
+    );
+    assert_eq!(
+        tools::search(&index, "nothing-like-this", None, None).expect("search"),
+        "No results for “nothing-like-this”."
+    );
+
+    let page = tools::read_page(&index, "test-manual", 2).expect("read page");
+    assert!(page.starts_with("`test-manual` rev. 001 §12.11.1 (p. 2)\nTest manual\n\n"));
+    assert!(page.contains("A microcode update contains encrypted data."));
+    let section = tools::read_page(&index, "docs/adr/ADR-9101.md", 2).expect("read section");
+    assert!(
+        section.starts_with("`docs/adr/ADR-9101.md` §Decisione (torven b751f91)\nADR-9101 Energia")
+    );
+
+    let missing = tools::read_page(&index, "unknown", 1).expect_err("unknown document");
+    assert_eq!(
+        missing.to_string(),
+        "`unknown` is not in the documentation library"
+    );
+    let beyond = tools::read_page(&index, "test-manual", 9).expect_err("missing page");
+    assert_eq!(
+        beyond.to_string(),
+        "`test-manual` has 3 pages; page 9 does not exist"
+    );
 }

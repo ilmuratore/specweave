@@ -160,6 +160,11 @@ impl DocsStore {
         cx.global::<GlobalDocsStore>().0.clone()
     }
 
+    /// The SQLite file of the documentation index.
+    pub fn index_path(&self) -> &Path {
+        &self.index_path
+    }
+
     pub fn library_root(&self) -> Option<&Path> {
         self.library_root.as_deref()
     }
@@ -297,19 +302,19 @@ impl DocsStore {
     }
 
     pub fn search(&self, query: SearchQuery, cx: &App) -> Task<Result<Vec<SearchHit>>> {
-        self.read(cx, move |index| index.search(&query))
+        self.read_index(cx, move |index| index.search(&query))
     }
 
     pub fn document(&self, key: String, cx: &App) -> Task<Result<Option<IndexedDocument>>> {
-        self.read(cx, move |index| index.document(&key))
+        self.read_index(cx, move |index| index.document(&key))
     }
 
     pub fn page(&self, key: String, page: u32, cx: &App) -> Task<Result<Option<IndexedPage>>> {
-        self.read(cx, move |index| index.page(&key, page))
+        self.read_index(cx, move |index| index.page(&key, page))
     }
 
     pub fn bookmarks(&self, key: String, cx: &App) -> Task<Result<Vec<Bookmark>>> {
-        self.read(cx, move |index| index.bookmarks(&key))
+        self.read_index(cx, move |index| index.bookmarks(&key))
     }
 
     /// Renders 1-based `page` of the PDF with catalog id `key`, `width` pixels wide.
@@ -324,7 +329,8 @@ impl DocsStore {
         cx.background_spawn(async move { engine.render(&path, page, width) })
     }
 
-    fn read<T: Send + 'static>(
+    /// Runs `read` on the index, in the background.
+    pub fn read_index<T: Send + 'static>(
         &self,
         cx: &App,
         read: impl FnOnce(&Index) -> Result<T> + Send + 'static,

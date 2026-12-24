@@ -59,7 +59,7 @@ if [[ ! "$lld_version" =~ LLD\ ([0-9]+)\. ]] || (( BASH_REMATCH[1] < 12 )); then
 fi
 
 cargo --config .cargo/bundle-config.toml rustc --release --target "${target_triple}" --package zed --bin specweave -- -C linker="$CC" -C llvm-args=-addrsig -C link-arg=-fuse-ld=lld -C link-arg=--ld-path="$lld" -C link-arg=-Wl,--icf=safe
-cargo --config .cargo/bundle-config.toml build --release --target "${target_triple}" --package cli
+cargo --config .cargo/bundle-config.toml build --release --target "${target_triple}" --package cli --package specweave_docs_mcp
 # Build remote_server in separate invocation to prevent feature unification from other crates
 # from influencing dynamic libraries required by it.
 if [[ "$remote_server_triple" == "$musl_triple" ]]; then
@@ -97,6 +97,7 @@ remote_server_archive="specweave-remote-server-linux-${arch}.gz"
 mkdir -p "${app_dir}/bin" "${app_dir}/libexec/remote_servers"
 llvm-objcopy --strip-unneeded "${target_dir}/${target_triple}/release/specweave" "${app_dir}/libexec/specweave-editor"
 llvm-objcopy --strip-debug --discard-all "${target_dir}/${target_triple}/release/cli" "${app_dir}/bin/specweave"
+llvm-objcopy --strip-debug --discard-all "${target_dir}/${target_triple}/release/specweave-docs-mcp" "${app_dir}/libexec/specweave-docs-mcp"
 llvm-objcopy --strip-debug --discard-all "${target_dir}/${remote_server_triple}/release/remote-server" "${temp_dir}/remote_server"
 gzip -f --stdout --best "${temp_dir}/remote_server" > "${target_dir}/${remote_server_archive}"
 cp "${target_dir}/${remote_server_archive}" "${app_dir}/libexec/remote_servers/${remote_server_archive}"

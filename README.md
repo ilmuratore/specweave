@@ -25,11 +25,11 @@ Passi 1 e 1b (questa base):
 - aggiornamenti di Zed bloccati: SpecWeave non scarica mai versioni di Zed;
 - pacchetti per Windows e Linux; il server per i workspace remoti (SSH, WSL) è incluso nel pacchetto e non viene scaricato da zed.dev.
 
-Passo 2 (motore documenti, in corso):
+Passi 2 e 2b (motore documenti):
 
 - pannello **Docs** (menu View → Documentation Panel): ricerca a testo pieno nella biblioteca `torven-docs`, PDF dei vendor e specchio della documentazione di Torven, con filtri per vendor, insieme, tipo e rilevanza;
 - lettore PDF integrato e citazione in un clic nel formato di GOVERNANCE di Torven, per esempio `intel-sdm-vol3a` rev. 093 §12.11.1 (p. 400);
-- strumenti `docs_search` e `docs_read_page` per l'agente, che così cerca e cita la biblioteca.
+- strumenti `docs_search` e `docs_read_page` per l'agente integrato e, tramite il server MCP `specweave-docs`, per Claude Agent e Codex, che così cercano e citano la biblioteca invece di cercare su internet.
 
 Per usarlo: comando `docs: set library` (o impostazione `specweave.docs.library`) con il percorso del clone di `torven-docs`; la prima indicizzazione richiede circa due minuti, poi è incrementale.
 
@@ -43,7 +43,7 @@ Prerequisiti e dipendenze di sistema sono quelli di Zed, descritti in `docs/src/
 cargo run --release
 ```
 
-L'eseguibile si chiama `specweave`. Il motore documenti usa PDFium: per `cargo run` e per i test va scaricato una volta con `script/download-pdfium` (Linux) o `script\download-pdfium.ps1` (Windows), che lo mettono in `target/pdfium`; gli installer lo includono.
+L'eseguibile si chiama `specweave`; per gli agenti esterni serve anche il server della documentazione: `cargo build -p specweave_docs_mcp`. Il motore documenti usa PDFium: per `cargo run` e per i test va scaricato una volta con `script/download-pdfium` (Linux) o `script\download-pdfium.ps1` (Windows), che lo mettono in `target/pdfium`; gli installer lo includono.
 
 Pacchetti:
 
