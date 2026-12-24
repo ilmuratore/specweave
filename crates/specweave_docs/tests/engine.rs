@@ -253,6 +253,15 @@ fn filters_restrict_the_results() {
     };
     assert_eq!(processor("Intel"), 2);
     assert_eq!(processor("AMD"), 0);
+
+    let facets = index.facets().expect("facets");
+    assert_eq!(facets.vendors, vec!["AMD", "Intel", "Torven"]);
+    assert_eq!(facets.sets, vec!["test"]);
+    assert_eq!(
+        facets.document_kinds,
+        vec!["architecture-manual", "torven-doc"]
+    );
+    assert_eq!(facets.relevances, vec!["target"]);
 }
 
 #[test]

@@ -137,6 +137,15 @@ pub struct UpdateReport {
     pub cancelled: bool,
 }
 
+/// The values present in the index for each search filter.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Facets {
+    pub vendors: Vec<String>,
+    pub sets: Vec<String>,
+    pub document_kinds: Vec<String>,
+    pub relevances: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IndexStatus {
     pub documents: usize,
@@ -416,6 +425,20 @@ impl Index {
             documents,
             pages,
             problems,
+        })
+    }
+
+    pub fn facets(&self) -> Result<Facets> {
+        let values = |column: &str| -> Result<Vec<String>> {
+            self.connection.select::<String>(&format!(
+                "SELECT DISTINCT {column} FROM documents WHERE {column} IS NOT NULL ORDER BY {column}"
+            ))?()
+        };
+        Ok(Facets {
+            vendors: values("vendor")?,
+            sets: values("set_name")?,
+            document_kinds: values("document_kind")?,
+            relevances: values("relevance")?,
         })
     }
 

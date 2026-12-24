@@ -8,8 +8,8 @@ mod markdown;
 mod pdf;
 
 pub use index::{
-    HIGHLIGHT_END, HIGHLIGHT_START, Index, IndexStatus, IndexedDocument, IndexedPage, SearchHit,
-    SearchQuery, UpdateProgress, UpdateReport, citation, fts_query,
+    Facets, HIGHLIGHT_END, HIGHLIGHT_START, Index, IndexStatus, IndexedDocument, IndexedPage,
+    SearchHit, SearchQuery, UpdateProgress, UpdateReport, citation, fts_query,
 };
 pub use library::{FileProblem, Library, Mirror, Source, SourceKind};
 pub use pdf::{Bookmark, PdfEngine, RenderedPage};
