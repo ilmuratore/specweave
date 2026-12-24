@@ -1,0 +1,19 @@
+SpecWeave
+Copyright 2026 Simone Iengo
+
+SpecWeave is a code editor based on Zed (https://github.com/zed-industries/zed),
+Copyright 2022 - 2025 Zed Industries, Inc. It is not made or endorsed by Zed
+Industries.
+
+SpecWeave is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+SpecWeave is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+The full license text is at https://www.gnu.org/licenses/gpl-3.0.html, and the
+source code is at https://github.com/ilmuratore/specweave. The licenses of the
+third-party components are listed in "Help > View Dependency Licenses".

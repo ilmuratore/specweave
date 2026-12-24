@@ -1,50 +1,55 @@
-# Zed
+# SpecWeave
 
-[![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
-[![CI](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml/badge.svg)](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml)
+Ambiente di sviluppo locale per **Torven**: editor di codice completo con Git, terminale e LSP, più un motore di documentazione e un motore AI integrati per cercare, citare e usare la documentazione tecnica durante lo sviluppo del sistema operativo, delle sue applicazioni e dei suoi driver.
 
-Welcome to Zed, a high-performance, multiplayer code editor from the creators of [Atom](https://github.com/atom/atom) and [Tree-sitter](https://github.com/tree-sitter/tree-sitter).
+> Stato: base importata da Zed e rinominata. Il motore documenti e il motore AI non sono ancora integrati.
 
-![Zed screenshot](./assets/readme/screenshot.png)
+## Base
 
----
+SpecWeave è un fork di [Zed](https://github.com/zed-industries/zed), importato con tutta la storia Git il 2026-12-23 dal commit `7fc0876`. Zed resta configurato come remoto `upstream` e i suoi aggiornamenti si integrano con un merge periodico ([procedura](docs/specweave/UPSTREAM.md)).
 
-### Installation
+"Zed" è un marchio di Zed Industries: SpecWeave non lo usa come nome del prodotto e non è approvato da Zed Industries.
 
-On macOS, Linux, and Windows you can [download Zed directly](https://zed.dev/download) or install Zed via your local package manager ([macOS](https://zed.dev/docs/installation#macos)/[Linux](https://zed.dev/docs/linux#installing-via-a-package-manager)/[Windows](https://zed.dev/docs/windows#package-managers)).
+## Licenza
 
-Other platforms are not yet available:
+- Il codice di Zed mantiene le sue licenze: GPL-3.0-or-later per l'applicazione e la maggior parte dei crate, Apache-2.0 per alcuni crate (`LICENSE-GPL`, `LICENSE-APACHE` e il campo `license` di ogni `Cargo.toml`).
+- Le modifiche di SpecWeave sono distribuite sotto GPL-3.0-or-later. Copyright delle modifiche: Simone Iengo.
+- Il codice di Torven sviluppato con SpecWeave non eredita la licenza dell'editor.
 
-- Web ([tracking discussion](https://github.com/zed-industries/zed/discussions/26195))
+## Cosa cambia rispetto a Zed
 
-### Developing Zed
+Passi 1 e 1b (questa base):
 
-- [Building Zed for macOS](./docs/src/development/macos.md)
-- [Building Zed for Linux](./docs/src/development/linux.md)
-- [Building Zed for Windows](./docs/src/development/windows.md)
+- nome dell'applicazione, eseguibile `specweave`, identificatori, icone e cartelle di dati e configurazione propri, così SpecWeave non tocca un'eventuale installazione di Zed;
+- servizi di Zed disattivati nelle impostazioni predefinite: telemetria, aggiornamento automatico, pulsante di accesso, pannello di collaborazione, previsioni di modifica ospitate;
+- aggiornamenti di Zed bloccati: SpecWeave non scarica mai versioni di Zed;
+- pacchetti per Windows e Linux; il server per i workspace remoti (SSH, WSL) è incluso nel pacchetto e non viene scaricato da zed.dev.
 
-### Contributing
+Il piano completo e le decisioni sono in [ARCHITETTURA](docs/specweave/ARCHITETTURA.md) e [TRACKER](docs/specweave/TRACKER.md).
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for ways you can contribute to Zed.
+## Compilare ed eseguire
 
-Also... we're hiring! Check out our [jobs](https://zed.dev/jobs) page for open roles.
+Prerequisiti e dipendenze di sistema sono quelli di Zed, descritti in `docs/src/development/` (Windows, Linux, macOS).
 
-### Licensing
+```text
+cargo run --release
+```
 
-Zed source code is licensed primarily under GPL-3.0-or-later, with Apache-2.0 components where marked.
+L'eseguibile si chiama `specweave`.
 
-License information for third party dependencies must be correctly provided for CI to pass.
+Pacchetti:
 
-We use [`cargo-about`](https://github.com/EmbarkStudios/cargo-about) to automatically comply with open source licenses. If CI is failing, check the following:
+- Windows: `script/bundle-windows.ps1` crea l'installer `target\SpecWeave-x86_64.exe` (servono Visual Studio con gli strumenti C++, CMake e Inno Setup 6 o 7). Per i workspace remoti su Linux, compilare prima il server con `script/bundle-linux`, per esempio in WSL, e passarlo con `-LinuxRemoteServer`.
+- Linux: `script/bundle-linux` crea `target/release/specweave-linux-x86_64.tar.gz`; `script/install-linux` compila e installa in `~/.local`.
 
-- Is it showing a `no license specified` error for a crate you've created? If so, add `publish = false` under `[package]` in your crate's Cargo.toml.
-- Is the error `failed to satisfy license requirements` for a dependency? If so, first determine what license the project has and whether this system is sufficient to comply with this license's requirements. If you're unsure, ask a lawyer. Once you've verified that this system is acceptable add the license's SPDX identifier to the `accepted` array in `script/licenses/zed-licenses.toml`.
-- Is `cargo-about` unable to find the license for a dependency? If so, add a clarification field at the end of `script/licenses/zed-licenses.toml`, as specified in the [cargo-about book](https://embarkstudios.github.io/cargo-about/cli/generate/config.html#crate-configuration).
+Dettagli e limiti nel [TRACKER](docs/specweave/TRACKER.md#pacchetti).
 
-## Sponsorship
+## Ecosistema Torven
 
-Zed is developed by **Zed Industries, Inc.**, a for-profit company.
+| Repository | Ruolo |
+|---|---|
+| `ilmuratore/torven` | Sistema operativo |
+| `ilmuratore/torven-docs` | Biblioteca documentale: PDF, catalogo, copertura |
+| `ilmuratore/specweave` | Questo ambiente di sviluppo |
 
-If you’d like to financially support the project, you can do so via GitHub Sponsors.
-Sponsorships go directly to Zed Industries and are used as general company revenue.
-There are no perks or entitlements associated with sponsorship.
+Il README originale di Zed è in [docs/specweave/README-ZED.md](docs/specweave/README-ZED.md).

@@ -352,14 +352,16 @@ impl Render for Onboarding {
                                     .child(
                                         v_flex()
                                             .child(
-                                                Headline::new("Welcome to Zed")
+                                                Headline::new("Welcome to SpecWeave")
                                                     .size(HeadlineSize::Small),
                                             )
                                             .child(
-                                                Label::new("The editor for what's next")
-                                                    .color(Color::Muted)
-                                                    .size(LabelSize::Small)
-                                                    .italic(),
+                                                Label::new(
+                                                    "The development environment for Torven",
+                                                )
+                                                .color(Color::Muted)
+                                                .size(LabelSize::Small)
+                                                .italic(),
                                             ),
                                     ),
                             )

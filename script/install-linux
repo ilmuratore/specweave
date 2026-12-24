@@ -5,18 +5,15 @@ set -euxo pipefail
 if [[ $# -gt 0 ]]; then
   echo "
   Usage: ${0##*/}
-  Builds and installs zed onto your system into ~/.local, making it available as ~/.local/bin/zed.
+  Builds and installs SpecWeave into ~/.local, making it available as ~/.local/bin/specweave.
 
-  Before running this you should ensure you have all the build dependencies installed with `./script/linux`.
+  Before running this you should ensure you have all the build dependencies installed with ./script/linux.
   "
   exit 1
 fi
-export ZED_CHANNEL=$(<crates/zed/RELEASE_CHANNEL)
-export ZED_UPDATE_EXPLANATION="You need to fetch and rebuild zed in $(pwd)"
+export SPECWEAVE_CHANNEL="${SPECWEAVE_CHANNEL:-stable}"
 script/bundle-linux
 
-arch="$(uname -m)"
-commit=$(git rev-parse HEAD | cut -c 1-7)
-archive="zed-linux-${arch}.tar.gz"
-export ZED_BUNDLE_PATH="${CARGO_TARGET_DIR:-target}/release/${archive}"
+SPECWEAVE_BUNDLE_PATH="${CARGO_TARGET_DIR:-target}/release/specweave-linux-$(uname -m).tar.gz"
+export SPECWEAVE_BUNDLE_PATH
 script/install.sh

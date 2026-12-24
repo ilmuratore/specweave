@@ -238,7 +238,8 @@ impl DockerExecConnection {
             _ => version.to_string(),
         };
         let binary_name = format!(
-            "zed-remote-server-{}-{}",
+            "{}-{}-{}",
+            paths::REMOTE_SERVER_BINARY_PREFIX,
             release_channel.dev_name(),
             version_str
         );

@@ -46,10 +46,10 @@ pub enum Target {
 pub fn compile(target: Target) -> Result<(), Box<dyn std::error::Error>> {
     let channel = std::env::var("RELEASE_CHANNEL").unwrap_or_default();
     let (icon_filename, product_name) = match channel.as_str() {
-        "stable" => ("app-icon.ico", "Zed"),
-        "preview" => ("app-icon-preview.ico", "Zed Preview"),
-        "nightly" => ("app-icon-nightly.ico", "Zed Nightly"),
-        _ => ("app-icon-dev.ico", "Zed Dev"),
+        "stable" => ("app-icon.ico", "SpecWeave"),
+        "preview" => ("app-icon-preview.ico", "SpecWeave Preview"),
+        "nightly" => ("app-icon-nightly.ico", "SpecWeave Nightly"),
+        _ => ("app-icon-dev.ico", "SpecWeave Dev"),
     };
     // Keep checkout paths out of the generated .rc and its preprocessed copy.
     // Both rc.exe and llvm-rc search the directory containing the resources.
@@ -114,8 +114,8 @@ BEGIN
             VALUE "FileVersion", "{pkg_version}\0"
             VALUE "ProductName", "{product_name}\0"
             VALUE "ProductVersion", "{product_version}\0"
-            VALUE "CompanyName", "Zed Industries, Inc.\0"
-            VALUE "LegalCopyright", "Copyright 2022 - 2025 Zed Industries, Inc.\0"
+            VALUE "CompanyName", "Simone Iengo\0"
+            VALUE "LegalCopyright", "Copyright 2022 - 2025 Zed Industries, Inc. Modifiche SpecWeave: copyright 2026 Simone Iengo. GPL-3.0-or-later.\0"
         END
     END
     BLOCK "VarFileInfo"

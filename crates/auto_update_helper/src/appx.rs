@@ -29,9 +29,9 @@ impl Action {
 
     pub fn run(self, app_dir: &Path) -> Result<()> {
         let name = match option_env!("RELEASE_CHANNEL") {
-            Some("stable") => "ZedIndustries.Zed",
-            Some("preview") => "ZedIndustries.Zed.Preview",
-            Some("nightly") => "ZedIndustries.Zed.Nightly",
+            Some("stable") => "Ilmuratore.SpecWeave",
+            Some("preview") => "Ilmuratore.SpecWeave.Preview",
+            Some("nightly") => "Ilmuratore.SpecWeave.Nightly",
             _ => bail!("No Explorer extension for this build"),
         };
 
@@ -81,7 +81,7 @@ impl Action {
 fn package_urls(app_dir: &Path) -> Result<(Url, Url)> {
     let directory = Url::from_directory_path(app_dir)
         .map_err(|()| anyhow::anyhow!("Invalid install path: {}", app_dir.display()))?;
-    let package = directory.join("appx/Zed.appx")?;
+    let package = directory.join("appx/SpecWeave.appx")?;
     Ok((directory, package))
 }
 
@@ -95,7 +95,7 @@ mod tests {
         assert_eq!(directory.as_str(), "file:///C:/Zed%20Nightly%20%231/");
         assert_eq!(
             package.as_str(),
-            "file:///C:/Zed%20Nightly%20%231/appx/Zed.appx"
+            "file:///C:/Zed%20Nightly%20%231/appx/SpecWeave.appx"
         );
         Ok(())
     }

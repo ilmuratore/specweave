@@ -162,6 +162,12 @@ pub fn test_settings() -> &'static str {
             }),
             &mut value,
         );
+        // SpecWeave defaults the edit prediction provider to "none"; Zed's
+        // test suites are written against its "zed" default.
+        util::merge_non_null_json_value_into(
+            serde_json::json!({ "edit_predictions": { "provider": "zed" } }),
+            &mut value,
+        );
         value.as_object_mut().unwrap().remove("languages");
         serde_json::to_string(&value).unwrap()
     });
