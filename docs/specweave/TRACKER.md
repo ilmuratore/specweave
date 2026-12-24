@@ -5,16 +5,16 @@
 | Campo | Valore |
 |---|---|
 | Base Zed | `7fc0876349576444bde0d3f09c4a342e5f3832b8` (2026-12-23) |
-| Passo attivo | 1 e 1b — rinomina, servizi di Zed disattivati, pacchetti, icone e server remoto |
+| Passo attivo | 2 — motore documenti ([progetto](PASSO-2-DOCUMENTI.md)) |
 | Vecchio SpecWeave | ramo `legacy-codex` |
 
 ## Passi
 
 | Passo | Contenuto | Stato |
 |---|---|---|
-| 1 | Nome, eseguibile, identificatori e cartelle propri; servizi di Zed spenti nelle impostazioni predefinite; documenti | Fatto, da provare su Windows |
-| 1b | Pacchetti e installer per Windows e Linux, icone proprie, server remoto incluso nel pacchetto, aggiornamenti di Zed bloccati | Fatto, da provare su Windows |
-| 2 | Motore documenti (`specweave_docs`): indice, ricerca, parser e manifest da `legacy-codex`, lettura di `catalog.json` | Da fare |
+| 1 | Nome, eseguibile, identificatori e cartelle propri; servizi di Zed spenti nelle impostazioni predefinite; documenti | Fatto, provato su Windows (PR #16) |
+| 1b | Pacchetti e installer per Windows e Linux, icone proprie, server remoto incluso nel pacchetto, aggiornamenti di Zed bloccati | Fatto, installer provato su Windows (PR #16) |
+| 2 | Motore documenti: `catalog.json` e specchio della documentazione di Torven in `torven-docs`, indice FTS5, ricerca, lettore PDF, citazioni, strumenti per l'agente | In corso: progetto approvato |
 | 3 | Motore AI locale (`specweave_llm`): llama.cpp con Vulkan come fornitore di modelli | Da fare |
 | 4 | Strumenti Torven: citazioni, tracciabilità, gate e log | Da fare |
 
@@ -97,3 +97,4 @@ Icone: sorgente `crates/zed/resources/app-icon.svg.in`; `script/generate-app-ico
 | SW-D06 | 2026-12-23 | Server remoto incluso nel pacchetto e caricato sull'host, con nome e cartella propri; nessun download da zed.dev |
 | SW-D07 | 2026-12-23 | Aggiornamento automatico rinominato e bloccato con `ZED_UPDATE_EXPLANATION` fino a un canale di release di SpecWeave |
 | SW-D08 | 2026-12-23 | Icona provvisoria: S con due fili di trama, colori diversi per canale, generata da un unico SVG |
+| SW-D09 | 2026-12-24 | Passo 2: PDFium per estrazione e lettore; `torven-docs` unica fonte, con lo specchio della documentazione di Torven (decisioni D-2.1–D-2.6 in [PASSO-2-DOCUMENTI](PASSO-2-DOCUMENTI.md)) |
