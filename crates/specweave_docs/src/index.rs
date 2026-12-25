@@ -11,6 +11,7 @@ use crate::{
     markdown,
     paragraphs::{Paragraph, ParagraphKind, document_paragraphs},
     pdf::{Bookmark, PdfEngine},
+    rerank::Rerank,
 };
 
 const MIGRATION_DOMAIN: &str = "specweave_docs";
@@ -104,6 +105,8 @@ const SNIPPET_TOKENS: i32 = 24;
 /// The weight in `docs_extract` of the heading and caption a paragraph falls under, against 1
 /// for its own text: they place a table row such as "Header Version 0 4" under its subject.
 const CONTEXT_WEIGHT: f64 = 0.5;
+/// The word matches `docs_extract` asks the reranker to order.
+const RERANK_CANDIDATES: u32 = 60;
 /// The most paragraphs of one table that `docs_extract` returns whole.
 const MAX_TABLE_PARAGRAPHS: u32 = 80;
 
@@ -143,6 +146,13 @@ impl SearchHit {
             self.page,
         )
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Extraction {
+    pub passages: Vec<Passage>,
+    /// Why the reranker given to [`Index::extract`] could not order the paragraphs.
+    pub rerank_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -631,22 +641,83 @@ impl Index {
     /// The paragraphs that best match any word of `query`, with the caption of their table and
     /// the text they continue from or into on the next page. Passages are grouped by document,
     /// best match first, and follow the page order within each document.
-    pub fn extract(&self, query: &ExtractQuery) -> Result<Vec<Passage>> {
+    ///
+    /// With a reranker, the best [`RERANK_CANDIDATES`] word matches are ordered by it, each
+    /// read with the heading and caption it falls under; if it fails, the word matches keep
+    /// their order and [`Extraction::rerank_error`] says why.
+    pub fn extract(
+        &self,
+        query: &ExtractQuery,
+        reranker: Option<&mut dyn Rerank>,
+    ) -> Result<Extraction> {
         let Some(fts_query) = fts_any_query(&query.text) else {
-            return Ok(Vec::new());
+            return Ok(Extraction::default());
         };
         let limit = u32::try_from(query.limit).unwrap_or(u32::MAX);
-        let hits = self
-            .connection
-            .select_bound::<(&str, Option<&str>, u32), StoredParagraph>(&format!(
-                "SELECT p.document, p.position, p.page, p.kind, p.continues, p.body, p.section
-                     FROM paragraphs_fts
-                     JOIN paragraphs p ON p.id = paragraphs_fts.rowid
-                     JOIN documents d ON d.key = p.document
-                     WHERE paragraphs_fts MATCH ?1 AND (?2 IS NULL OR d.vendor = ?2)
-                     ORDER BY bm25(paragraphs_fts, 1.0, {CONTEXT_WEIGHT})
-                     LIMIT ?3"
-            ))?((&fts_query, query.vendor.as_deref(), limit))?;
+        let candidates = if reranker.is_some() {
+            limit.max(RERANK_CANDIDATES)
+        } else {
+            limit
+        };
+        let rows = self.connection.select_bound::<
+            (&str, Option<&str>, u32),
+            (String, u32, u32, String, bool, String, Option<String>, String),
+        >(&format!(
+            "SELECT p.document, p.position, p.page, p.kind, p.continues, p.body, p.section, p.context
+                 FROM paragraphs_fts
+                 JOIN paragraphs p ON p.id = paragraphs_fts.rowid
+                 JOIN documents d ON d.key = p.document
+                 WHERE paragraphs_fts MATCH ?1 AND (?2 IS NULL OR d.vendor = ?2)
+                 ORDER BY bm25(paragraphs_fts, 1.0, {CONTEXT_WEIGHT})
+                 LIMIT ?3"
+        ))?((&fts_query, query.vendor.as_deref(), candidates))?;
+        let rows: Vec<(StoredParagraph, String)> = rows
+            .into_iter()
+            .map(
+                |(document, position, page, kind, continues, body, section, context)| {
+                    (
+                        (document, position, page, kind, continues, body, section),
+                        context,
+                    )
+                },
+            )
+            .collect();
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let mut rerank_error = None;
+        let hits: Vec<StoredParagraph> = match reranker {
+            Some(reranker) if !rows.is_empty() => {
+                let documents: Vec<String> = rows
+                    .iter()
+                    .map(|(paragraph, context)| {
+                        if context.is_empty() {
+                            paragraph.5.clone()
+                        } else {
+                            format!("{context}\n{}", paragraph.5)
+                        }
+                    })
+                    .collect();
+                match reranker.scores(&query.text, &documents) {
+                    Ok(scores) => {
+                        let mut ranked: Vec<_> = rows.into_iter().zip(scores).collect();
+                        // Stable: equal scores keep the order of the word matches.
+                        ranked.sort_by(|(_, a), (_, b)| b.total_cmp(a));
+                        ranked
+                            .into_iter()
+                            .take(limit)
+                            .map(|((paragraph, _), _)| paragraph)
+                            .collect()
+                    }
+                    Err(error) => {
+                        rerank_error = Some(format!("{error:#}"));
+                        rows.into_iter()
+                            .take(limit)
+                            .map(|(paragraph, _)| paragraph)
+                            .collect()
+                    }
+                }
+            }
+            _ => rows.into_iter().map(|(paragraph, _)| paragraph).collect(),
+        };
 
         let mut order: Vec<String> = Vec::new();
         let mut chosen: HashMap<String, BTreeMap<u32, StoredParagraph>> = HashMap::new();
@@ -718,7 +789,10 @@ impl Index {
             }
             passages.extend(current);
         }
-        Ok(passages)
+        Ok(Extraction {
+            passages,
+            rerank_error,
+        })
     }
 
     /// The caption of the table a text paragraph belongs to: the last heading or caption

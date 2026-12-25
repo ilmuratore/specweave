@@ -3,7 +3,9 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use specweave_docs::{Index, tools};
+use std::{path::PathBuf, sync::Mutex};
+
+use specweave_docs::{Index, rerank::RerankService, tools};
 
 const SERVER_NAME: &str = "specweave-docs";
 /// Protocol versions this server speaks, newest first.
@@ -23,6 +25,8 @@ const INVALID_PARAMS: i64 = -32602;
 
 pub struct Server {
     index: Index,
+    /// Started on the first `docs_extract` and kept for the session.
+    reranker: Mutex<RerankService>,
 }
 
 #[derive(Deserialize)]
@@ -71,8 +75,12 @@ struct ReadPageArguments {
 }
 
 impl Server {
-    pub fn new(index: Index) -> Self {
-        Self { index }
+    /// `models` is the folder that `docs: download models` fills in SpecWeave.
+    pub fn new(index: Index, models: PathBuf) -> Self {
+        Self {
+            index,
+            reranker: Mutex::new(RerankService::new(models)),
+        }
     }
 
     /// Handles one JSON-RPC message and returns the response, or nothing for notifications.
@@ -141,11 +149,17 @@ impl Server {
                 .map_err(anyhow::Error::from)
                 .and_then(|arguments| {
                     self.require_documents()?;
+                    // Requests are handled one at a time, so the lock is never contended.
+                    let mut reranker = self
+                        .reranker
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     tools::extract(
                         &self.index,
                         &arguments.question,
                         arguments.vendor,
                         arguments.limit,
+                        reranker.reranker(),
                     )
                 }),
             tools::SEARCH_TOOL_NAME => serde_json::from_value::<SearchArguments>(arguments)
@@ -288,6 +302,9 @@ mod tests {
     use pretty_assertions::assert_eq;
     use specweave_docs::Library;
 
+    const NO_MODELS: &str =
+        "the local models are not downloaded: run `docs: download models` in SpecWeave";
+
     /// A library with no PDFs and one mirrored Markdown document, so the tests need no PDFium.
     fn server() -> (tempfile::TempDir, Server) {
         let directory = tempfile::tempdir().expect("temporary directory");
@@ -313,7 +330,8 @@ mod tests {
         index
             .update(&library, None, &|| false, &mut |_| {})
             .expect("update");
-        (directory, Server::new(index))
+        let models = directory.path().join("models");
+        (directory, Server::new(index, models))
     }
 
     fn request(server: &Server, message: Value) -> Value {
@@ -407,7 +425,7 @@ mod tests {
         assert_eq!(
             tool_text(&extract),
             (
-                tools::extract(&server.index, "CPPC", None, None)
+                tools::extract(&server.index, "CPPC", None, None, Err(NO_MODELS.into()))
                     .expect("extract")
                     .as_str(),
                 false
@@ -417,6 +435,11 @@ mod tests {
             tool_text(&extract)
                 .0
                 .ends_with("section 2\n\nUsare HWP e CPPC.\n")
+        );
+        assert!(
+            tool_text(&extract)
+                .0
+                .contains(&format!("ordered by word matches only ({NO_MODELS})"))
         );
     }
 
@@ -467,7 +490,10 @@ mod tests {
 
     #[test]
     fn an_empty_index_explains_what_to_do() {
-        let server = Server::new(Index::open_in_memory().expect("index"));
+        let server = Server::new(
+            Index::open_in_memory().expect("index"),
+            PathBuf::from("models"),
+        );
         let response = request(
             &server,
             json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "docs_search", "arguments": { "query": "x" } } }),

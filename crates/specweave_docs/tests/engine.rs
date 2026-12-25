@@ -9,7 +9,7 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use specweave_docs::{
     HIGHLIGHT_END, HIGHLIGHT_START, Index, Library, PdfEngine, SearchQuery, SourceKind,
-    UpdateReport, tools,
+    UpdateReport, rerank::Rerank, tools,
 };
 use tempfile::TempDir;
 
@@ -484,11 +484,17 @@ fn extracts_whole_tables_and_text_continued_across_pages() {
 
     // The caption matches: the table comes whole, through its continuation on page 2, with
     // the running header left out and each passage cited under its own section.
-    let table =
-        tools::extract(&index, "update header fields", Some("AMD".into()), None).expect("extract");
+    let table = tools::extract(
+        &index,
+        "update header fields",
+        Some("AMD".into()),
+        None,
+        Err("no models".into()),
+    )
+    .expect("extract");
     assert_eq!(
         table,
-        "Passages for “update header fields”, copied exactly from the library; table captions \
+        "Passages for “update header fields”, ordered by word matches only (no models), copied exactly from the library; table captions \
          and text continued across pages are included as context.\n\
          \n### `test-table` rev. 001 §9.1.1 (p. 1)\nTest table — id `test-table`, page 1\n\
          \n9.1.1 Update Header\n\
@@ -507,10 +513,17 @@ fn extracts_whole_tables_and_text_continued_across_pages() {
     );
 
     // A paragraph that does not end on its page comes with its continuation.
-    let continued = tools::extract(&index, "loader writes address", None, None).expect("extract");
+    let continued = tools::extract(
+        &index,
+        "loader writes address",
+        None,
+        None,
+        Err("no models".into()),
+    )
+    .expect("extract");
     assert_eq!(
         continued,
-        "Passages for “loader writes address”, copied exactly from the library; table captions \
+        "Passages for “loader writes address”, ordered by word matches only (no models), copied exactly from the library; table captions \
          and text continued across pages are included as context.\n\
          \n### `test-table` rev. 001 §9.1.2 (p. 2)\nTest table — id `test-table`, page 2\n\
          \nThe loader writes the address of the update data to the\n\
@@ -519,14 +532,97 @@ fn extracts_whole_tables_and_text_continued_across_pages() {
     );
 
     // Documents of Torven give one paragraph per block.
-    let markdown = tools::extract(&index, "HWP frequenze", None, None).expect("extract");
+    let markdown = tools::extract(&index, "HWP frequenze", None, None, Err("no models".into()))
+        .expect("extract");
     assert!(markdown.ends_with(
         "\n### `docs/adr/ADR-9101.md` §Decisione (torven b751f91)\n\
          ADR-9101 Energia — id `docs/adr/ADR-9101.md`, section 2\n\
          \nUsare HWP e CPPC per le frequenze.\n"
     ));
     assert_eq!(
-        tools::extract(&index, "the of", None, None).expect("extract"),
+        tools::extract(&index, "the of", None, None, Err("no models".into())).expect("extract"),
         "No passages for “the of”."
     );
+}
+
+/// Scores paragraphs by whether they contain a word, and records what it was asked.
+struct FakeReranker {
+    word: &'static str,
+    documents: Vec<String>,
+    fail: bool,
+}
+
+impl Rerank for FakeReranker {
+    fn scores(&mut self, _query: &str, documents: &[String]) -> anyhow::Result<Vec<f32>> {
+        self.documents = documents.to_vec();
+        if self.fail {
+            anyhow::bail!("llama-server exited");
+        }
+        Ok(documents
+            .iter()
+            .map(|document| {
+                if document.contains(self.word) {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn the_reranker_orders_the_word_matches() {
+    let library = TestLibrary::new();
+    library.write(
+        "vendor/table.pdf",
+        &std::fs::read(format!("{FIXTURES}/table.pdf")).expect("fixture"),
+    );
+    library.write_catalog(&["manual", "plain", "table"]);
+    let index = Index::open_in_memory().expect("index");
+    library.update(&index, Some(engine()));
+
+    // One paragraph is kept out of several word matches: the one the reranker scores best,
+    // which it reads with the heading and caption it falls under.
+    let mut reranker = FakeReranker {
+        word: "Revision of the",
+        documents: Vec::new(),
+        fail: false,
+    };
+    let reranked = tools::extract(
+        &index,
+        "update",
+        Some("AMD".into()),
+        Some(1),
+        Ok(&mut reranker),
+    )
+    .expect("extract");
+    assert!(reranker.documents.len() > 1);
+    assert!(reranker.documents.contains(
+        &"9.1.1 Update Header\nTable 9-1. Update Header Fields\nUpdate Revision 4 4 Revision of the update."
+            .to_string()
+    ));
+    assert!(reranked.starts_with(
+        "Passages for “update”, ordered by the local reranker, copied exactly from the library;"
+    ));
+    assert!(reranked.contains("\nUpdate Revision 4 4 Revision of the update.\n"));
+    assert!(!reranked.contains("The loader writes"));
+
+    // A failing reranker leaves the word matches in their order, and says so.
+    let mut failing = FakeReranker {
+        word: "",
+        documents: Vec::new(),
+        fail: true,
+    };
+    let fallback = tools::extract(
+        &index,
+        "update",
+        Some("AMD".into()),
+        Some(1),
+        Ok(&mut failing),
+    )
+    .expect("extract");
+    assert!(fallback.starts_with(
+        "Passages for “update”, ordered by word matches only (llama-server exited), copied exactly"
+    ));
 }

@@ -5,7 +5,7 @@
 | Campo | Valore |
 |---|---|
 | Base Zed | `7fc0876349576444bde0d3f09c4a342e5f3832b8` (2026-12-23) |
-| Passo attivo | 3a — indice per paragrafo e `docs_extract` ([progetto](PASSO-3-IA-LOCALE.md)) |
+| Passo attivo | 3b — reranker locale ([progetto](PASSO-3-IA-LOCALE.md)) |
 | Vecchio SpecWeave | ramo `legacy-codex` |
 
 ## Passi
@@ -17,7 +17,7 @@
 | 2 | Motore documenti: `catalog.json` e specchio della documentazione di Torven in `torven-docs`, indice FTS5, ricerca, lettore PDF, citazioni, strumenti per l'agente | Fatto (PR #17); ricerca e citazione provate su Windows |
 | 2b | Server MCP `specweave-docs` per gli agenti esterni (Claude Agent, Codex) | Fatto (PR #18); provato su Windows con Claude Agent e Codex |
 | 2c | Istruzioni per gli agenti: regole di lettura nelle descrizioni degli strumenti e nelle istruzioni MCP; prompt `torven` come prompt MCP e comando `docs: copy agent prompt` | Fatto (PR #19); provato su Windows con Claude Agent e Codex |
-| 3 | IA locale estrattiva ([progetto](PASSO-3-IA-LOCALE.md), approvato): 3a indice per paragrafo e `docs_extract`; 3b reranker con llama.cpp e Vulkan; 3c embedding | 3a fatto su Linux, da provare su Windows; 3b e 3c da fare |
+| 3 | IA locale estrattiva ([progetto](PASSO-3-IA-LOCALE.md), approvato): 3a indice per paragrafo e `docs_extract`; 3b reranker con llama.cpp e Vulkan; 3c embedding | 3a fatto (PR #20), provato su Windows con Claude Agent e Codex; 3b fatto su Linux, da provare su Windows; 3c da fare |
 | 4 | Strumenti Torven: citazioni, tracciabilità, gate e log | Da fare |
 
 ## Pacchetti
@@ -51,7 +51,7 @@ Icone: sorgente `crates/zed/resources/app-icon.svg.in`; `script/generate-app-ico
 
 | Crate | Contenuto |
 |---|---|
-| `specweave_docs` | Biblioteca (`catalog.json`, specchio `torven/`), verifica dei file, PDFium, Markdown, indice SQLite FTS5 per pagine e paragrafi, ricostruzione dei paragrafi dalle posizioni del testo, ricerca, estrazione, citazioni |
+| `specweave_docs` | Biblioteca (`catalog.json`, specchio `torven/`), verifica dei file, PDFium, Markdown, indice SQLite FTS5 per pagine e paragrafi, ricostruzione dei paragrafi dalle posizioni del testo, ricerca, estrazione, citazioni; reranker locale (`llama-server` come processo figlio, file fissati con SHA-256) |
 | `specweave_docs_ui` | `DocsStore` globale, pannello Docs, lettore PDF, impostazioni `specweave.docs`, azioni `docs: …` |
 | `specweave_docs_agent` | Strumenti `docs_extract`, `docs_search` e `docs_read_page` dell'agente integrato; registrazione del server MCP `specweave-docs` |
 | `specweave_docs_mcp` | Eseguibile `specweave-docs-mcp`: server MCP su stdio con gli stessi strumenti, per gli agenti esterni |
@@ -123,6 +123,7 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | SW-D06 | 2026-12-23 | Server remoto incluso nel pacchetto e caricato sull'host, con nome e cartella propri; nessun download da zed.dev |
 | SW-D07 | 2026-12-23 | Aggiornamento automatico rinominato e bloccato con `ZED_UPDATE_EXPLANATION` fino a un canale di release di SpecWeave |
 | SW-D08 | 2026-12-23 | Icona provvisoria: S con due fili di trama, colori diversi per canale, generata da un unico SVG |
+| SW-D14 | 2026-12-25 | D-3.4 emendata: `llama-server` della release ufficiale come processo figlio, con la sua API HTTP, al posto della API C di llama.cpp chiamata dal processo |
 | SW-D13 | 2026-12-25 | Passo 3a: `docs_extract` restituisce la tabella intera quando la domanda ne trova la didascalia o almeno due righe (al massimo 80 paragrafi, con le continuazioni "(Contd.)") |
 | SW-D12 | 2026-12-24 | Passo 3 approvato (D-3.1–D-3.7): IA locale solo estrattiva in tre lotti; 3a senza modelli |
 | SW-D11 | 2026-12-24 | Passo 2c: niente file per gli agenti nel repository `torven`; le istruzioni arrivano da SpecWeave (descrizioni degli strumenti, istruzioni MCP, prompt `torven`) |
