@@ -42,7 +42,7 @@ Scelte di realizzazione, entro il progetto approvato:
 - **Citazione per sezione:** i passi si dividono per pagina e per sezione e citano il titolo sotto cui stanno; prima la citazione era l'ultimo segnalibro che inizia sulla pagina, quindi §17.6.4 per un paragrafo di §17.6.3.1.
 - **Domanda:** basta una qualsiasi delle parole, senza le parole vuote (articoli, preposizioni) in inglese e in italiano, ordinate per pertinenza BM25.
 
-**Da approvare (oltre il progetto):** quando la domanda trova la didascalia di una tabella, o almeno due sue righe, `docs_extract` restituisce la tabella intera, fino al titolo o alla tabella successiva, con le continuazioni "(Contd.)" sulle pagine seguenti, al massimo 80 paragrafi. È la regola che porta tutti i dieci campi della tabella 12-7 dell'SDM in una sola risposta.
+**Approvata dal maintainer il 2026-12-25 (oltre il progetto):** quando la domanda trova la didascalia di una tabella, o almeno due sue righe, `docs_extract` restituisce la tabella intera, fino al titolo o alla tabella successiva, con le continuazioni "(Contd.)" sulle pagine seguenti, al massimo 80 paragrafi. È la regola che porta tutti i dieci campi della tabella 12-7 dell'SDM in una sola risposta.
 
 Limiti noti: le etichette delle figure ("CPU", "BIOS") restano paragrafi; la prosa che segue una tabella senza un nuovo titolo o una nuova didascalia rientra nella tabella intera; una domanda in italiano trova i manuali in inglese solo con le parole tecniche comuni, come i nomi dei registri, ed è il compito del lotto 3c.
 

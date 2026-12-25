@@ -123,6 +123,7 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | SW-D06 | 2026-12-23 | Server remoto incluso nel pacchetto e caricato sull'host, con nome e cartella propri; nessun download da zed.dev |
 | SW-D07 | 2026-12-23 | Aggiornamento automatico rinominato e bloccato con `ZED_UPDATE_EXPLANATION` fino a un canale di release di SpecWeave |
 | SW-D08 | 2026-12-23 | Icona provvisoria: S con due fili di trama, colori diversi per canale, generata da un unico SVG |
+| SW-D13 | 2026-12-25 | Passo 3a: `docs_extract` restituisce la tabella intera quando la domanda ne trova la didascalia o almeno due righe (al massimo 80 paragrafi, con le continuazioni "(Contd.)") |
 | SW-D12 | 2026-12-24 | Passo 3 approvato (D-3.1–D-3.7): IA locale solo estrattiva in tre lotti; 3a senza modelli |
 | SW-D11 | 2026-12-24 | Passo 2c: niente file per gli agenti nel repository `torven`; le istruzioni arrivano da SpecWeave (descrizioni degli strumenti, istruzioni MCP, prompt `torven`) |
 | SW-D10 | 2026-12-24 | Passo 2b: server MCP su stdio per gli agenti esterni, registrato nel registro dei server MCP di Zed, senza modifiche al codice ACP (decisioni D-2b.1–D-2b.5 in [PASSO-2B-MCP](PASSO-2B-MCP.md)) |
