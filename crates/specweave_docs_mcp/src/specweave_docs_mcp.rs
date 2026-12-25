@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Mutex};
 
-use specweave_docs::{Index, rerank::RerankService, tools};
+use specweave_docs::{Index, llm::LocalModels, tools};
 
 const SERVER_NAME: &str = "specweave-docs";
 /// Protocol versions this server speaks, newest first.
@@ -26,7 +26,7 @@ const INVALID_PARAMS: i64 = -32602;
 pub struct Server {
     index: Index,
     /// Started on the first `docs_extract` and kept for the session.
-    reranker: Mutex<RerankService>,
+    models: Mutex<LocalModels>,
 }
 
 #[derive(Deserialize)]
@@ -79,7 +79,7 @@ impl Server {
     pub fn new(index: Index, models: PathBuf) -> Self {
         Self {
             index,
-            reranker: Mutex::new(RerankService::new(models)),
+            models: Mutex::new(LocalModels::new(models)),
         }
     }
 
@@ -150,16 +150,17 @@ impl Server {
                 .and_then(|arguments| {
                     self.require_documents()?;
                     // Requests are handled one at a time, so the lock is never contended.
-                    let mut reranker = self
-                        .reranker
+                    let mut models = self
+                        .models
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let help = models.help(&self.index, &arguments.question);
                     tools::extract(
                         &self.index,
                         &arguments.question,
                         arguments.vendor,
                         arguments.limit,
-                        reranker.reranker(),
+                        help,
                     )
                 }),
             tools::SEARCH_TOOL_NAME => serde_json::from_value::<SearchArguments>(arguments)
@@ -425,9 +426,18 @@ mod tests {
         assert_eq!(
             tool_text(&extract),
             (
-                tools::extract(&server.index, "CPPC", None, None, Err(NO_MODELS.into()))
-                    .expect("extract")
-                    .as_str(),
+                tools::extract(
+                    &server.index,
+                    "CPPC",
+                    None,
+                    None,
+                    tools::ExtractHelp {
+                        reranker: Err(NO_MODELS.into()),
+                        meaning: Err(NO_MODELS.into()),
+                    },
+                )
+                .expect("extract")
+                .as_str(),
                 false
             )
         );
@@ -436,11 +446,9 @@ mod tests {
                 .0
                 .ends_with("section 2\n\nUsare HWP e CPPC.\n")
         );
-        assert!(
-            tool_text(&extract)
-                .0
-                .contains(&format!("ordered by word matches only ({NO_MODELS})"))
-        );
+        assert!(tool_text(&extract).0.contains(&format!(
+            "found and ordered by word matches only ({NO_MODELS})"
+        )));
     }
 
     #[test]

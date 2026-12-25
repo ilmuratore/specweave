@@ -12,8 +12,9 @@ use futures::{AsyncReadExt as _, AsyncWriteExt as _, io::BufReader};
 use gpui::{AppContext as _, Context};
 use http_client::{AsyncBody, HttpClient};
 use sha2::{Digest as _, Sha256};
-use specweave_docs::rerank::{
-    Download, LLAMA_SERVER, RERANKER, llama_directory, llama_server_executable, models_directory,
+use specweave_docs::llm::{
+    Download, EMBEDDER, LLAMA_SERVER, RERANKER, llama_directory, llama_server_executable,
+    models_directory,
 };
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
@@ -26,16 +27,20 @@ pub(crate) fn download_models(workspace: &mut Workspace, cx: &mut Context<Worksp
     workspace.show_toast(
         Toast::new(
             id.clone(),
-            "Downloading the local models: llama.cpp and the Qwen3 reranker, about 670 MB…",
+            "Downloading the local models: llama.cpp and the Qwen3 reranker and embedding model, about 1.3 GB…",
         ),
         cx,
     );
     cx.spawn(async move |workspace, cx| {
         let result = cx
-            .background_spawn(download(client, models, &LLAMA_SERVER, &RERANKER))
+            .background_spawn(download(client, models, &LLAMA_SERVER, &[&RERANKER, &EMBEDDER]))
             .await;
+        if result.is_ok() {
+            // The update gives vectors to the paragraphs with the new embedding model.
+            cx.update(|cx| DocsStore::global(cx).update(cx, |store, cx| store.reindex(cx)));
+        }
         let message = match result {
-            Ok(()) => "The local models are ready: docs_extract orders paragraphs with the local reranker.".to_string(),
+            Ok(()) => "The local models are ready: docs_extract orders paragraphs with the local reranker, and SpecWeave prepares the search by meaning (shown in the documentation panel).".to_string(),
             Err(error) => format!("Downloading the local models failed: {error:#}"),
         };
         workspace
@@ -47,12 +52,13 @@ pub(crate) fn download_models(workspace: &mut Workspace, cx: &mut Context<Worksp
     .detach();
 }
 
-/// Downloads what is missing from `models`: the llama.cpp release `server` and the `model`.
+/// Downloads what is missing from `models`: the llama.cpp release `server` and the model
+/// `files`.
 async fn download(
     client: Arc<dyn HttpClient>,
     models: PathBuf,
     server: &'static Download,
-    model: &'static Download,
+    files: &'static [&'static Download],
 ) -> Result<()> {
     smol::fs::create_dir_all(&models)
         .await
@@ -70,9 +76,11 @@ async fn download(
             );
         }
     }
-    let model_path = models.join(model.file);
-    if !model_path.is_file() {
-        fetch(client.as_ref(), model, &model_path).await?;
+    for file in files {
+        let path = models.join(file.file);
+        if !path.is_file() {
+            fetch(client.as_ref(), file, &path).await?;
+        }
     }
     Ok(())
 }
@@ -172,7 +180,7 @@ mod tests {
             let mut builder = async_tar::Builder::new(Vec::new());
             let executable = format!(
                 "llama-{}/llama-server{}",
-                specweave_docs::rerank::LLAMA_VERSION,
+                specweave_docs::llm::LLAMA_VERSION,
                 std::env::consts::EXE_SUFFIX
             );
             let mut header = async_tar::Header::new_gnu();
@@ -221,7 +229,7 @@ mod tests {
             client(archive),
             models.clone(),
             server,
-            model,
+            Box::leak(Box::new([model])),
         ))
         .expect("download");
         assert_eq!(
@@ -246,7 +254,7 @@ mod tests {
         assert_eq!(
             left,
             vec![
-                format!("llama-{}", specweave_docs::rerank::LLAMA_VERSION),
+                format!("llama-{}", specweave_docs::llm::LLAMA_VERSION),
                 "model.gguf".to_string()
             ]
         );
@@ -262,10 +270,14 @@ mod tests {
         }));
         let directory = tempfile::tempdir().expect("temporary directory");
         let models = directory.path().join("models");
-        let error = smol::block_on(download(client(archive), models.clone(), server, &RERANKER))
-            .expect_err("checksum");
+        let error = smol::block_on(download(
+            client(archive),
+            models.clone(),
+            server,
+            &[&RERANKER],
+        ))
+        .expect_err("checksum");
         assert!(format!("{error:#}").contains("llama.tar.gz has SHA-256"));
         assert_eq!(std::fs::read_dir(&models).expect("models").count(), 0);
     }
 }
-

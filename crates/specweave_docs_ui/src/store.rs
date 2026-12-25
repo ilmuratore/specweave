@@ -19,8 +19,8 @@ use gpui::{
 use settings::{Settings as _, SettingsStore};
 use specweave_docs::{
     Bookmark, Facets, Index, IndexStatus, IndexedDocument, IndexedPage, Library, Mirror, PdfEngine,
-    RenderedPage, SearchHit, SearchQuery, UpdateProgress, UpdateReport,
-    rerank::{RerankService, models_directory},
+    RenderedPage, SearchHit, SearchQuery, UpdateProgress, UpdateReport, VectorProgress,
+    llm::{EMBEDDER, LocalModels, MODELS_MISSING, models_directory, quantize},
 };
 use util::ResultExt as _;
 
@@ -44,8 +44,9 @@ pub struct DocsStore {
     error: Option<SharedString>,
     cancel: Arc<AtomicBool>,
     indexing: Option<Task<()>>,
-    /// The local reranker of `docs_extract` for the built-in agent.
-    reranker: Arc<Mutex<RerankService>>,
+    /// The local models of `docs_extract` for the built-in agent, also used to prepare the
+    /// search by meaning.
+    models: Arc<Mutex<LocalModels>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +54,14 @@ pub enum IndexingState {
     Idle,
     Loading,
     Indexing(UpdateProgress),
+    /// Giving vectors to the paragraphs, for the search by meaning.
+    Embedding(VectorProgress),
+}
+
+/// How an update of the index goes on.
+enum Progress {
+    Documents(UpdateProgress),
+    Vectors(VectorProgress),
 }
 
 struct GlobalDocsStore(Entity<DocsStore>);
@@ -67,9 +76,7 @@ fn init_with_index(index_path: PathBuf, cx: &mut App) {
     let store = cx.new(|cx| {
         let mut store = DocsStore {
             library_root: DocsSettings::get_global(cx).library.clone(),
-            reranker: Arc::new(Mutex::new(RerankService::new(models_directory(
-                &index_path,
-            )))),
+            models: Arc::new(Mutex::new(LocalModels::new(models_directory(&index_path)))),
             index_path,
             engine: pdf_engine(),
             reader: None,
@@ -166,11 +173,12 @@ impl DocsStore {
         cx.global::<GlobalDocsStore>().0.clone()
     }
 
-    /// The SQLite file of the documentation index.
-    pub fn reranker(&self) -> Arc<Mutex<RerankService>> {
-        self.reranker.clone()
+    /// The local models of `docs_extract`.
+    pub fn models(&self) -> Arc<Mutex<LocalModels>> {
+        self.models.clone()
     }
 
+    /// The SQLite file of the documentation index.
     pub fn index_path(&self) -> &Path {
         &self.index_path
     }
@@ -235,6 +243,7 @@ impl DocsStore {
         let index_path = self.index_path.clone();
         let engine = self.engine.clone().ok();
         let cancel = self.cancel.clone();
+        let models = self.models.clone();
         let (ready_tx, ready_rx) = oneshot::channel();
         let (progress_tx, mut progress_rx) = mpsc::unbounded();
         let work = cx.background_spawn(async move {
@@ -255,10 +264,26 @@ impl DocsStore {
                 engine.as_deref(),
                 &|| cancel.load(Ordering::Relaxed),
                 &mut |progress| {
-                    progress_tx.unbounded_send(progress).ok();
+                    progress_tx
+                        .unbounded_send(Progress::Documents(progress))
+                        .ok();
                 },
             )?;
-            anyhow::Ok((report, writer.status()?, writer.facets()?))
+            // Preparing the search by meaning cannot spoil the update, so its failure is only
+            // reported.
+            let embedding = if report.cancelled {
+                Ok(())
+            } else {
+                embed_paragraphs(
+                    &writer,
+                    &models,
+                    &|| cancel.load(Ordering::Relaxed),
+                    &mut |progress| {
+                        progress_tx.unbounded_send(Progress::Vectors(progress)).ok();
+                    },
+                )
+            };
+            anyhow::Ok((report, writer.status()?, writer.facets()?, embedding))
         });
 
         self.indexing = Some(cx.spawn(async move |this, cx| {
@@ -282,7 +307,10 @@ impl DocsStore {
                     progress = progress_rx.next() => {
                         if let Some(progress) = progress {
                             this.update(cx, |store, cx| {
-                                store.state = IndexingState::Indexing(progress);
+                                store.state = match progress {
+                                    Progress::Documents(progress) => IndexingState::Indexing(progress),
+                                    Progress::Vectors(progress) => IndexingState::Embedding(progress),
+                                };
                                 cx.notify();
                             })
                             .ok();
@@ -294,10 +322,15 @@ impl DocsStore {
             this.update(cx, |store, cx| {
                 store.state = IndexingState::Idle;
                 match outcome {
-                    Ok((report, status, facets)) => {
+                    Ok((report, status, facets, embedding)) => {
                         store.status = status;
                         store.facets = facets;
                         store.last_report = Some(report);
+                        if let Err(error) = embedding {
+                            store.error = Some(
+                                format!("Preparing the search by meaning failed: {error:#}").into(),
+                            );
+                        }
                     }
                     Err(error) => store.error = Some(format!("{error:#}").into()),
                 }
@@ -355,6 +388,42 @@ impl DocsStore {
             read(&index)
         })
     }
+}
+
+/// Gives a vector to the paragraphs that have none, with the local embedding model; without the
+/// models there is nothing to do, and `docs_extract` says why it does not search by meaning.
+fn embed_paragraphs(
+    index: &Index,
+    models: &Mutex<LocalModels>,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(VectorProgress),
+) -> Result<()> {
+    let status = index.vector_progress(EMBEDDER.sha256)?;
+    if status.done == status.total {
+        return Ok(());
+    }
+    let lock = || {
+        models
+            .lock()
+            .map_err(|_| anyhow!("the local models are unavailable"))
+    };
+    match lock()?.embedder() {
+        Ok(_) => {}
+        Err(reason) if reason == MODELS_MISSING => return Ok(()),
+        Err(reason) => return Err(anyhow!(reason)),
+    }
+    // The lock is taken for each batch, so that agents can use the models in between.
+    let mut embed = |texts: &[String]| -> Result<Vec<Vec<i8>>> {
+        let mut models = lock()?;
+        let embedder = models.embedder().map_err(|reason| anyhow!(reason))?;
+        embedder
+            .embed(texts)?
+            .iter()
+            .map(|embedding| quantize(embedding))
+            .collect()
+    };
+    index.embed_paragraphs(EMBEDDER.sha256, &mut embed, cancelled, progress)?;
+    Ok(())
 }
 
 /// The index and library as they are when an update starts.

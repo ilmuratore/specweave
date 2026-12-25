@@ -261,6 +261,29 @@ impl DocsPanel {
                         ),
                 );
             }
+            IndexingState::Embedding(progress) => {
+                lines = lines.child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Label::new(format!(
+                                "Preparing the search by meaning: {} of {} paragraphs",
+                                progress.done, progress.total
+                            ))
+                            .size(LabelSize::Small)
+                            .truncate(),
+                        )
+                        .child(
+                            IconButton::new("cancel-embedding", IconName::Close)
+                                .tooltip(Tooltip::text(
+                                    "Stop; it goes on from here at the next indexing",
+                                ))
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(CancelIndexing.boxed_clone(), cx)
+                                }),
+                        ),
+                );
+            }
         }
 
         if let Some(error) = store.engine_error() {

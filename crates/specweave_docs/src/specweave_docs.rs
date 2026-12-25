@@ -4,16 +4,16 @@
 
 mod index;
 mod library;
+pub mod llm;
 mod markdown;
 mod paragraphs;
 mod pdf;
-pub mod rerank;
 pub mod tools;
 
 pub use index::{
-    ExtractQuery, Extraction, Facets, HIGHLIGHT_END, HIGHLIGHT_START, Index, IndexStatus,
-    IndexedDocument, IndexedPage, Passage, SearchHit, SearchQuery, UpdateProgress, UpdateReport,
-    citation, fts_query,
+    ExtractQuery, Extraction, Facets, HIGHLIGHT_END, HIGHLIGHT_START, Helpers, Index, IndexStatus,
+    IndexedDocument, IndexedPage, Meaning, Passage, SearchHit, SearchQuery, UpdateProgress,
+    UpdateReport, VectorProgress, VectorSet, VectorsKey, citation, fts_query, paragraph_text,
 };
 pub use library::{FileProblem, Library, Mirror, Source, SourceKind};
 pub use pdf::{Bookmark, PdfEngine, RenderedPage};
