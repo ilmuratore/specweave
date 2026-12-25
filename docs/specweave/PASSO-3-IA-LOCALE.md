@@ -79,6 +79,32 @@ Non fatto in 3b: la sostituzione dei modelli dalle impostazioni (D-3.5), rinviat
 - I candidati di `docs_extract` diventano l'unione di FTS5 e vettori, poi il reranker sceglie.
 - Calcolo una tantum in background su circa 35 milioni di token, poi incrementale; la durata va misurata sulla RX 9070 XT. Vettori ridotti a 256 dimensioni e quantizzati a 8 bit: circa 300 MB per 1,2 milioni di paragrafi, ricerca per scansione in poche decine di millisecondi.
 
+#### 3c come approvato (2026-12-25)
+
+Misura sulla RX 9070 XT (`llama-bench`, Qwen3-Embedding-0.6B Q8_0, Vulkan): 13.300 token/s su testi da 128 token, 19.300 da 256, 29.600 da 512. Con titolo e didascalia la biblioteca fa circa 55 milioni di token: 30–50 minuti la prima volta, poi solo i documenti nuovi o cambiati.
+
+- Elaborazione in sottofondo dopo l'indicizzazione, un documento alla volta, interrompibile e ripresa da dove era arrivata, con l'avanzamento nel pannello; nel frattempo `docs_extract` funziona come nel 3b.
+- Vettori di 256 dimensioni a 8 bit nell'indice (circa 270 MB), caricati in memoria alla prima domanda da ogni processo che usa `docs_extract` e confrontati tutti con la domanda.
+- Candidati del reranker: i 60 migliori per parole e i 60 migliori per significato.
+- Un secondo `llama-server` con il modello di embedding per processo; `llama-server` usa solo la prima scheda Vulkan (la RX 9070 XT; la grafica integrata del Ryzen è la seconda), anche per il reranker.
+- `docs: download models` scarica anche Qwen3-Embedding-0.6B Q8_0 ufficiale di Qwen, controllato con lo SHA-256.
+
+#### 3c come realizzato
+
+Fatto su Linux; il modello reale è provato qui sulla CPU.
+
+- `specweave_docs::llm` (prima `rerank`): `LocalModels` tiene due `llama-server`, uno con il reranker e uno con Qwen3-Embedding-0.6B (`--embeddings --pooling last`), entrambi con `--split-mode none --main-gpu 0`. `LocalModels::help` prepara ogni `docs_extract`: il reranker e la domanda come vettore, o il motivo per cui mancano.
+- Indice, migrazione 4: tabella `vectors` (un BLOB di 256 byte per paragrafo, cancellato con il suo paragrafo) e `vector_model` con lo SHA-256 del modello; se cambia modello, i vettori vecchi si cancellano prima di ricalcolarli.
+- `Index::embed_paragraphs` elabora 128 paragrafi per volta, ciascun gruppo salvato da solo, con un cursore sull'id: interrotta, riprende da dove era arrivata. Il testo elaborato è quello che legge il reranker: titolo, didascalia e paragrafo. SpecWeave la avvia dopo ogni indicizzazione solo se mancano vettori, e dopo `docs: download models`; il pannello mostra l'avanzamento e il pulsante per fermarla.
+- La ricerca per significato si attiva quando tutti i paragrafi hanno il vettore: prima, `docs_extract` funziona come nel 3b e dice quanti paragrafi sono pronti. Ogni processo carica i vettori alla prima domanda e li rilegge solo se cambiano.
+- Candidati: i migliori per parole e i più vicini per significato, fino a 60 ciascuno; li ordina il reranker, o senza reranker la fusione delle due classifiche (1 / (60 + posizione) in ciascuna).
+- Prima riga del risultato: come i paragrafi sono stati trovati (per parole e per significato, o solo per parole e perché) e ordinati.
+- Prova su Windows: con 4 posti in `llama-server` l'elaborazione andava a circa 180 paragrafi al secondo (9.000–10.000 token/s), perché ogni passaggio conteneva solo 4 paragrafi corti. `llama-batched-bench` sulla RX 9070 XT, 32 testi da 64 token insieme: 14.100 token/s. I due `llama-server` usano 32 posti con un solo contesto condiviso di 8.192 token (`--kv-unified`): la memoria video resta quella di prima, e le richieste che non ci stanno aspettano il loro turno. Nell'uso reale sulla RX 9070 XT l'elaborazione è passata da circa 180 a circa 500 paragrafi al secondo: tutta la biblioteca (1.136.000 paragrafi) richiede circa 40 minuti la prima volta. Con la domanda in italiano sul microcodice, Claude Agent ha ricevuto da `docs_extract` la tabella 12-7 completa.
+
+### 3d — Valutazione (proposta, da approvare dopo il 3c)
+
+Banco di prova dalle citazioni verificate di Torven (argomento → sezione esatta del manuale), per misurare quante volte `docs_extract` porta la sezione giusta fra i primi risultati, con sola ricerca per parole, con il reranker e con gli embedding. Solo se i numeri mostrano lacune, addestramento di reranker ed embedding su coppie domanda–paragrafo della biblioteca, con una parte del banco mai usata nell'addestramento per scoprire se il modello impara a memoria.
+
 ## Motore e modelli
 
 - **llama.cpp** con backend Vulkan, che accelera la RX 9070 XT su Windows senza ROCm. Licenza MIT.

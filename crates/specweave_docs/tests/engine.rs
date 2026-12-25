@@ -8,8 +8,8 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use specweave_docs::{
-    HIGHLIGHT_END, HIGHLIGHT_START, Index, Library, PdfEngine, SearchQuery, SourceKind,
-    UpdateReport, rerank::Rerank, tools,
+    HIGHLIGHT_END, HIGHLIGHT_START, Index, Library, Meaning, PdfEngine, SearchQuery, SourceKind,
+    UpdateReport, llm::Rerank, tools, tools::ExtractHelp,
 };
 use tempfile::TempDir;
 
@@ -489,12 +489,12 @@ fn extracts_whole_tables_and_text_continued_across_pages() {
         "update header fields",
         Some("AMD".into()),
         None,
-        Err("no models".into()),
+        no_help(),
     )
     .expect("extract");
     assert_eq!(
         table,
-        "Passages for “update header fields”, ordered by word matches only (no models), copied exactly from the library; table captions \
+        "Passages for “update header fields”, found and ordered by word matches only (no models), copied exactly from the library; table captions \
          and text continued across pages are included as context.\n\
          \n### `test-table` rev. 001 §9.1.1 (p. 1)\nTest table — id `test-table`, page 1\n\
          \n9.1.1 Update Header\n\
@@ -513,17 +513,11 @@ fn extracts_whole_tables_and_text_continued_across_pages() {
     );
 
     // A paragraph that does not end on its page comes with its continuation.
-    let continued = tools::extract(
-        &index,
-        "loader writes address",
-        None,
-        None,
-        Err("no models".into()),
-    )
-    .expect("extract");
+    let continued =
+        tools::extract(&index, "loader writes address", None, None, no_help()).expect("extract");
     assert_eq!(
         continued,
-        "Passages for “loader writes address”, ordered by word matches only (no models), copied exactly from the library; table captions \
+        "Passages for “loader writes address”, found and ordered by word matches only (no models), copied exactly from the library; table captions \
          and text continued across pages are included as context.\n\
          \n### `test-table` rev. 001 §9.1.2 (p. 2)\nTest table — id `test-table`, page 2\n\
          \nThe loader writes the address of the update data to the\n\
@@ -532,15 +526,14 @@ fn extracts_whole_tables_and_text_continued_across_pages() {
     );
 
     // Documents of Torven give one paragraph per block.
-    let markdown = tools::extract(&index, "HWP frequenze", None, None, Err("no models".into()))
-        .expect("extract");
+    let markdown = tools::extract(&index, "HWP frequenze", None, None, no_help()).expect("extract");
     assert!(markdown.ends_with(
         "\n### `docs/adr/ADR-9101.md` §Decisione (torven b751f91)\n\
          ADR-9101 Energia — id `docs/adr/ADR-9101.md`, section 2\n\
          \nUsare HWP e CPPC per le frequenze.\n"
     ));
     assert_eq!(
-        tools::extract(&index, "the of", None, None, Err("no models".into())).expect("extract"),
+        tools::extract(&index, "the of", None, None, no_help()).expect("extract"),
         "No passages for “the of”."
     );
 }
@@ -594,7 +587,10 @@ fn the_reranker_orders_the_word_matches() {
         "update",
         Some("AMD".into()),
         Some(1),
-        Ok(&mut reranker),
+        ExtractHelp {
+            reranker: Ok(&mut reranker),
+            meaning: Err("no vectors".into()),
+        },
     )
     .expect("extract");
     assert!(reranker.documents.len() > 1);
@@ -603,7 +599,7 @@ fn the_reranker_orders_the_word_matches() {
             .to_string()
     ));
     assert!(reranked.starts_with(
-        "Passages for “update”, ordered by the local reranker, copied exactly from the library;"
+        "Passages for “update”, found by words only (no vectors), ordered by the local reranker, copied exactly from the library;"
     ));
     assert!(reranked.contains("\nUpdate Revision 4 4 Revision of the update.\n"));
     assert!(!reranked.contains("The loader writes"));
@@ -619,10 +615,105 @@ fn the_reranker_orders_the_word_matches() {
         "update",
         Some("AMD".into()),
         Some(1),
-        Ok(&mut failing),
+        ExtractHelp {
+            reranker: Ok(&mut failing),
+            meaning: Err("no vectors".into()),
+        },
     )
     .expect("extract");
     assert!(fallback.starts_with(
-        "Passages for “update”, ordered by word matches only (llama-server exited), copied exactly"
+        "Passages for “update”, found by words only (no vectors), ordered by word matches only (llama-server exited), copied exactly"
     ));
+}
+
+fn no_help() -> ExtractHelp<'static> {
+    ExtractHelp {
+        reranker: Err("no models".into()),
+        meaning: Err("no models".into()),
+    }
+}
+
+/// A vector that points one way for paragraphs about checksums and another way for the rest.
+fn fake_vector(text: &str) -> Vec<i8> {
+    let mut vector = vec![0; specweave_docs::llm::VECTOR_DIMENSIONS];
+    vector[usize::from(!text.contains("Checksum"))] = 127;
+    vector
+}
+
+#[test]
+fn paragraphs_are_found_by_meaning() {
+    let library = TestLibrary::new();
+    library.write(
+        "vendor/table.pdf",
+        &std::fs::read(format!("{FIXTURES}/table.pdf")).expect("fixture"),
+    );
+    library.write_catalog(&["manual", "plain", "table"]);
+    let index = Index::open_in_memory().expect("index");
+    library.update(&index, Some(engine()));
+
+    // A cancelled run stores nothing; the next one gives every paragraph a vector.
+    let mut embed = |texts: &[String]| -> anyhow::Result<Vec<Vec<i8>>> {
+        Ok(texts.iter().map(|text| fake_vector(text)).collect())
+    };
+    assert!(
+        !index
+            .embed_paragraphs("model-a", &mut embed, &|| true, &mut |_| {})
+            .expect("embed")
+    );
+    assert_eq!(index.vector_progress("model-a").expect("progress").done, 0);
+    let mut seen = Vec::new();
+    assert!(
+        index
+            .embed_paragraphs("model-a", &mut embed, &|| false, &mut |progress| seen
+                .push(progress))
+            .expect("embed")
+    );
+    let progress = index.vector_progress("model-a").expect("progress");
+    assert!(progress.total > 0);
+    assert_eq!(progress.done, progress.total);
+    assert_eq!(seen.last(), Some(&progress));
+
+    // An unchanged set is not read again.
+    let vectors = index
+        .load_vectors("model-a", None)
+        .expect("load")
+        .expect("vectors");
+    assert_eq!(vectors.len(), progress.total);
+    assert!(
+        index
+            .load_vectors("model-a", Some(vectors.key()))
+            .expect("load")
+            .is_none()
+    );
+
+    // A question with no word of the manual finds the checksum row by meaning.
+    let mut query = vec![0; specweave_docs::llm::VECTOR_DIMENSIONS];
+    query[0] = 127;
+    let found = tools::extract(
+        &index,
+        "somma di controllo",
+        Some("AMD".into()),
+        Some(1),
+        ExtractHelp {
+            reranker: Err("no reranker".into()),
+            meaning: Ok(Meaning {
+                vectors: &vectors,
+                query,
+            }),
+        },
+    )
+    .expect("extract");
+    assert!(found.starts_with(
+        "Passages for “somma di controllo”, found by words and by meaning, ordered by word and meaning matches (no reranker), copied exactly"
+    ));
+    assert!(found.contains("\nChecksum 12 4 Checksum of the update.\n"));
+
+    // Vectors of another model are removed before a new run.
+    assert_eq!(index.vector_progress("model-b").expect("progress").done, 0);
+    assert!(
+        !index
+            .embed_paragraphs("model-b", &mut embed, &|| true, &mut |_| {})
+            .expect("embed")
+    );
+    assert_eq!(index.vector_progress("model-a").expect("progress").done, 0);
 }

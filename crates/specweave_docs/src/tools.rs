@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 use anyhow::{Result, anyhow};
 
 use crate::{
-    ExtractQuery, HIGHLIGHT_END, HIGHLIGHT_START, Index, SearchQuery, SourceKind, citation,
-    rerank::Rerank,
+    ExtractQuery, HIGHLIGHT_END, HIGHLIGHT_START, Helpers, Index, Meaning, SearchQuery, SourceKind,
+    citation, llm::Rerank,
 };
 
 pub const SEARCH_TOOL_NAME: &str = "docs_search";
@@ -93,6 +93,12 @@ pub fn search(
     Ok(output)
 }
 
+/// What helps one `docs_extract`, or why it is not available.
+pub struct ExtractHelp<'a> {
+    pub reranker: std::result::Result<&'a mut dyn Rerank, String>,
+    pub meaning: std::result::Result<Meaning<'a>, String>,
+}
+
 /// Runs `docs_extract`: the passages that answer `question`, one block per page with its
 /// citation and the paragraphs in reading order.
 pub fn extract(
@@ -100,7 +106,7 @@ pub fn extract(
     question: &str,
     vendor: Option<String>,
     limit: Option<u32>,
-    reranker: std::result::Result<&mut dyn Rerank, String>,
+    help: ExtractHelp<'_>,
 ) -> Result<String> {
     let limit = limit
         .unwrap_or(DEFAULT_EXTRACT_PARAGRAPHS)
@@ -110,17 +116,34 @@ pub fn extract(
         vendor,
         limit: usize::try_from(limit).unwrap_or(usize::MAX),
     };
-    let (extraction, unavailable) = match reranker {
-        Ok(reranker) => (index.extract(&query, Some(reranker))?, None),
-        Err(reason) => (index.extract(&query, None)?, Some(reason)),
+    let (reranker, no_reranker) = match help.reranker {
+        Ok(reranker) => (Some(reranker), None),
+        Err(reason) => (None, Some(reason)),
     };
+    let (meaning, no_meaning) = match help.meaning {
+        Ok(meaning) => (Some(meaning), None),
+        Err(reason) => (None, Some(reason)),
+    };
+    let extraction = index.extract(&query, Helpers { reranker, meaning })?;
     let passages = extraction.passages;
     if passages.is_empty() {
         return Ok(format!("No passages for “{question}”."));
     }
-    let ranking = match unavailable.or(extraction.rerank_error) {
-        None => "ordered by the local reranker".to_string(),
-        Some(reason) => format!("ordered by word matches only ({reason})"),
+    let no_reranker = no_reranker.or(extraction.rerank_error);
+    let ranking = match (no_meaning, no_reranker) {
+        (None, None) => "found by words and by meaning, ordered by the local reranker".to_string(),
+        (Some(reason), None) => {
+            format!("found by words only ({reason}), ordered by the local reranker")
+        }
+        (Some(meaning), Some(reranker)) if meaning == reranker => {
+            format!("found and ordered by word matches only ({meaning})")
+        }
+        (Some(meaning), Some(reranker)) => {
+            format!("found by words only ({meaning}), ordered by word matches only ({reranker})")
+        }
+        (None, Some(reason)) => {
+            format!("found by words and by meaning, ordered by word and meaning matches ({reason})")
+        }
     };
     let mut output = format!(
         "Passages for “{question}”, {ranking}, copied exactly from the library; table captions \

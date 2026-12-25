@@ -8,10 +8,10 @@ use sqlez::connection::Connection;
 
 use crate::{
     library::{FileProblem, Library, Source, SourceKind, sha256_hex, verify_file},
+    llm::{Rerank, VECTOR_DIMENSIONS},
     markdown,
     paragraphs::{Paragraph, ParagraphKind, document_paragraphs},
     pdf::{Bookmark, PdfEngine},
-    rerank::Rerank,
 };
 
 const MIGRATION_DOMAIN: &str = "specweave_docs";
@@ -96,6 +96,21 @@ const MIGRATIONS: &[&str] = &[
     -- Documents indexed before paragraphs existed are indexed again by the next update.
     UPDATE documents SET sha256 = '';
 "#,
+    r#"
+    -- The embedding of each paragraph, for the search by meaning; it goes with its paragraph.
+    CREATE TABLE vectors (
+        paragraph INTEGER PRIMARY KEY,
+        vector BLOB NOT NULL
+    ) STRICT;
+    CREATE TRIGGER paragraphs_delete_vector AFTER DELETE ON paragraphs BEGIN
+        DELETE FROM vectors WHERE paragraph = old.id;
+    END;
+    -- The SHA-256 of the model the vectors come from: vectors of another model do not compare.
+    CREATE TABLE vector_model (
+        id INTEGER PRIMARY KEY CHECK (id = 0),
+        sha256 TEXT NOT NULL
+    ) STRICT;
+"#,
 ];
 
 /// Highlighted terms in [`SearchHit::snippet`] are wrapped in these characters.
@@ -105,7 +120,10 @@ const SNIPPET_TOKENS: i32 = 24;
 /// The weight in `docs_extract` of the heading and caption a paragraph falls under, against 1
 /// for its own text: they place a table row such as "Header Version 0 4" under its subject.
 const CONTEXT_WEIGHT: f64 = 0.5;
-/// The word matches `docs_extract` asks the reranker to order.
+/// Paragraphs embedded in one request to the embedding model.
+const EMBED_BATCH: u32 = 128;
+/// The word matches, and the paragraphs nearest in meaning, `docs_extract` asks the reranker
+/// to order.
 const RERANK_CANDIDATES: u32 = 60;
 /// The most paragraphs of one table that `docs_extract` returns whole.
 const MAX_TABLE_PARAGRAPHS: u32 = 80;
@@ -146,6 +164,80 @@ impl SearchHit {
             self.page,
         )
     }
+}
+
+/// The models that help `docs_extract`, each one optional.
+#[derive(Default)]
+pub struct Helpers<'a> {
+    pub reranker: Option<&'a mut dyn Rerank>,
+    pub meaning: Option<Meaning<'a>>,
+}
+
+/// A question as a vector, with the vectors of the paragraphs to compare it with.
+pub struct Meaning<'a> {
+    pub vectors: &'a VectorSet,
+    pub query: Vec<i8>,
+}
+
+/// The vectors of the paragraphs, held in memory for the search by meaning.
+#[derive(Debug, Default)]
+pub struct VectorSet {
+    ids: Vec<i64>,
+    data: Vec<i8>,
+    key: VectorsKey,
+}
+
+/// What changes whenever vectors are added or removed: paragraphs indexed again get new ids.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VectorsKey {
+    count: usize,
+    id_sum: f64,
+}
+
+impl VectorSet {
+    pub fn key(&self) -> VectorsKey {
+        self.key
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    /// The ids of the `count` paragraphs nearest to `query`, nearest first.
+    pub fn nearest(&self, query: &[i8], count: usize) -> Vec<i64> {
+        let mut scored: Vec<(i32, i64)> = self
+            .data
+            .chunks_exact(VECTOR_DIMENSIONS)
+            .zip(&self.ids)
+            .map(|(vector, id)| {
+                let score = vector
+                    .iter()
+                    .zip(query)
+                    .map(|(a, b)| i32::from(*a) * i32::from(*b))
+                    .sum();
+                (score, *id)
+            })
+            .collect();
+        let count = count.min(scored.len());
+        if count == 0 {
+            return Vec::new();
+        }
+        scored.select_nth_unstable_by(count - 1, |a, b| b.0.cmp(&a.0));
+        scored.truncate(count);
+        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        scored.into_iter().map(|(_, id)| id).collect()
+    }
+}
+
+/// How many paragraphs have a vector of the current embedding model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VectorProgress {
+    pub done: usize,
+    pub total: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -638,86 +730,86 @@ impl Index {
             .collect()
     }
 
-    /// The paragraphs that best match any word of `query`, with the caption of their table and
-    /// the text they continue from or into on the next page. Passages are grouped by document,
-    /// best match first, and follow the page order within each document.
+    /// The paragraphs that best answer `query`, with the caption of their table and the text
+    /// they continue from or into on the next page. Passages are grouped by document, best
+    /// match first, and follow the page order within each document.
     ///
-    /// With a reranker, the best [`RERANK_CANDIDATES`] word matches are ordered by it, each
-    /// read with the heading and caption it falls under; if it fails, the word matches keep
-    /// their order and [`Extraction::rerank_error`] says why.
-    pub fn extract(
-        &self,
-        query: &ExtractQuery,
-        reranker: Option<&mut dyn Rerank>,
-    ) -> Result<Extraction> {
-        let Some(fts_query) = fts_any_query(&query.text) else {
-            return Ok(Extraction::default());
-        };
+    /// The candidates are the best word matches and, with `helpers.meaning`, the paragraphs
+    /// nearest in meaning, each [`RERANK_CANDIDATES`] at most. A reranker orders them, reading
+    /// each with the heading and caption it falls under; without one, or if it fails, the two
+    /// rankings are merged and [`Extraction::rerank_error`] says why.
+    pub fn extract(&self, query: &ExtractQuery, helpers: Helpers<'_>) -> Result<Extraction> {
+        let Helpers { reranker, meaning } = helpers;
         let limit = u32::try_from(query.limit).unwrap_or(u32::MAX);
-        let candidates = if reranker.is_some() {
+        let candidates = if reranker.is_some() || meaning.is_some() {
             limit.max(RERANK_CANDIDATES)
         } else {
             limit
         };
-        let rows = self.connection.select_bound::<
-            (&str, Option<&str>, u32),
-            (String, u32, u32, String, bool, String, Option<String>, String),
-        >(&format!(
-            "SELECT p.document, p.position, p.page, p.kind, p.continues, p.body, p.section, p.context
+        let mut words: Vec<Candidate> = Vec::new();
+        if let Some(fts_query) = fts_any_query(&query.text) {
+            let rows = self.connection.select_bound::<(&str, Option<&str>, u32), CandidateRow>(&format!(
+                "SELECT p.id, p.document, p.position, p.page, p.kind, p.continues, p.body, p.section, p.context
                  FROM paragraphs_fts
                  JOIN paragraphs p ON p.id = paragraphs_fts.rowid
                  JOIN documents d ON d.key = p.document
                  WHERE paragraphs_fts MATCH ?1 AND (?2 IS NULL OR d.vendor = ?2)
                  ORDER BY bm25(paragraphs_fts, 1.0, {CONTEXT_WEIGHT})
                  LIMIT ?3"
-        ))?((&fts_query, query.vendor.as_deref(), candidates))?;
-        let rows: Vec<(StoredParagraph, String)> = rows
-            .into_iter()
-            .map(
-                |(document, position, page, kind, continues, body, section, context)| {
-                    (
-                        (document, position, page, kind, continues, body, section),
-                        context,
-                    )
-                },
-            )
-            .collect();
+            ))?((&fts_query, query.vendor.as_deref(), candidates))?;
+            words = rows.into_iter().map(Candidate::from).collect();
+        }
+        let mut nearest: Vec<Candidate> = Vec::new();
+        if let Some(meaning) = &meaning {
+            let mut row = self.connection.select_row_bound::<(i64, Option<&str>), CandidateRow>(
+                "SELECT p.id, p.document, p.position, p.page, p.kind, p.continues, p.body, p.section, p.context
+                 FROM paragraphs p JOIN documents d ON d.key = p.document
+                 WHERE p.id = ?1 AND (?2 IS NULL OR d.vendor = ?2)",
+            )?;
+            // A vendor filter drops some of the nearest paragraphs, so a few more are scored.
+            let wanted = usize::try_from(candidates).unwrap_or(usize::MAX);
+            for id in meaning
+                .vectors
+                .nearest(&meaning.query, wanted.saturating_mul(4))
+            {
+                if nearest.len() == wanted {
+                    break;
+                }
+                if let Some(found) = row((id, query.vendor.as_deref()))? {
+                    nearest.push(Candidate::from(found));
+                }
+            }
+        }
+
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let candidates = merge_rankings(&words, &nearest);
         let mut rerank_error = None;
-        let hits: Vec<StoredParagraph> = match reranker {
-            Some(reranker) if !rows.is_empty() => {
-                let documents: Vec<String> = rows
+        let ranked: Vec<Candidate> = match reranker {
+            Some(reranker) if !candidates.is_empty() => {
+                let documents: Vec<String> = candidates
                     .iter()
-                    .map(|(paragraph, context)| {
-                        if context.is_empty() {
-                            paragraph.5.clone()
-                        } else {
-                            format!("{context}\n{}", paragraph.5)
-                        }
-                    })
+                    .map(|candidate| paragraph_text(&candidate.context, &candidate.paragraph.5))
                     .collect();
                 match reranker.scores(&query.text, &documents) {
                     Ok(scores) => {
-                        let mut ranked: Vec<_> = rows.into_iter().zip(scores).collect();
-                        // Stable: equal scores keep the order of the word matches.
-                        ranked.sort_by(|(_, a), (_, b)| b.total_cmp(a));
-                        ranked
-                            .into_iter()
-                            .take(limit)
-                            .map(|((paragraph, _), _)| paragraph)
-                            .collect()
+                        let mut scored: Vec<_> = candidates.into_iter().zip(scores).collect();
+                        // Stable: equal scores keep the merged order.
+                        scored.sort_by(|(_, a), (_, b)| b.total_cmp(a));
+                        scored.into_iter().map(|(candidate, _)| candidate).collect()
                     }
                     Err(error) => {
                         rerank_error = Some(format!("{error:#}"));
-                        rows.into_iter()
-                            .take(limit)
-                            .map(|(paragraph, _)| paragraph)
-                            .collect()
+                        candidates
                     }
                 }
             }
-            _ => rows.into_iter().map(|(paragraph, _)| paragraph).collect(),
+            _ => candidates,
         };
+        let hits: Vec<StoredParagraph> = ranked
+            .into_iter()
+            .take(limit)
+            .map(|candidate| candidate.paragraph)
+            .collect();
 
         let mut order: Vec<String> = Vec::new();
         let mut chosen: HashMap<String, BTreeMap<u32, StoredParagraph>> = HashMap::new();
@@ -855,6 +947,129 @@ impl Index {
             .collect())
     }
 
+    /// How many paragraphs have a vector of the embedding model with SHA-256 `model`.
+    pub fn vector_progress(&self, model: &str) -> Result<VectorProgress> {
+        let total = self
+            .connection
+            .select_row::<usize>("SELECT count(*) FROM paragraphs")?()?
+        .unwrap_or(0);
+        let done = if self.vector_model()?.as_deref() == Some(model) {
+            self.connection
+                .select_row::<usize>("SELECT count(*) FROM vectors")?()?
+            .unwrap_or(0)
+        } else {
+            0
+        };
+        Ok(VectorProgress { done, total })
+    }
+
+    fn vector_model(&self) -> Result<Option<String>> {
+        self.connection
+            .select_row::<String>("SELECT sha256 FROM vector_model WHERE id = 0")?()
+    }
+
+    /// Gives a vector of the embedding model with SHA-256 `model` to every paragraph that has
+    /// none, [`EMBED_BATCH`] paragraphs at a time; vectors of another model are removed first.
+    /// Each batch is committed on its own, so an interrupted run resumes where it stopped.
+    /// Returns false if cancelled.
+    pub fn embed_paragraphs(
+        &self,
+        model: &str,
+        embed: &mut dyn FnMut(&[String]) -> Result<Vec<Vec<i8>>>,
+        cancelled: &dyn Fn() -> bool,
+        progress: &mut dyn FnMut(VectorProgress),
+    ) -> Result<bool> {
+        if self.vector_model()?.as_deref() != Some(model) {
+            self.connection.with_savepoint("vector_model", || {
+                self.connection.exec("DELETE FROM vectors")?()?;
+                self.connection.exec_bound::<&str>(
+                    "INSERT INTO vector_model (id, sha256) VALUES (0, ?)
+                     ON CONFLICT (id) DO UPDATE SET sha256 = excluded.sha256",
+                )?(model)
+            })?;
+        }
+        let mut status = self.vector_progress(model)?;
+        progress(status);
+        let mut after = 0;
+        loop {
+            if cancelled() {
+                return Ok(false);
+            }
+            let batch = self
+                .connection
+                .select_bound::<(i64, u32), (i64, String, String)>(
+                    "SELECT p.id, p.context, p.body FROM paragraphs p
+                     WHERE p.id > ?1 AND NOT EXISTS (SELECT 1 FROM vectors v WHERE v.paragraph = p.id)
+                     ORDER BY p.id LIMIT ?2",
+                )?((after, EMBED_BATCH))?;
+            let Some((last, _, _)) = batch.last() else {
+                return Ok(true);
+            };
+            after = *last;
+            let texts: Vec<String> = batch
+                .iter()
+                .map(|(_, context, body)| paragraph_text(context, body))
+                .collect();
+            let vectors = embed(&texts)?;
+            if vectors.len() != batch.len()
+                || vectors
+                    .iter()
+                    .any(|vector| vector.len() != VECTOR_DIMENSIONS)
+            {
+                bail!("the embedding model returned vectors of the wrong number or size");
+            }
+            self.connection.with_savepoint("vectors", || {
+                let mut insert = self.connection.exec_bound::<(i64, Vec<u8>)>(
+                    "INSERT INTO vectors (paragraph, vector) VALUES (?, ?)",
+                )?;
+                for ((id, _, _), vector) in batch.iter().zip(&vectors) {
+                    // Stored as the bytes of the signed values.
+                    insert((*id, vector.iter().map(|value| *value as u8).collect()))?;
+                }
+                Ok(())
+            })?;
+            status.done += batch.len();
+            progress(status);
+        }
+    }
+
+    /// The vectors of the embedding model with SHA-256 `model`, or `None` when they are the
+    /// ones `known` describes, so that an unchanged set is not read again.
+    pub fn load_vectors(
+        &self,
+        model: &str,
+        known: Option<VectorsKey>,
+    ) -> Result<Option<VectorSet>> {
+        if self.vector_model()?.as_deref() != Some(model) {
+            return Ok(Some(VectorSet::default()));
+        }
+        let (count, id_sum) = self
+            .connection
+            .select_row::<(usize, f64)>("SELECT count(*), total(paragraph) FROM vectors")?(
+        )?
+        .unwrap_or_default();
+        let key = VectorsKey { count, id_sum };
+        if known == Some(key) {
+            return Ok(None);
+        }
+        let rows = self.connection.select::<(i64, Vec<u8>)>(
+            "SELECT paragraph, vector FROM vectors ORDER BY paragraph",
+        )?()?;
+        let mut set = VectorSet {
+            ids: Vec::with_capacity(rows.len()),
+            data: Vec::with_capacity(rows.len() * VECTOR_DIMENSIONS),
+            key,
+        };
+        for (id, vector) in rows {
+            if vector.len() != VECTOR_DIMENSIONS {
+                bail!("the vector of paragraph {id} has {} bytes", vector.len());
+            }
+            set.ids.push(id);
+            set.data.extend(vector.into_iter().map(|byte| byte as i8));
+        }
+        Ok(Some(set))
+    }
+
     pub fn document(&self, key: &str) -> Result<Option<IndexedDocument>> {
         let row = self
             .connection
@@ -895,6 +1110,84 @@ impl Index {
             .map(|(title, page, level)| Bookmark { title, page, level })
             .collect())
     }
+}
+
+/// The text a model reads for a paragraph: the heading and caption it falls under, then the
+/// paragraph.
+pub fn paragraph_text(context: &str, body: &str) -> String {
+    if context.is_empty() {
+        body.to_string()
+    } else {
+        format!("{context}\n{body}")
+    }
+}
+
+/// Id, document, position, page, kind, continues, text, section and context of a paragraph.
+type CandidateRow = (
+    i64,
+    String,
+    u32,
+    u32,
+    String,
+    bool,
+    String,
+    Option<String>,
+    String,
+);
+
+/// A paragraph that may answer a question.
+struct Candidate {
+    id: i64,
+    paragraph: StoredParagraph,
+    context: String,
+}
+
+impl From<CandidateRow> for Candidate {
+    fn from(row: CandidateRow) -> Self {
+        let (id, document, position, page, kind, continues, body, section, context) = row;
+        Self {
+            id,
+            paragraph: (document, position, page, kind, continues, body, section),
+            context,
+        }
+    }
+}
+
+/// The candidates of both rankings, by reciprocal rank fusion: each paragraph scores
+/// 1 / (60 + rank) in each ranking it is in, so one ranked high in both comes first.
+fn merge_rankings(words: &[Candidate], nearest: &[Candidate]) -> Vec<Candidate> {
+    const OFFSET: f64 = 60.;
+    let mut scores: Vec<(i64, f64)> = Vec::new();
+    let mut add = |id: i64, rank: usize| {
+        // Precision is irrelevant: ranks are small.
+        let score = 1. / (OFFSET + rank as f64);
+        match scores.iter_mut().find(|(seen, _)| *seen == id) {
+            Some((_, total)) => *total += score,
+            None => scores.push((id, score)),
+        }
+    };
+    for (rank, candidate) in words.iter().enumerate() {
+        add(candidate.id, rank);
+    }
+    for (rank, candidate) in nearest.iter().enumerate() {
+        add(candidate.id, rank);
+    }
+    // Stable: equal scores keep the word matches first.
+    scores.sort_by(|(_, a), (_, b)| b.total_cmp(a));
+    scores
+        .into_iter()
+        .filter_map(|(id, _)| {
+            words
+                .iter()
+                .chain(nearest)
+                .find(|candidate| candidate.id == id)
+                .map(|candidate| Candidate {
+                    id,
+                    paragraph: candidate.paragraph.clone(),
+                    context: candidate.context.clone(),
+                })
+        })
+        .collect()
 }
 
 /// "Table 12-7." in "Table 12-7. Microcode Update Field Definitions (Contd.)".
