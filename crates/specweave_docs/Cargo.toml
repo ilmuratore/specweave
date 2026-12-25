@@ -19,7 +19,10 @@ pulldown-cmark.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+smol.workspace = true
 sqlez.workspace = true
+util.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 pretty_assertions.workspace = true

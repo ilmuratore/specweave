@@ -51,6 +51,28 @@ Limiti noti: le etichette delle figure ("CPU", "BIOS") restano paragrafi; la pro
 - Un **reranker** dà a ogni paragrafo candidato un punteggio di pertinenza rispetto alla domanda; `docs_extract` prende i 60 migliori della ricerca FTS5 e restituisce i migliori secondo il reranker.
 - Non serve indicizzare niente con il modello: lavora solo sui candidati di ogni domanda (qualche decina di millisecondi sulla GPU).
 
+#### 3b come realizzato
+
+Fatto su Linux; il reranker reale è provato qui sulla CPU, perché il container non ha GPU.
+
+- **`llama-server` come processo figlio** (D-3.4 emendata dal maintainer il 2026-12-25): SpecWeave e il server MCP lo avviano alla prima `docs_extract`, su `127.0.0.1` con una porta libera e una chiave d'accesso casuale passata nell'ambiente, e lo tengono per la sessione. Lo legano a sé con `util::process::Child`: su Windows un job object lo chiude anche se SpecWeave termina in modo anomalo; su Linux si chiude con il processo che lo ha avviato, ma non se questo viene ucciso con `SIGKILL`. Un `llama-server` che termina o non risponde non si riavvia: `docs_extract` torna alla sola FTS5 e lo dichiara.
+- **File fissati** in `specweave_docs::rerank`: llama.cpp b13712 (Vulkan, Windows e Linux) dalla release ufficiale e `ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF`, la conversione del modello ufficiale Qwen fatta dai manutentori di llama.cpp (Qwen non pubblica un GGUF del reranker). Ognuno con URL e SHA-256.
+- **`docs: download models`** scarica i due file nella cartella `models` accanto all'indice, verifica lo SHA-256 prima di rinominarli, e scompatta llama.cpp in una cartella temporanea spostata al suo posto solo alla fine: nessun reranker parte da una release scompattata a metà. Le cartelle dei modelli si controllano a ogni richiesta, quindi un download vale subito, anche per i server MCP già aperti.
+- **Contesto per il reranker:** ogni candidato si legge con il titolo della sezione e la didascalia della tabella in cui sta. Senza, la riga "Loader Revision 20 4 …" prende 0,02; con il contesto le righe della tabella 12-7 prendono 0,99 e l'intestazione IPv6 0,12.
+- **Intestazione del risultato:** "ordered by the local reranker" oppure "ordered by word matches only (motivo)".
+
+Misure sulla biblioteca reale, con e senza reranker:
+
+| Domanda | Senza reranker | Con reranker |
+|---|---|---|
+| how is CPPC enabled on AMD processors | §17.6.4 dell'APM e tre bollettini di sicurezza AMD | §17.6.3 "Enabling CPPC", §17.6.3.1, §17.6.4, §17.6.5 |
+| x2APIC interrupt command register format | elenchi di MSR dell'SDM vol. 4 | capitoli APIC: AMD §16.11, SDM §13.12.9–13.12.10.1 |
+| ACPI MADT local APIC structure flags | senza §5.2.12.2 | §5.2.12 MADT e §5.2.12.2 Local APIC |
+
+Sulla CPU del container 60 candidati richiedono 20–38 s; la misura sulla RX 9070 XT si fa nella prova su Windows.
+
+Non fatto in 3b: la sostituzione dei modelli dalle impostazioni (D-3.5), rinviata finché non serve un modello diverso.
+
 ### 3c — Ricerca semantica con embedding
 
 - Un modello di **embedding** trova i paragrafi per significato, anche con parole diverse da quelle del manuale e con domande in italiano su manuali in inglese.
@@ -60,14 +82,14 @@ Limiti noti: le etichette delle figure ("CPU", "BIOS") restano paragrafi; la pro
 ## Motore e modelli
 
 - **llama.cpp** con backend Vulkan, che accelera la RX 9070 XT su Windows senza ROCm. Licenza MIT.
-- **Distribuzione:** binari ufficiali precompilati di llama.cpp (Vulkan per Windows e Linux) con versione e SHA-256 fissati, caricati a run time come PDFium; il crate `specweave_llm` contiene le sole funzioni della API C che servono (caricamento, tokenizzazione, decodifica, embedding e punteggi di rerank). Compilare llama.cpp dal sorgente richiederebbe il Vulkan SDK sulla macchina di build e diversi minuti in più per ogni build.
+- **Distribuzione:** binari ufficiali precompilati di llama.cpp (Vulkan per Windows e Linux) con versione e SHA-256 fissati, scaricati da `docs: download models`; `llama-server` gira come processo figlio e si usa con la sua API HTTP documentata (`/v1/rerank`, e `/v1/embeddings` per 3c). Chiamare la API C da Rust richiederebbe di ricopiare a mano strutture che cambiano spesso fra le versioni, con il rischio di corrompere la memoria in silenzio. Compilare llama.cpp dal sorgente richiederebbe il Vulkan SDK sulla macchina di build e diversi minuti in più per ogni build.
 - **Modelli** in formato GGUF, Apache-2.0, multilingue: Qwen3-Reranker-0.6B (3b) e Qwen3-Embedding-0.6B (3c), circa 0,6 GB ciascuno in Q8. Si scaricano con il comando `docs: download models`, con SHA-256 fissati, nella cartella dati di SpecWeave; si possono sostituire dalle impostazioni.
 - **Memoria video:** circa 1,5 GB per i due modelli, sui 16 GB della scheda.
 
 ## Chi carica i modelli
 
 - SpecWeave carica i modelli per l'agente integrato e per l'indicizzazione con embedding.
-- Il server MCP `specweave-docs-mcp`, avviato da ogni sessione di Claude Agent e Codex, carica il reranker (e in 3c il modello di embedding) alla prima chiamata di `docs_extract` e lo tiene per la sessione: con due agenti aperti la memoria video raddoppia, restando sotto i 3 GB.
+- Il server MCP `specweave-docs-mcp`, avviato da ogni sessione di Claude Agent e Codex, avvia il suo `llama-server` con il reranker (e in 3c il modello di embedding) alla prima chiamata di `docs_extract` e lo tiene per la sessione: con due agenti aperti la memoria video raddoppia, restando sotto i 3 GB.
 - Senza modelli o senza GPU, `docs_extract` funziona con la sola ricerca FTS5 (3a) e lo dice nel risultato.
 
 ## Strumenti per gli agenti
@@ -89,7 +111,7 @@ Limiti noti: le etichette delle figure ("CPU", "BIOS") restano paragrafi; la pro
 | D-3.1 | Natura dell'IA locale | Solo estrattiva: sceglie e ordina paragrafi, non genera testo |
 | D-3.2 | Ordine | Tre lotti 3a → 3b → 3c, ognuno con PR e prova su Windows |
 | D-3.3 | Paragrafi | Ricostruiti dalle posizioni di PDFium, con righe di tabella intere |
-| D-3.4 | Motore | llama.cpp con Vulkan, binari ufficiali con SHA-256 fissati caricati a run time |
+| D-3.4 | Motore | llama.cpp con Vulkan, binari ufficiali con SHA-256 fissati; emendata il 2026-12-25: `llama-server` come processo figlio con la sua API HTTP, al posto della API C caricata nel processo |
 | D-3.5 | Modelli | Qwen3-Reranker-0.6B e Qwen3-Embedding-0.6B in GGUF, scaricati da `docs: download models` |
 | D-3.6 | Server MCP | Carica i modelli alla prima `docs_extract` e li tiene per la sessione |
 | D-3.7 | Senza modelli | `docs_extract` ripiega sulla sola FTS5 e lo dichiara |

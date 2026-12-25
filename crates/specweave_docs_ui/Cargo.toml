@@ -14,12 +14,17 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+async-compression.workspace = true
+async-tar.workspace = true
 editor.workspace = true
 fs.workspace = true
 futures.workspace = true
 gpui.workspace = true
+http_client.workspace = true
 paths.workspace = true
 settings.workspace = true
+sha2.workspace = true
+smol.workspace = true
 specweave_docs.workspace = true
 text.workspace = true
 ui.workspace = true
@@ -28,7 +33,7 @@ workspace.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+http_client = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 settings = { workspace = true, features = ["test-support"] }
-sha2.workspace = true
 tempfile.workspace = true

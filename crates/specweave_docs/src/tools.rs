@@ -7,6 +7,7 @@ use anyhow::{Result, anyhow};
 
 use crate::{
     ExtractQuery, HIGHLIGHT_END, HIGHLIGHT_START, Index, SearchQuery, SourceKind, citation,
+    rerank::Rerank,
 };
 
 pub const SEARCH_TOOL_NAME: &str = "docs_search";
@@ -99,21 +100,31 @@ pub fn extract(
     question: &str,
     vendor: Option<String>,
     limit: Option<u32>,
+    reranker: std::result::Result<&mut dyn Rerank, String>,
 ) -> Result<String> {
     let limit = limit
         .unwrap_or(DEFAULT_EXTRACT_PARAGRAPHS)
         .clamp(1, MAX_EXTRACT_PARAGRAPHS);
-    let passages = index.extract(&ExtractQuery {
+    let query = ExtractQuery {
         text: question.to_string(),
         vendor,
         limit: usize::try_from(limit).unwrap_or(usize::MAX),
-    })?;
+    };
+    let (extraction, unavailable) = match reranker {
+        Ok(reranker) => (index.extract(&query, Some(reranker))?, None),
+        Err(reason) => (index.extract(&query, None)?, Some(reason)),
+    };
+    let passages = extraction.passages;
     if passages.is_empty() {
         return Ok(format!("No passages for “{question}”."));
     }
+    let ranking = match unavailable.or(extraction.rerank_error) {
+        None => "ordered by the local reranker".to_string(),
+        Some(reason) => format!("ordered by word matches only ({reason})"),
+    };
     let mut output = format!(
-        "Passages for “{question}”, copied exactly from the library; table captions and text \
-         continued across pages are included as context.\n"
+        "Passages for “{question}”, {ranking}, copied exactly from the library; table captions \
+         and text continued across pages are included as context.\n"
     );
     let mut left_out = 0;
     for passage in &passages {

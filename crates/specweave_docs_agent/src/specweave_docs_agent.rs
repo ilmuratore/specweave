@@ -143,8 +143,18 @@ impl AgentTool for DocsExtractTool {
             let input = input.recv().await.map_err(|error| error.to_string())?;
             store
                 .read_with(cx, |store, cx| {
+                    let reranker = store.reranker();
                     store.read_index(cx, move |index| {
-                        tools::extract(index, &input.question, input.vendor, input.limit)
+                        let mut reranker = reranker
+                            .lock()
+                            .map_err(|_| anyhow::anyhow!("the local reranker is unavailable"))?;
+                        tools::extract(
+                            index,
+                            &input.question,
+                            input.vendor,
+                            input.limit,
+                            reranker.reranker(),
+                        )
                     })
                 })
                 .await

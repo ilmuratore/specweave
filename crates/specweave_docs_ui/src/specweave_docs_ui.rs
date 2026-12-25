@@ -1,5 +1,6 @@
 //! The documentation panel and PDF reader of SpecWeave, on top of `specweave_docs`.
 
+mod models;
 mod panel;
 mod reader;
 mod store;
@@ -29,6 +30,8 @@ actions!(
         CopyCitation,
         /// Copies the working prompt for agents on Torven, to give to an agent.
         CopyAgentPrompt,
+        /// Downloads the local models of docs_extract: llama.cpp and the Qwen3 reranker.
+        DownloadModels,
         /// Shows the next page in the PDF reader.
         NextPage,
         /// Shows the previous page in the PDF reader.
@@ -93,6 +96,9 @@ pub fn init(cx: &mut App) {
             })
             .register_action(|workspace, _: &SetLibrary, _, cx| {
                 store::choose_library(workspace.app_state().fs.clone(), cx);
+            })
+            .register_action(|workspace, _: &DownloadModels, _, cx| {
+                models::download_models(workspace, cx);
             })
             .register_action(|_, _: &CopyAgentPrompt, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(

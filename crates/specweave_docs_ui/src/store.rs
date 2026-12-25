@@ -20,6 +20,7 @@ use settings::{Settings as _, SettingsStore};
 use specweave_docs::{
     Bookmark, Facets, Index, IndexStatus, IndexedDocument, IndexedPage, Library, Mirror, PdfEngine,
     RenderedPage, SearchHit, SearchQuery, UpdateProgress, UpdateReport,
+    rerank::{RerankService, models_directory},
 };
 use util::ResultExt as _;
 
@@ -43,6 +44,8 @@ pub struct DocsStore {
     error: Option<SharedString>,
     cancel: Arc<AtomicBool>,
     indexing: Option<Task<()>>,
+    /// The local reranker of `docs_extract` for the built-in agent.
+    reranker: Arc<Mutex<RerankService>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +67,9 @@ fn init_with_index(index_path: PathBuf, cx: &mut App) {
     let store = cx.new(|cx| {
         let mut store = DocsStore {
             library_root: DocsSettings::get_global(cx).library.clone(),
+            reranker: Arc::new(Mutex::new(RerankService::new(models_directory(
+                &index_path,
+            )))),
             index_path,
             engine: pdf_engine(),
             reader: None,
@@ -161,6 +167,10 @@ impl DocsStore {
     }
 
     /// The SQLite file of the documentation index.
+    pub fn reranker(&self) -> Arc<Mutex<RerankService>> {
+        self.reranker.clone()
+    }
+
     pub fn index_path(&self) -> &Path {
         &self.index_path
     }
