@@ -99,6 +99,7 @@ Fatto su Linux; il modello reale è provato qui sulla CPU.
 - La ricerca per significato si attiva quando tutti i paragrafi hanno il vettore: prima, `docs_extract` funziona come nel 3b e dice quanti paragrafi sono pronti. Ogni processo carica i vettori alla prima domanda e li rilegge solo se cambiano.
 - Candidati: i migliori per parole e i più vicini per significato, fino a 60 ciascuno; li ordina il reranker, o senza reranker la fusione delle due classifiche (1 / (60 + posizione) in ciascuna).
 - Prima riga del risultato: come i paragrafi sono stati trovati (per parole e per significato, o solo per parole e perché) e ordinati.
+- Prova su Windows: con 4 posti in `llama-server` l'elaborazione andava a circa 180 paragrafi al secondo (9.000–10.000 token/s), perché ogni passaggio conteneva solo 4 paragrafi corti. `llama-batched-bench` sulla RX 9070 XT, 32 testi da 64 token insieme: 14.100 token/s. I due `llama-server` usano 32 posti con un solo contesto condiviso di 8.192 token (`--kv-unified`): la memoria video resta quella di prima, e le richieste che non ci stanno aspettano il loro turno.
 
 ### 3d — Valutazione (proposta, da approvare dopo il 3c)
 

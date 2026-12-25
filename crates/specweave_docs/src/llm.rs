@@ -136,8 +136,8 @@ impl Role {
     }
 }
 
-/// The longest document sent to the reranker, in characters: its context window is shared by
-/// the server slots, and the start of a paragraph says what it is about.
+/// The longest text sent to a model, in characters: the server slots share one context, and the
+/// start of a paragraph says what it is about.
 const MAX_DOCUMENT_CHARACTERS: usize = 1_800;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
 /// Long enough for 120 candidates on a processor without a usable graphics card.
@@ -169,14 +169,11 @@ impl LlamaServer {
             // the processor, would slow every layer placed on it.
             .args(["--split-mode", "none", "--main-gpu", "0"])
             .args(["--port", &port.to_string()])
-            .args([
-                "--n-gpu-layers",
-                "999",
-                "--ctx-size",
-                "8192",
-                "--parallel",
-                "4",
-            ])
+            .args(["--n-gpu-layers", "999"])
+            // Paragraphs are short: 32 slots fill each batch with about 2,048 tokens, which the
+            // graphics card processes several times faster per token than a few paragraphs at
+            // once. The slots share one context of 8,192 tokens, so memory stays as with one.
+            .args(["--parallel", "32", "--kv-unified", "--ctx-size", "8192"])
             .args(["--batch-size", "2048", "--ubatch-size", "2048"])
             // In the environment rather than on the command line, where other users can read it.
             .env("LLAMA_API_KEY", &api_key);
