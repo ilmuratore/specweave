@@ -5,12 +5,14 @@
 mod index;
 mod library;
 mod markdown;
+mod paragraphs;
 mod pdf;
 pub mod tools;
 
 pub use index::{
-    Facets, HIGHLIGHT_END, HIGHLIGHT_START, Index, IndexStatus, IndexedDocument, IndexedPage,
-    SearchHit, SearchQuery, UpdateProgress, UpdateReport, citation, fts_query,
+    ExtractQuery, Facets, HIGHLIGHT_END, HIGHLIGHT_START, Index, IndexStatus, IndexedDocument,
+    IndexedPage, Passage, SearchHit, SearchQuery, UpdateProgress, UpdateReport, citation,
+    fts_query,
 };
 pub use library::{FileProblem, Library, Mirror, Source, SourceKind};
 pub use pdf::{Bookmark, PdfEngine, RenderedPage};

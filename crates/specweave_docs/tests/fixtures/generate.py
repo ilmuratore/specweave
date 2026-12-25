@@ -6,8 +6,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
-def pdf(pages: list[list[str]], outline: list[tuple[str, int, list[tuple[str, int]]]]) -> bytes:
-    """pages: lines of text per page; outline: (title, page, children) with 0-based pages."""
+def escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def pdf(pages: list[list], outline: list[tuple[str, int, list[tuple[str, int]]]]) -> bytes:
+    """pages: per page, lines of text one under the other, or (x, y, text) placed at a position
+    in 10-point type; outline: (title, page, children) with 0-based pages."""
     objects: list[bytes] = []
 
     def add(body: str) -> int:
@@ -19,9 +24,10 @@ def pdf(pages: list[list[str]], outline: list[tuple[str, int, list[tuple[str, in
     font = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
     page_ids = []
     for lines in pages:
-        text = "BT /F1 12 Tf 72 720 Td 16 TL " + " ".join(
-            "(" + line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)") + ") '" for line in lines
-        ) + " ET"
+        if lines and isinstance(lines[0], tuple):
+            text = " ".join(f"BT /F1 10 Tf {x} {y} Td ({escape(line)}) Tj ET" for x, y, line in lines)
+        else:
+            text = "BT /F1 12 Tf 72 720 Td 16 TL " + " ".join(f"({escape(line)}) '" for line in lines) + " ET"
         stream = add(f"<< /Length {len(text.encode('latin-1'))} >>\nstream\n{text}\nendstream")
         page_ids.append(
             add(
@@ -92,3 +98,43 @@ def pdf(pages: list[list[str]], outline: list[tuple[str, int, list[tuple[str, in
     )
 )
 (HERE / "plain.pdf").write_bytes(pdf([["A page without bookmarks about interrupt routing."]], []))
+
+# A manual page layout: a running header, a table that goes on on the next page under a
+# "(Contd.)" caption, a cell on two lines, two sections on one page and a paragraph that goes on
+# on the next page.
+(HERE / "table.pdf").write_bytes(
+    pdf(
+        [
+            [
+                (400, 760, "Test Manual 9-1"),
+                (50, 700, "9.1.1 Update Header"),
+                (50, 680, "The header is 48 bytes and is followed by the"),
+                (50, 669, "update data."),
+                (50, 640, "Table 9-1. Update Header Fields"),
+                (50, 620, "Header Version 0 4"),
+                (200, 620, "Version of the header."),
+                (50, 600, "Update Revision 4 4"),
+                (200, 600, "Revision of the"),
+                (200, 589, "update."),
+            ],
+            [
+                (400, 760, "Test Manual 9-2"),
+                (50, 700, "Table 9-1. Update Header Fields (Contd.)"),
+                (50, 680, "Date 8 4"),
+                (200, 680, "Date of the update."),
+                (50, 660, "Checksum 12 4"),
+                (200, 660, "Checksum of the"),
+                (200, 649, "update."),
+                (50, 610, "9.1.2 Loading"),
+                (50, 590, "The loader writes the address of the update data to the"),
+            ],
+            [
+                (400, 760, "Test Manual 9-3"),
+                (50, 700, "trigger register and reads back the revision."),
+                (50, 670, "9.2 Other Topics"),
+                (50, 650, "Nothing else is described here."),
+            ],
+        ],
+        [],
+    )
+)

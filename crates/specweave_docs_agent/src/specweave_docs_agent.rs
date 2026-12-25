@@ -25,6 +25,7 @@ const MCP_SERVER_EXECUTABLE: &str = "specweave-docs-mcp";
 
 pub fn init(cx: &mut App) {
     agent::register_additional_tools(cx, |thread, _| {
+        thread.add_tool(DocsExtractTool);
         thread.add_tool(DocsSearchTool);
         thread.add_tool(DocsReadPageTool);
     });
@@ -88,6 +89,67 @@ impl ContextServerDescriptor for DocsMcpServer {
         _cx: &AsyncApp,
     ) -> Task<Result<Option<extension::ContextServerConfiguration>>> {
         Task::ready(Ok(None))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DocsExtractToolInput {
+    /// The question, in the words of the manuals, for example `microcode update header fields`.
+    pub question: String,
+    /// Only documents of this vendor, for example `Intel`, `AMD` or `Torven`.
+    #[serde(default)]
+    pub vendor: Option<String>,
+    /// How many paragraphs to match (default 12, at most 40); tables and continuations of the
+    /// matched paragraphs come on top.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+pub struct DocsExtractTool;
+
+impl AgentTool for DocsExtractTool {
+    type Input = DocsExtractToolInput;
+    type Output = String;
+
+    const NAME: &'static str = tools::EXTRACT_TOOL_NAME;
+
+    fn description() -> SharedString {
+        tools::EXTRACT_TOOL_DESCRIPTION.into()
+    }
+
+    fn kind() -> acp::ToolKind {
+        acp::ToolKind::Search
+    }
+
+    fn initial_title(
+        &self,
+        input: Result<Self::Input, serde_json::Value>,
+        _cx: &mut App,
+    ) -> SharedString {
+        match input {
+            Ok(input) => format!("Extract documentation for “{}”", input.question).into(),
+            Err(_) => "Extract documentation".into(),
+        }
+    }
+
+    fn run(
+        self: Arc<Self>,
+        input: ToolInput<Self::Input>,
+        _event_stream: ToolCallEventStream,
+        cx: &mut App,
+    ) -> Task<Result<Self::Output, Self::Output>> {
+        let store = DocsStore::global(cx);
+        cx.spawn(async move |cx| {
+            let input = input.recv().await.map_err(|error| error.to_string())?;
+            store
+                .read_with(cx, |store, cx| {
+                    store.read_index(cx, move |index| {
+                        tools::extract(index, &input.question, input.vendor, input.limit)
+                    })
+                })
+                .await
+                .map_err(|error| format!("{error:#}"))
+        })
     }
 }
 
@@ -227,7 +289,11 @@ mod tests {
         let agent = agent_settings::AgentSettings::get_global(cx);
         for profile in ["write", "ask"] {
             let profile = &agent.profiles[&agent_settings::AgentProfileId(profile.into())];
-            for tool in [tools::SEARCH_TOOL_NAME, tools::READ_PAGE_TOOL_NAME] {
+            for tool in [
+                tools::EXTRACT_TOOL_NAME,
+                tools::SEARCH_TOOL_NAME,
+                tools::READ_PAGE_TOOL_NAME,
+            ] {
                 assert!(!profile.is_context_server_tool_enabled(MCP_SERVER_ID, tool));
                 assert!(profile.tools.get(tool).copied().unwrap_or(false));
             }

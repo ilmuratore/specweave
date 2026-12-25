@@ -29,7 +29,7 @@ Passi 2 e 2b (motore documenti):
 
 - pannello **Docs** (menu View → Documentation Panel): ricerca a testo pieno nella biblioteca `torven-docs`, PDF dei vendor e specchio della documentazione di Torven, con filtri per vendor, insieme, tipo e rilevanza;
 - lettore PDF integrato e citazione in un clic nel formato di GOVERNANCE di Torven, per esempio `intel-sdm-vol3a` rev. 093 §12.11.1 (p. 400);
-- strumenti `docs_search` e `docs_read_page` per l'agente integrato e, tramite il server MCP `specweave-docs`, per Claude Agent e Codex, che così cercano e citano la biblioteca invece di cercare su internet.
+- strumenti `docs_extract`, `docs_search` e `docs_read_page` per l'agente integrato e, tramite il server MCP `specweave-docs`, per Claude Agent e Codex, che così cercano e citano la biblioteca invece di cercare su internet. `docs_extract` risponde a una domanda con i paragrafi dei manuali copiati 1:1, ricostruiti dalle posizioni del testo, con le tabelle intere e le citazioni.
 
 Le regole di lavoro su Torven per gli agenti (fonti, citazioni, ruoli, regole del progetto e Git) sono nel prompt `torven`: comando con la barra negli agenti che supportano i prompt MCP, oppure `docs: copy agent prompt` per incollarlo.
 

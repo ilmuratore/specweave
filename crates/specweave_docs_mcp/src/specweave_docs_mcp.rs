@@ -9,10 +9,12 @@ const SERVER_NAME: &str = "specweave-docs";
 /// Protocol versions this server speaks, newest first.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const INSTRUCTIONS: &str = "Documentation library of Torven: vendor manuals and specifications \
-and Torven's own documentation. Search it with docs_search instead of searching the web. Search \
-results are snippets: before stating values, offsets, bits or sequences, read the whole page with \
-docs_read_page, and the next page when a table or section continues. Quote the citations of the \
-pages you read. The prompt `torven` holds the full working rules of the project.";
+and Torven's own documentation. Use it instead of searching the web. For technical details ask \
+docs_extract first: it returns the matching paragraphs copied exactly, whole tables included. \
+docs_search finds pages by words and returns snippets: before stating values, offsets, bits or \
+sequences from a snippet, read the whole page with docs_read_page, and the next page when a \
+table or section continues. Quote the citations of what you use. The prompt `torven` holds the \
+full working rules of the project.";
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -42,6 +44,15 @@ struct CallParams {
 #[derive(Deserialize)]
 struct GetPromptParams {
     name: String,
+}
+
+#[derive(Deserialize)]
+struct ExtractArguments {
+    question: String,
+    #[serde(default)]
+    vendor: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -126,6 +137,17 @@ impl Server {
 
     fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, (i64, String)> {
         let output = match name {
+            tools::EXTRACT_TOOL_NAME => serde_json::from_value::<ExtractArguments>(arguments)
+                .map_err(anyhow::Error::from)
+                .and_then(|arguments| {
+                    self.require_documents()?;
+                    tools::extract(
+                        &self.index,
+                        &arguments.question,
+                        arguments.vendor,
+                        arguments.limit,
+                    )
+                }),
             tools::SEARCH_TOOL_NAME => serde_json::from_value::<SearchArguments>(arguments)
                 .map_err(anyhow::Error::from)
                 .and_then(|arguments| {
@@ -183,6 +205,31 @@ fn initialize_result(params: &Value) -> Value {
 
 fn tool_definitions() -> Value {
     json!([
+        {
+            "name": tools::EXTRACT_TOOL_NAME,
+            "description": tools::EXTRACT_TOOL_DESCRIPTION,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": {
+                        "type": "string",
+                        "description": "The question, in the words of the manuals, for example `microcode update header fields`."
+                    },
+                    "vendor": {
+                        "type": "string",
+                        "description": "Only documents of this vendor, for example `Intel`, `AMD` or `Torven`."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": tools::MAX_EXTRACT_PARAGRAPHS,
+                        "description": "How many paragraphs to match (default 12, at most 40); tables and continuations of the matched paragraphs come on top."
+                    }
+                },
+                "required": ["question"]
+            },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        },
         {
             "name": tools::SEARCH_TOOL_NAME,
             "description": tools::SEARCH_TOOL_DESCRIPTION,
@@ -313,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_the_two_tools() {
+    fn lists_the_three_tools() {
         let (_directory, server) = server();
         let response = request(
             &server,
@@ -325,7 +372,7 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().expect("name"))
             .collect();
-        assert_eq!(names, vec!["docs_search", "docs_read_page"]);
+        assert_eq!(names, vec!["docs_extract", "docs_search", "docs_read_page"]);
     }
 
     #[test]
@@ -352,6 +399,24 @@ mod tests {
                 "`docs/adr/ADR-9101.md` §Decisione (torven b751f91)\nADR-9101 Energia\n\nUsare HWP e CPPC.",
                 false
             )
+        );
+        let extract = request(
+            &server,
+            json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "docs_extract", "arguments": { "question": "CPPC" } } }),
+        );
+        assert_eq!(
+            tool_text(&extract),
+            (
+                tools::extract(&server.index, "CPPC", None, None)
+                    .expect("extract")
+                    .as_str(),
+                false
+            )
+        );
+        assert!(
+            tool_text(&extract)
+                .0
+                .ends_with("section 2\n\nUsare HWP e CPPC.\n")
         );
     }
 

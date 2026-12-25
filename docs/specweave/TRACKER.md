@@ -5,7 +5,7 @@
 | Campo | Valore |
 |---|---|
 | Base Zed | `7fc0876349576444bde0d3f09c4a342e5f3832b8` (2026-12-23) |
-| Passo attivo | 2c — istruzioni per gli agenti |
+| Passo attivo | 3a — indice per paragrafo e `docs_extract` ([progetto](PASSO-3-IA-LOCALE.md)) |
 | Vecchio SpecWeave | ramo `legacy-codex` |
 
 ## Passi
@@ -16,8 +16,8 @@
 | 1b | Pacchetti e installer per Windows e Linux, icone proprie, server remoto incluso nel pacchetto, aggiornamenti di Zed bloccati | Fatto, installer provato su Windows (PR #16) |
 | 2 | Motore documenti: `catalog.json` e specchio della documentazione di Torven in `torven-docs`, indice FTS5, ricerca, lettore PDF, citazioni, strumenti per l'agente | Fatto (PR #17); ricerca e citazione provate su Windows |
 | 2b | Server MCP `specweave-docs` per gli agenti esterni (Claude Agent, Codex) | Fatto (PR #18); provato su Windows con Claude Agent e Codex |
-| 2c | Istruzioni per gli agenti: regole di lettura nelle descrizioni degli strumenti e nelle istruzioni MCP; prompt `torven` come prompt MCP e comando `docs: copy agent prompt` | Fatto su Linux, da provare su Windows |
-| 3 | IA locale estrattiva: llama.cpp con Vulkan in SpecWeave; embedding e reranker per scegliere i paragrafi, copiati 1:1 dall'indice con le citazioni; indice per paragrafo | Da fare |
+| 2c | Istruzioni per gli agenti: regole di lettura nelle descrizioni degli strumenti e nelle istruzioni MCP; prompt `torven` come prompt MCP e comando `docs: copy agent prompt` | Fatto (PR #19); provato su Windows con Claude Agent e Codex |
+| 3 | IA locale estrattiva ([progetto](PASSO-3-IA-LOCALE.md), approvato): 3a indice per paragrafo e `docs_extract`; 3b reranker con llama.cpp e Vulkan; 3c embedding | 3a fatto su Linux, da provare su Windows; 3b e 3c da fare |
 | 4 | Strumenti Torven: citazioni, tracciabilità, gate e log | Da fare |
 
 ## Pacchetti
@@ -51,15 +51,15 @@ Icone: sorgente `crates/zed/resources/app-icon.svg.in`; `script/generate-app-ico
 
 | Crate | Contenuto |
 |---|---|
-| `specweave_docs` | Biblioteca (`catalog.json`, specchio `torven/`), verifica dei file, PDFium, Markdown, indice SQLite FTS5, ricerca, citazioni |
+| `specweave_docs` | Biblioteca (`catalog.json`, specchio `torven/`), verifica dei file, PDFium, Markdown, indice SQLite FTS5 per pagine e paragrafi, ricostruzione dei paragrafi dalle posizioni del testo, ricerca, estrazione, citazioni |
 | `specweave_docs_ui` | `DocsStore` globale, pannello Docs, lettore PDF, impostazioni `specweave.docs`, azioni `docs: …` |
-| `specweave_docs_agent` | Strumenti `docs_search` e `docs_read_page` dell'agente integrato; registrazione del server MCP `specweave-docs` |
+| `specweave_docs_agent` | Strumenti `docs_extract`, `docs_search` e `docs_read_page` dell'agente integrato; registrazione del server MCP `specweave-docs` |
 | `specweave_docs_mcp` | Eseguibile `specweave-docs-mcp`: server MCP su stdio con gli stessi strumenti, per gli agenti esterni |
 
 - Indice: `docs/index.db` nella cartella dati di SpecWeave. Misura su `torven-docs` (287 documenti, 78.050 pagine): prima indicizzazione 131 s, aggiornamento senza modifiche 0,4 s, ricerca circa 1 ms, 254 MB.
 - PDFium: `pdfium-render` 0.8.37 e binari `bblanchon/pdfium-binaries` chromium/7543 con SHA-256 fissati in `script/download-pdfium(.ps1)`. Una sola istanza per processo, e ogni operazione (aprire, leggere o disegnare, chiudere) è serializzata: PDFium va in crash con documenti usati da più thread, come ha mostrato un test.
 
-Prompt per gli agenti: `crates/specweave_docs/src/agent_prompt.md`, approvato dal maintainer il 2026-12-24. Contiene regole stabili (fonti, citazioni, ruoli, regole del progetto e Git) e rimanda a TRACKER, STATUS, ADR-9101 e GOVERNANCE per lo stato corrente, così non invecchia. Si modifica solo con approvazione del maintainer.
+Prompt per gli agenti: `crates/specweave_docs/src/agent_prompt.md`, approvato dal maintainer il 2026-12-24; nel passo 3a indica `docs_extract` come primo strumento per i dettagli tecnici, come previsto dal progetto approvato. Contiene regole stabili (fonti, citazioni, ruoli, regole del progetto e Git) e rimanda a TRACKER, STATUS, ADR-9101 e GOVERNANCE per lo stato corrente, così non invecchia. Si modifica solo con approvazione del maintainer.
 
 Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di SpecWeave (Windows `SpecWeave.exe`, Linux `libexec/`, sviluppo `target/<profilo>/` dopo `cargo build -p specweave_docs_mcp`).
 
@@ -101,7 +101,7 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | `crates/settings_content/src/settings_content.rs`, `crates/settings/src/vscode_import.rs` | Sezione `specweave` delle impostazioni (`specweave.docs`) |
 | `crates/zed/src/main.rs`, `crates/zed/src/zed.rs` | Inizializzazione di `specweave_docs_ui` e `specweave_docs_agent`, pannello Docs nel dock |
 | `crates/agent/src/thread.rs` | `register_additional_tools`: aggancio con cui crate esterni aggiungono strumenti all'agente |
-| `crates/settings_content/src/agent.rs`, `assets/settings/default.json` | Strumenti `docs_search` e `docs_read_page` nello schema e nei profili "write" e "ask"; server MCP `specweave-docs` in `context_servers`, con i suoi strumenti esclusi dal profilo "write" |
+| `crates/settings_content/src/agent.rs`, `assets/settings/default.json` | Strumenti `docs_extract`, `docs_search` e `docs_read_page` nello schema e nei profili "write" e "ask"; server MCP `specweave-docs` in `context_servers`, con i suoi strumenti esclusi dal profilo "write" |
 | `crates/util/src/util.rs` | Percorso della CLI installata; messaggio sull'esecuzione come root |
 | `crates/windows_resources/src/windows_resources.rs` | Nome del prodotto e copyright nelle risorse Windows |
 | `crates/zed/Cargo.toml` | Eseguibile `specweave`; rimossi i metadati di `cargo bundle` (macOS) |
@@ -123,6 +123,8 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | SW-D06 | 2026-12-23 | Server remoto incluso nel pacchetto e caricato sull'host, con nome e cartella propri; nessun download da zed.dev |
 | SW-D07 | 2026-12-23 | Aggiornamento automatico rinominato e bloccato con `ZED_UPDATE_EXPLANATION` fino a un canale di release di SpecWeave |
 | SW-D08 | 2026-12-23 | Icona provvisoria: S con due fili di trama, colori diversi per canale, generata da un unico SVG |
+| SW-D13 | 2026-12-25 | Passo 3a: `docs_extract` restituisce la tabella intera quando la domanda ne trova la didascalia o almeno due righe (al massimo 80 paragrafi, con le continuazioni "(Contd.)") |
+| SW-D12 | 2026-12-24 | Passo 3 approvato (D-3.1–D-3.7): IA locale solo estrattiva in tre lotti; 3a senza modelli |
 | SW-D11 | 2026-12-24 | Passo 2c: niente file per gli agenti nel repository `torven`; le istruzioni arrivano da SpecWeave (descrizioni degli strumenti, istruzioni MCP, prompt `torven`) |
 | SW-D10 | 2026-12-24 | Passo 2b: server MCP su stdio per gli agenti esterni, registrato nel registro dei server MCP di Zed, senza modifiche al codice ACP (decisioni D-2b.1–D-2b.5 in [PASSO-2B-MCP](PASSO-2B-MCP.md)) |
 | SW-D09 | 2026-12-24 | Passo 2: PDFium per estrazione e lettore; `torven-docs` unica fonte, con lo specchio della documentazione di Torven (decisioni D-2.1–D-2.6 in [PASSO-2-DOCUMENTI](PASSO-2-DOCUMENTI.md)) |
