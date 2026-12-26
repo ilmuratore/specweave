@@ -137,7 +137,7 @@ Più avanti: `torven-driver-cleanroom` (flusso "clean room" per i driver da `tor
 
 **Test:** lettura di `metadata.roles`; installazione in una cartella finta con copia, aggiornamento e rimozione delle sole skills segnate; skills del maintainer lasciate intatte; skill mancante segnalata. Prova su Windows: le skills compaiono negli agenti giusti.
 
-**4b come realizzato** (fatto su Linux, da provare su Windows):
+**4b come realizzato** (provato su Windows il 2026-12-26: `project: sync skills` ha copiato in `~/.claude/skills` caveman, torven-commit, torven-fonti, torven-revisione, torven-stack-pte e torven-unsafe, e in `~/.agents/skills` caveman, torven-commit, torven-fonti, torven-unsafe e torven-verifiche; le skills del maintainer sono rimaste intatte; Claude e Codex elencano ciascuno le skills del proprio ruolo):
 
 - `specweave_project`: `sync_skills` legge `metadata.roles` di ogni skill della cartella `skills/` della biblioteca e la copia nelle cartelle degli agenti (`~/.claude/skills` per `claude-acp`, `~/.agents/skills` per `codex-acp`). Il file `.specweave` di ogni copia porta il progetto e l'impronta SHA-256 del contenuto: una skill invariata non si ricopia, una cambiata si sostituisce, una non più assegnata a un ruolo del progetto si toglie; le cartelle senza il segno, o con il segno di un altro progetto, restano come sono e si segnalano.
 - `specweave_agents`: la sincronizzazione parte in sottofondo all'apertura dell'elenco degli agenti ("Invia a…", il pulsante sotto le risposte, nuova conversazione) e con il comando `project: sync skills`; una notifica dice cosa è cambiato o cosa non si è potuto fare.
