@@ -100,14 +100,65 @@ Differenze dal progetto, da sapere:
 
 ## Skills (lotto 4b)
 
-Le skills sono istruzioni pronte che l'agente carica quando servono, nel formato comune `SKILL.md`. Stanno in una cartella di SpecWeave, uguale per tutti gli agenti; il file di progetto dice quali skills dare a ogni ruolo, e SpecWeave le installa dove ciascun agente le legge (cartelle personali di Claude e di Codex, mai il repository del progetto). Prima del lotto si verifica dove Codex legge le skills e se le usa dentro SpecWeave; un agente che non le supporta si segnala.
+Stato: **approvato** il 2026-12-26 (D-4.11–D-4.15).
 
-Esempi: Graphify (citato dalla GOVERNANCE di Torven come strumento locale facoltativo), per orientarsi nel codice senza rileggere molti file; caveman, per i messaggi fra agenti più brevi, non per le risposte al maintainer, che restano chiare.
+Le skills sono istruzioni pronte che l'agente carica quando servono, nel formato comune `SKILL.md` (standard Agent Skills).
+
+**Dove le leggono gli agenti**, provato su Windows il 2026-12-26 dentro SpecWeave: Claude Agent legge `~/.claude/skills`; Codex legge `~/.agents/skills` e `~/.codex/skills`. SpecWeave installa le skills di Claude in `~/.claude/skills` e quelle di Codex in `~/.agents/skills`, la posizione dello standard aperto (la legge anche l'agente integrato di Zed).
+
+**Dove stanno:** nella biblioteca del progetto, in una cartella `skills/` (per Torven: `torven-docs/skills/<nome>/SKILL.md`). Le skills di un progetto sono procedure di quel progetto: non ripetono le regole, le applicano passo per passo e rimandano ai documenti. Una skill di terzi sta accanto alle altre con il suo file di licenza.
+
+**Chi riceve cosa:** ogni skill dice per quali ruoli è, nel campo `metadata.roles` della sua intestazione (il campo `metadata` è previsto dallo standard e gli agenti lo ignorano). SpecWeave la copia per l'agente di ogni ruolo elencato che il file di progetto definisce; un ruolo che il progetto non ha si ignora.
+
+```yaml
+---
+name: torven-revisione
+description: Scaletta di revisione di una PR di Torven…
+metadata:
+  roles: [reviewer]
+---
+```
+
+**Installazione:** all'avvio, quando cambia la biblioteca o il file di progetto, SpecWeave copia ogni skill assegnata nella cartella dell'agente del ruolo e mette nella copia un file `.specweave` che la segna come sua. Aggiorna e toglie solo le skills che ha installato lui: quelle create dal maintainer o da altri strumenti nelle stesse cartelle non si toccano mai. Una skill con intestazione illeggibile, o un agente senza cartella nota, si segnalano.
+
+**Skills proposte per Torven** (testi scritti da SpecWeave e approvati dal revisore di Torven, come il file di progetto):
+
+| Skill | Ruolo | Cosa fa |
+|---|---|---|
+| `torven-verifiche` | implementer | Verifiche prima del push nell'ordine delle regole operative, esito nel formato della PR |
+| `torven-unsafe` | implementer | Blocchi `unsafe` con il commento `// SAFETY:` e le prove; stack nei percorsi critici |
+| `torven-commit` | implementer | TRACKER o `Docs-Impact`, `covers` dei file nuovi, backtick ammessi dal gate C |
+| `torven-revisione` | reviewer | Scaletta di revisione di una PR e verifica dello SHA dopo il push; patch con SHA-256 e albero atteso |
+| `torven-stack-pte` | reviewer | Lettura di stack-audit e degli audit delle PTE rispetto alle baseline |
+| `torven-fonti` | entrambi | Ricerca nella biblioteca con `docs_extract`, tabelle che continuano, citazioni |
+| `caveman` | entrambi, facoltativa | Risposte stringate (Apache-2.0, JuliusBrussee/caveman al commit `95227c7c`), per i messaggi fra agenti |
+
+Più avanti: `torven-driver-cleanroom` (flusso "clean room" per i driver da `torven-refs`) e Graphify. Graphify richiede il suo programma Python e manda all'API di Claude documenti e immagini: si userà solo sul codice, con una versione fissata, senza la sua installazione standard che scrive in `~/.claude/CLAUDE.md`.
+
+**Test:** lettura di `metadata.roles`; installazione in una cartella finta con copia, aggiornamento e rimozione delle sole skills segnate; skills del maintainer lasciate intatte; skill mancante segnalata. Prova su Windows: le skills compaiono negli agenti giusti.
+
+**4b come realizzato** (fatto su Linux, da provare su Windows):
+
+- `specweave_project`: `sync_skills` legge `metadata.roles` di ogni skill della cartella `skills/` della biblioteca e la copia nelle cartelle degli agenti (`~/.claude/skills` per `claude-acp`, `~/.agents/skills` per `codex-acp`). Il file `.specweave` di ogni copia porta il progetto e l'impronta SHA-256 del contenuto: una skill invariata non si ricopia, una cambiata si sostituisce, una non più assegnata a un ruolo del progetto si toglie; le cartelle senza il segno, o con il segno di un altro progetto, restano come sono e si segnalano.
+- `specweave_agents`: la sincronizzazione parte in sottofondo all'apertura dell'elenco degli agenti ("Invia a…", il pulsante sotto le risposte, nuova conversazione) e con il comando `project: sync skills`; una notifica dice cosa è cambiato o cosa non si è potuto fare.
+- Differenza dal progetto: la sincronizzazione non parte all'avvio né quando cambiano biblioteca o file di progetto, ma all'apertura dell'elenco degli agenti, che precede l'inizio di ogni conversazione, cioè il momento in cui gli agenti leggono le skills. È più semplice e copre lo stesso bisogno.
+- La licenza di caveman è Apache-2.0 dalla versione 3.0.0 (non MIT): la copia porta `LICENSE` e `NOTICE`, e la sola aggiunta di `metadata.roles` è dichiarata in `SOURCE.md`.
+- D-4.13 emendata il 2026-12-26 (approvata dal maintainer): l'assegnazione sta nelle skills (`metadata.roles`) e non nel file di progetto, così tutto sta in `torven-docs` e il repository di Torven non si tocca durante K5-MP. Dopo K5-MP si allineano documentazione ufficiale e skills.
+
+**Decisioni:**
+
+| ID | Questione | Proposta |
+|---|---|---|
+| D-4.11 | Dove leggono gli agenti | Claude `~/.claude/skills`, Codex `~/.agents/skills` (provato) |
+| D-4.12 | Dove stanno le skills | Nella biblioteca, cartella `skills/` (per Torven: `torven-docs`) |
+| D-4.13 | Assegnazione | Campo `metadata.roles` di ogni skill (emendata: prima nel file di progetto) |
+| D-4.14 | Installazione | Copia nelle cartelle degli agenti segnata da `.specweave`; si toccano solo le copie di SpecWeave |
+| D-4.15 | Prime skills | Le sei di Torven e caveman; testi approvati dal revisore di Torven |
 
 ## Lotti
 
 - **4a:** file di progetto, ruoli con modello e livello, contesto allegato alla prima conversazione, "Invia a…" sull'ultima conversazione ripresa, prompt generico, documento delle regole operative in Torven.
-- **4b:** skills.
+- **4b:** skills (progetto sopra).
 
 ## Cosa si toglie dal codice di SpecWeave
 

@@ -12,6 +12,10 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 
+mod skills;
+
+pub use skills::{MARKER_FILE, SkillsReport, agent_skills_directory, sync_skills};
+
 /// Where the project file sits in a repository.
 pub const PROJECT_FILE: &str = ".specweave/project.md";
 const SCHEMA: u32 = 1;
@@ -165,7 +169,7 @@ impl Project {
 }
 
 /// The YAML header and the text after the line that closes it.
-fn split_header(rest: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_header(rest: &str) -> Option<(&str, &str)> {
     let mut offset = 0;
     for line in rest.split_inclusive('\n') {
         if line.trim_end_matches(['\r', '\n']) == "---" {

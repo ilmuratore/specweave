@@ -18,7 +18,7 @@
 | 2b | Server MCP `specweave-docs` per gli agenti esterni (Claude Agent, Codex) | Fatto (PR #18); provato su Windows con Claude Agent e Codex |
 | 2c | Istruzioni per gli agenti: regole di lettura nelle descrizioni degli strumenti e nelle istruzioni MCP; prompt `torven` come prompt MCP e comando `docs: copy agent prompt` | Fatto (PR #19); provato su Windows con Claude Agent e Codex |
 | 3 | IA locale estrattiva ([progetto](PASSO-3-IA-LOCALE.md), approvato): 3a indice per paragrafo e `docs_extract`; 3b reranker con llama.cpp e Vulkan; 3c embedding | 3a fatto (PR #20), provato su Windows con Claude Agent e Codex; 3b fatto (PR #21), provato su Windows con Claude Agent e Codex; 3c fatto (PR #22), provato su Windows: elaborazione di tutta la biblioteca in circa 40 minuti, domanda in italiano con Claude Agent; 3d da approvare |
-| 4 | Progetto e ruoli ([progetto](PASSO-4-PROGETTO-RUOLI.md), approvato): file `.specweave/project.md`, ruoli con modello e livello, "Invia a…" sull'ultima conversazione, skills (4b) | 4a fatto (PR #23 e #24) e provato su Windows: "Invia a…" dal comando e dal pulsante sotto le risposte, conversazione nuova con `project.md`, modello e livello, agente integrato dopo gli esterni; file di progetto e regole operative uniti in Torven (PR #494, `c9f933bb`); 4b da fare |
+| 4 | Progetto e ruoli ([progetto](PASSO-4-PROGETTO-RUOLI.md), approvato): file `.specweave/project.md`, ruoli con modello e livello, "Invia a…" sull'ultima conversazione, skills (4b) | 4a fatto (PR #23 e #24) e provato su Windows: "Invia a…" dal comando e dal pulsante sotto le risposte, conversazione nuova con `project.md`, modello e livello, agente integrato dopo gli esterni; file di progetto e regole operative uniti in Torven (PR #494, `c9f933bb`); 4b fatto su Linux (skills da `torven-docs/skills` nelle cartelle degli agenti), bozze delle skills di Torven dal revisore, da provare su Windows |
 | 5 | Strumenti Torven: citazioni, tracciabilità, gate e log | Da fare |
 
 ## Pacchetti
@@ -54,8 +54,8 @@ Icone: sorgente `crates/zed/resources/app-icon.svg.in`; `script/generate-app-ico
 |---|---|
 | `specweave_docs` | Biblioteca (`catalog.json`, specchio `torven/`), verifica dei file, PDFium, Markdown, indice SQLite FTS5 per pagine e paragrafi, ricostruzione dei paragrafi dalle posizioni del testo, ricerca, estrazione, citazioni; modelli locali (`llama-server` come processo figlio per reranker ed embedding, file fissati con SHA-256), vettori dei paragrafi e ricerca per significato |
 | `specweave_docs_ui` | `DocsStore` globale, pannello Docs, lettore PDF, impostazioni `specweave.docs`, azioni `docs: …` |
-| `specweave_project` | Lettura di `.specweave/project.md` e contesto di ogni agente |
-| `specweave_agents` | Comandi `project: send to agent` e `project: new agent conversation` |
+| `specweave_project` | Lettura di `.specweave/project.md`, contesto di ogni agente, sincronizzazione delle skills nelle cartelle degli agenti |
+| `specweave_agents` | Comandi `project: send to agent`, `project: new agent conversation` e `project: sync skills`; pulsante "Invia a…" |
 | `specweave_docs_agent` | Strumenti `docs_extract`, `docs_search` e `docs_read_page` dell'agente integrato; registrazione del server MCP `specweave-docs` |
 | `specweave_docs_mcp` | Eseguibile `specweave-docs-mcp`: server MCP su stdio con gli stessi strumenti, per gli agenti esterni |
 
@@ -127,6 +127,7 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | SW-D06 | 2026-12-23 | Server remoto incluso nel pacchetto e caricato sull'host, con nome e cartella propri; nessun download da zed.dev |
 | SW-D07 | 2026-12-23 | Aggiornamento automatico rinominato e bloccato con `ZED_UPDATE_EXPLANATION` fino a un canale di release di SpecWeave |
 | SW-D08 | 2026-12-23 | Icona provvisoria: S con due fili di trama, colori diversi per canale, generata da un unico SVG |
+| SW-D25 | 2026-12-26 | Passo 4b approvato (D-4.11–D-4.15): skills nella cartella `skills/` della biblioteca, assegnate per ruolo dal loro campo `metadata.roles` (nessuna modifica a `torven` durante K5-MP), copiate da SpecWeave nelle cartelle degli agenti |
 | SW-D24 | 2026-12-26 | Torven adotta SpecWeave dalla revisione di consolidamento dopo l'acceptance di K5-MP (decisione del revisore di Torven, da registrare nel TRACKER di K5-MP); fino ad allora K5-MP prosegue con il flusso attuale. Prima: prova dei nomi dei modelli, eventuale riscrittura della sezione «Ruoli» della GOVERNANCE, ritiro del vecchio `AGENTS.md` di Codex |
 | SW-D23 | 2026-12-26 | Ordine: lotto 4a, poi 3d; Gemini in una versione futura |
 | SW-D22 | 2026-12-26 | Guida d'uso: una guida generale di SpecWeave nel suo repository e una guida passo per passo dello sviluppo di Torven con SpecWeave in `torven-docs` |
