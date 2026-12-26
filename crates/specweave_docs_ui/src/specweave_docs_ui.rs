@@ -12,7 +12,7 @@ use settings::{IntoGpui as _, RegisterSetting, Settings};
 use workspace::{Workspace, dock::DockPosition};
 
 pub use panel::DocsPanel;
-pub use reader::DocsReader;
+pub use reader::{DocsReader, SEND_TO_AGENT_ACTION};
 pub use store::{DocsStore, IndexingState};
 
 actions!(
