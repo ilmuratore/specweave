@@ -44,9 +44,6 @@ pub struct Role {
     /// The reasoning level, among those the agent offers.
     #[serde(default)]
     pub effort: Option<String>,
-    /// The skills of the role, by folder name in the `skills/` folder of the library.
-    #[serde(default)]
-    pub skills: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -172,7 +169,7 @@ impl Project {
 }
 
 /// The YAML header and the text after the line that closes it.
-fn split_header(rest: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_header(rest: &str) -> Option<(&str, &str)> {
     let mut offset = 0;
     for line in rest.split_inclusive('\n') {
         if line.trim_end_matches(['\r', '\n']) == "---" {
@@ -211,7 +208,6 @@ mod tests {
                     agent: "codex-acp".into(),
                     model: Some("6.2-sol".into()),
                     effort: Some("high".into()),
-                    skills: Vec::new(),
                 }
             ))
         );

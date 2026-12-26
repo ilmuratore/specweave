@@ -108,16 +108,18 @@ Le skills sono istruzioni pronte che l'agente carica quando servono, nel formato
 
 **Dove stanno:** nella biblioteca del progetto, in una cartella `skills/` (per Torven: `torven-docs/skills/<nome>/SKILL.md`). Le skills di un progetto sono procedure di quel progetto: non ripetono le regole, le applicano passo per passo e rimandano ai documenti. Una skill di terzi sta accanto alle altre con il suo file di licenza.
 
-**Chi riceve cosa:** il file di progetto elenca le skills di ogni ruolo:
+**Chi riceve cosa:** ogni skill dice per quali ruoli è, nel campo `metadata.roles` della sua intestazione (il campo `metadata` è previsto dallo standard e gli agenti lo ignorano). SpecWeave la copia per l'agente di ogni ruolo elencato che il file di progetto definisce; un ruolo che il progetto non ha si ignora.
 
 ```yaml
-roles:
-  reviewer:
-    agent: claude-acp
-    skills: [torven-revisione, torven-stack-pte, torven-fonti]
+---
+name: torven-revisione
+description: Scaletta di revisione di una PR di Torven…
+metadata:
+  roles: [reviewer]
+---
 ```
 
-**Installazione:** all'avvio, quando cambia la biblioteca o il file di progetto, SpecWeave copia ogni skill elencata nella cartella dell'agente del ruolo e mette nella copia un file `.specweave` che la segna come sua. Aggiorna e toglie solo le skills che ha installato lui: quelle create dal maintainer o da altri strumenti nelle stesse cartelle non si toccano mai. Una skill elencata che non esiste nella biblioteca, o un agente senza cartella nota, si segnalano.
+**Installazione:** all'avvio, quando cambia la biblioteca o il file di progetto, SpecWeave copia ogni skill assegnata nella cartella dell'agente del ruolo e mette nella copia un file `.specweave` che la segna come sua. Aggiorna e toglie solo le skills che ha installato lui: quelle create dal maintainer o da altri strumenti nelle stesse cartelle non si toccano mai. Una skill con intestazione illeggibile, o un agente senza cartella nota, si segnalano.
 
 **Skills proposte per Torven** (testi scritti da SpecWeave e approvati dal revisore di Torven, come il file di progetto):
 
@@ -133,14 +135,15 @@ roles:
 
 Più avanti: `torven-driver-cleanroom` (flusso "clean room" per i driver da `torven-refs`) e Graphify. Graphify richiede il suo programma Python e manda all'API di Claude documenti e immagini: si userà solo sul codice, con una versione fissata, senza la sua installazione standard che scrive in `~/.claude/CLAUDE.md`.
 
-**Test:** lettura del campo `skills`; installazione in una cartella finta con copia, aggiornamento e rimozione delle sole skills segnate; skills del maintainer lasciate intatte; skill mancante segnalata. Prova su Windows: le skills compaiono negli agenti giusti.
+**Test:** lettura di `metadata.roles`; installazione in una cartella finta con copia, aggiornamento e rimozione delle sole skills segnate; skills del maintainer lasciate intatte; skill mancante segnalata. Prova su Windows: le skills compaiono negli agenti giusti.
 
 **4b come realizzato** (fatto su Linux, da provare su Windows):
 
-- `specweave_project`: campo `skills` di ogni ruolo; `sync_skills` copia le skills dalla cartella `skills/` della biblioteca nelle cartelle degli agenti (`~/.claude/skills` per `claude-acp`, `~/.agents/skills` per `codex-acp`). Il file `.specweave` di ogni copia porta il progetto e l'impronta SHA-256 del contenuto: una skill invariata non si ricopia, una cambiata si sostituisce, una che nessun ruolo elenca più si toglie; le cartelle senza il segno, o con il segno di un altro progetto, restano come sono e si segnalano.
+- `specweave_project`: `sync_skills` legge `metadata.roles` di ogni skill della cartella `skills/` della biblioteca e la copia nelle cartelle degli agenti (`~/.claude/skills` per `claude-acp`, `~/.agents/skills` per `codex-acp`). Il file `.specweave` di ogni copia porta il progetto e l'impronta SHA-256 del contenuto: una skill invariata non si ricopia, una cambiata si sostituisce, una non più assegnata a un ruolo del progetto si toglie; le cartelle senza il segno, o con il segno di un altro progetto, restano come sono e si segnalano.
 - `specweave_agents`: la sincronizzazione parte in sottofondo all'apertura dell'elenco degli agenti ("Invia a…", il pulsante sotto le risposte, nuova conversazione) e con il comando `project: sync skills`; una notifica dice cosa è cambiato o cosa non si è potuto fare.
 - Differenza dal progetto: la sincronizzazione non parte all'avvio né quando cambiano biblioteca o file di progetto, ma all'apertura dell'elenco degli agenti, che precede l'inizio di ogni conversazione, cioè il momento in cui gli agenti leggono le skills. È più semplice e copre lo stesso bisogno.
-- La licenza di caveman è Apache-2.0 dalla versione 3.0.0 (non MIT): la copia porta `LICENSE` e `NOTICE`.
+- La licenza di caveman è Apache-2.0 dalla versione 3.0.0 (non MIT): la copia porta `LICENSE` e `NOTICE`, e la sola aggiunta di `metadata.roles` è dichiarata in `SOURCE.md`.
+- D-4.13 emendata il 2026-12-26 (approvata dal maintainer): l'assegnazione sta nelle skills (`metadata.roles`) e non nel file di progetto, così tutto sta in `torven-docs` e il repository di Torven non si tocca durante K5-MP. Dopo K5-MP si allineano documentazione ufficiale e skills.
 
 **Decisioni:**
 
@@ -148,7 +151,7 @@ Più avanti: `torven-driver-cleanroom` (flusso "clean room" per i driver da `tor
 |---|---|---|
 | D-4.11 | Dove leggono gli agenti | Claude `~/.claude/skills`, Codex `~/.agents/skills` (provato) |
 | D-4.12 | Dove stanno le skills | Nella biblioteca, cartella `skills/` (per Torven: `torven-docs`) |
-| D-4.13 | Assegnazione | Campo `skills` per ruolo nel file di progetto |
+| D-4.13 | Assegnazione | Campo `metadata.roles` di ogni skill (emendata: prima nel file di progetto) |
 | D-4.14 | Installazione | Copia nelle cartelle degli agenti segnata da `.specweave`; si toccano solo le copie di SpecWeave |
 | D-4.15 | Prime skills | Le sei di Torven e caveman; testi approvati dal revisore di Torven |
 

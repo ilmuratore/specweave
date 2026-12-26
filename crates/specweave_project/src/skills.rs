@@ -1,6 +1,7 @@
 //! The skills of a project: `SKILL.md` folders in the `skills/` folder of its documentation
-//! library, copied into the folder where the agent of each role reads its personal skills.
-//! Each copy carries a marker file, so that only copies SpecWeave made are updated or removed.
+//! library, each naming the roles it is for in `metadata.roles` of its YAML header, copied into
+//! the folder where the agent of each role reads its personal skills. Each copy carries a marker
+//! file, so that only copies SpecWeave made are updated or removed.
 
 use std::{
     collections::BTreeMap,
@@ -10,7 +11,9 @@ use std::{
 use anyhow::{Context as _, Result};
 use sha2::{Digest as _, Sha256};
 
-use crate::Project;
+use serde::Deserialize;
+
+use crate::{Project, split_header};
 
 /// The file that marks a skill folder as copied by SpecWeave.
 pub const MARKER_FILE: &str = ".specweave";
@@ -44,44 +47,44 @@ impl SkillsReport {
     }
 }
 
-/// Copies the skills each role of `project` lists, from `library_skills`, into the folder of
-/// the agent of the role under `home`, replacing the copies SpecWeave made before, and removes
-/// the copies of this project that no role lists any more. Folders without the marker are never
-/// touched.
+/// Copies each skill of `library_skills` into the folder of the agent of every role of
+/// `project` the skill names, under `home`, replacing the copies SpecWeave made before, and
+/// removes the copies of this project that no skill assigns any more. Folders without the
+/// marker, or with the marker of another project, are never touched.
 pub fn sync_skills(project: &Project, library_skills: &Path, home: &Path) -> Result<SkillsReport> {
     let mut report = SkillsReport::default();
-    let mut wanted: BTreeMap<PathBuf, Vec<&str>> = BTreeMap::new();
-    for (role_name, role) in &project.roles {
-        if role.skills.is_empty() {
-            continue;
-        }
-        let Some(directory) = agent_skills_directory(&role.agent, home) else {
-            report.problems.push(format!(
-                "Role `{role_name}`: SpecWeave does not know where agent `{}` reads skills.",
-                role.agent
-            ));
-            continue;
-        };
-        wanted
-            .entry(directory)
-            .or_default()
-            .extend(role.skills.iter().map(String::as_str));
-    }
+    let mut wanted: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
     for directory in known_directories(home) {
         wanted.entry(directory).or_default();
+    }
+    let mut unknown_agents = Vec::new();
+    for (skill, roles) in library_skills_with_roles(library_skills, &mut report)? {
+        for role_name in roles {
+            // A role the project does not have means the skill is not for this project.
+            let Some(role) = project.roles.get(&role_name) else {
+                continue;
+            };
+            let Some(directory) = agent_skills_directory(&role.agent, home) else {
+                if !unknown_agents.contains(&role_name) {
+                    report.problems.push(format!(
+                        "Role `{role_name}`: SpecWeave does not know where agent `{}` reads skills.",
+                        role.agent
+                    ));
+                    unknown_agents.push(role_name);
+                }
+                continue;
+            };
+            let skills = wanted.entry(directory).or_default();
+            if !skills.contains(&skill) {
+                skills.push(skill.clone());
+            }
+        }
     }
 
     let owner = format!("project: {}", project.name);
     for (directory, skills) in &wanted {
-        for &skill in skills {
+        for skill in skills {
             let source = library_skills.join(skill);
-            if !source.join(SKILL_FILE).is_file() {
-                report.problems.push(format!(
-                    "Skill `{skill}` is not in {}.",
-                    library_skills.display()
-                ));
-                continue;
-            }
             let target = directory.join(skill);
             let existing = marker_of(&target);
             if target.exists()
@@ -103,9 +106,7 @@ pub fn sync_skills(project: &Project, library_skills: &Path, home: &Path) -> Res
             }
             copy_skill(&source, &target, &marker)
                 .with_context(|| format!("copying skill `{skill}` to {}", target.display()))?;
-            report
-                .installed
-                .push((skill.to_string(), directory.clone()));
+            report.installed.push((skill.clone(), directory.clone()));
         }
         let Ok(entries) = std::fs::read_dir(directory) else {
             continue;
@@ -113,7 +114,7 @@ pub fn sync_skills(project: &Project, library_skills: &Path, home: &Path) -> Res
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name();
-            let listed = skills.iter().any(|skill| name == **skill);
+            let listed = skills.iter().any(|skill| name == skill.as_str());
             let ours = marker_of(&path).is_some_and(|marker| owned_by(&marker, &owner));
             if !listed && ours {
                 std::fs::remove_dir_all(&path)
@@ -123,6 +124,57 @@ pub fn sync_skills(project: &Project, library_skills: &Path, home: &Path) -> Res
         }
     }
     Ok(report)
+}
+
+#[derive(Deserialize)]
+struct SkillHeader {
+    #[serde(default)]
+    metadata: SkillMetadata,
+}
+
+#[derive(Default, Deserialize)]
+struct SkillMetadata {
+    /// The roles the skill is for, such as `reviewer` or `implementer`.
+    #[serde(default)]
+    roles: Vec<String>,
+}
+
+/// The skills of the library, by folder name, with the roles each names; a library without a
+/// `skills` folder has none. A skill whose header cannot be read is reported.
+fn library_skills_with_roles(
+    library_skills: &Path,
+    report: &mut SkillsReport,
+) -> Result<Vec<(String, Vec<String>)>> {
+    let Ok(entries) = std::fs::read_dir(library_skills) else {
+        return Ok(Vec::new());
+    };
+    let mut skills = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let skill_file = entry.path().join(SKILL_FILE);
+        if !entry.file_type()?.is_dir() || !skill_file.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let source = std::fs::read_to_string(&skill_file)
+            .with_context(|| format!("reading {}", skill_file.display()))?;
+        let header = source
+            .strip_prefix("---\n")
+            .or_else(|| source.strip_prefix("---\r\n"))
+            .and_then(split_header)
+            .map(|(yaml, _)| serde_yaml::from_str::<SkillHeader>(yaml));
+        match header {
+            Some(Ok(header)) => skills.push((name, header.metadata.roles)),
+            Some(Err(error)) => report.problems.push(format!(
+                "Skill `{name}`: its header cannot be read ({error})."
+            )),
+            None => report
+                .problems
+                .push(format!("Skill `{name}`: SKILL.md has no YAML header.")),
+        }
+    }
+    skills.sort();
+    Ok(skills)
 }
 
 fn known_directories(home: &Path) -> Vec<PathBuf> {
@@ -200,80 +252,81 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
-    fn project(skills_for_reviewer: &str) -> Project {
-        let source = format!(
-            "---\nschema: 1\nname: Torven\nroles:\n  reviewer:\n    agent: claude-acp\n    skills: [{skills_for_reviewer}]\n  implementer:\n    agent: codex-acp\n    skills: [verify]\n---\n"
-        );
-        Project::parse(&source, PathBuf::from(".specweave/project.md")).expect("project")
+    fn project() -> Project {
+        let source = "---\nschema: 1\nname: Torven\nroles:\n  reviewer:\n    agent: claude-acp\n  implementer:\n    agent: codex-acp\n---\n";
+        Project::parse(source, PathBuf::from(".specweave/project.md")).expect("project")
     }
 
-    fn write_skill(root: &Path, name: &str, body: &str) {
+    fn write_skill(root: &Path, name: &str, roles: &str, body: &str) {
         let directory = root.join(name);
         std::fs::create_dir_all(directory.join("references")).expect("skill folder");
-        std::fs::write(directory.join(SKILL_FILE), body).expect("skill");
+        std::fs::write(
+            directory.join(SKILL_FILE),
+            format!("---\nname: {name}\ndescription: >\n  A skill.\nmetadata:\n  roles: [{roles}]\n---\n\n{body}\n"),
+        )
+        .expect("skill");
         std::fs::write(directory.join("references").join("notes.md"), "notes").expect("reference");
     }
 
+    fn body(path: &Path) -> String {
+        let text = std::fs::read_to_string(path.join(SKILL_FILE)).expect("skill");
+        text.lines().last().unwrap_or_default().to_string()
+    }
+
     #[test]
-    fn skills_go_to_the_folder_of_each_agent_and_follow_the_project() {
+    fn skills_go_to_the_agents_of_the_roles_they_name() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let library = directory.path().join("library/skills");
         let home = directory.path().join("home");
-        write_skill(&library, "review", "v1");
-        write_skill(&library, "sources", "sources");
-        write_skill(&library, "verify", "verify");
+        write_skill(&library, "review", "reviewer", "v1");
+        write_skill(&library, "sources", "reviewer, implementer", "sources");
+        write_skill(&library, "verify", "implementer", "verify");
+        write_skill(&library, "elsewhere", "designer", "for another project");
         // A skill of the maintainer, with the name of a project skill, is left alone.
         let claude = home.join(".claude/skills");
-        std::fs::create_dir_all(claude.join("sources")).expect("own skill");
-        std::fs::write(claude.join("sources").join(SKILL_FILE), "mine").expect("own skill");
-
-        let report =
-            sync_skills(&project("review, sources, missing"), &library, &home).expect("sync");
         let codex = home.join(".agents/skills");
+        std::fs::create_dir_all(codex.join("verify")).expect("own skill");
+        std::fs::write(codex.join("verify").join(SKILL_FILE), "mine").expect("own skill");
+
+        let report = sync_skills(&project(), &library, &home).expect("sync");
         // Folders in path order: `.agents` before `.claude`.
         assert_eq!(
             report.installed,
             vec![
-                ("verify".to_string(), codex.clone()),
+                ("sources".to_string(), codex.clone()),
                 ("review".to_string(), claude.clone()),
+                ("sources".to_string(), claude.clone()),
             ]
         );
-        assert_eq!(report.problems.len(), 2, "{:?}", report.problems);
-        assert!(report.problems[0].contains("sources"));
-        assert!(report.problems[1].contains("`missing` is not in"));
-        assert_eq!(
-            std::fs::read_to_string(claude.join("review").join(SKILL_FILE)).expect("copy"),
-            "v1"
-        );
+        assert_eq!(report.problems.len(), 1, "{:?}", report.problems);
+        assert!(report.problems[0].contains("verify"));
+        assert_eq!(body(&claude.join("review")), "v1");
         assert_eq!(
             std::fs::read_to_string(claude.join("review/references/notes.md")).expect("copy"),
             "notes"
         );
         assert_eq!(
-            std::fs::read_to_string(claude.join("sources").join(SKILL_FILE)).expect("own"),
+            std::fs::read_to_string(codex.join("verify").join(SKILL_FILE)).expect("own"),
             "mine"
         );
+        assert!(!claude.join("elsewhere").exists());
 
         // An unchanged skill is not copied again.
-        let report = sync_skills(&project("review"), &library, &home).expect("sync");
+        let report = sync_skills(&project(), &library, &home).expect("sync");
         assert_eq!(report.installed, Vec::new());
 
-        // A new version replaces the copy; a skill no role lists any more goes.
-        write_skill(&library, "review", "v2");
-        let report = sync_skills(&project("review"), &library, &home).expect("sync");
+        // A new version replaces the copy; a skill assigned to no role of the project goes.
+        write_skill(&library, "review", "reviewer", "v2");
+        let report = sync_skills(&project(), &library, &home).expect("sync");
         assert_eq!(
             report.installed,
             vec![("review".to_string(), claude.clone())]
         );
-        assert_eq!(
-            std::fs::read_to_string(claude.join("review").join(SKILL_FILE)).expect("copy"),
-            "v2"
-        );
-        let report = sync_skills(&project(""), &library, &home).expect("sync");
+        assert_eq!(body(&claude.join("review")), "v2");
+        write_skill(&library, "review", "", "v2");
+        let report = sync_skills(&project(), &library, &home).expect("sync");
         assert_eq!(report.removed, vec![claude.join("review")]);
-        assert!(!claude.join("review").exists());
         assert!(claude.join("sources").exists());
-        assert!(codex.join("verify").exists());
     }
 
     #[test]
@@ -281,12 +334,12 @@ mod tests {
         let directory = tempfile::tempdir().expect("temporary directory");
         let library = directory.path().join("library/skills");
         let home = directory.path().join("home");
-        write_skill(&library, "review", "ours");
+        write_skill(&library, "review", "reviewer", "ours");
         let other = home.join(".claude/skills/review");
         std::fs::create_dir_all(&other).expect("other copy");
         std::fs::write(other.join(SKILL_FILE), "theirs").expect("skill");
         std::fs::write(other.join(MARKER_FILE), "project: Other\n").expect("marker");
-        let report = sync_skills(&project("review"), &library, &home).expect("sync");
+        let report = sync_skills(&project(), &library, &home).expect("sync");
         assert!(
             report
                 .problems
@@ -295,7 +348,8 @@ mod tests {
             "{:?}",
             report.problems
         );
-        sync_skills(&project(""), &library, &home).expect("sync");
+        write_skill(&library, "review", "", "ours");
+        sync_skills(&project(), &library, &home).expect("sync");
         assert_eq!(
             std::fs::read_to_string(other.join(SKILL_FILE)).expect("theirs"),
             "theirs"
@@ -303,18 +357,26 @@ mod tests {
     }
 
     #[test]
-    fn agents_without_a_known_folder_are_reported() {
-        let source =
-            "---\nschema: 1\nname: X\nroles:\n  helper:\n    agent: gemini\n    skills: [a]\n---\n";
-        let project = Project::parse(source, PathBuf::from("p.md")).expect("project");
+    fn unreadable_skills_and_unknown_agents_are_reported() {
         let directory = tempfile::tempdir().expect("temporary directory");
-        let report = sync_skills(&project, directory.path(), directory.path()).expect("sync");
+        let library = directory.path().join("skills");
+        std::fs::create_dir_all(library.join("plain")).expect("folder");
+        std::fs::write(library.join("plain").join(SKILL_FILE), "no header").expect("skill");
+        write_skill(&library, "helper", "helper", "help");
+        let source = "---\nschema: 1\nname: X\nroles:\n  helper:\n    agent: gemini\n---\n";
+        let project = Project::parse(source, PathBuf::from("p.md")).expect("project");
+        let report = sync_skills(&project, &library, directory.path()).expect("sync");
         assert_eq!(
             report.problems,
             vec![
+                "Skill `plain`: SKILL.md has no YAML header.".to_string(),
                 "Role `helper`: SpecWeave does not know where agent `gemini` reads skills."
-                    .to_string()
+                    .to_string(),
             ]
+        );
+        assert_eq!(
+            sync_skills(&project, &directory.path().join("none"), directory.path()).expect("sync"),
+            SkillsReport::default()
         );
     }
 }

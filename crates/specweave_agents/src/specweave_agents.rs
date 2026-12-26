@@ -122,12 +122,7 @@ fn sync_skills_in_background(
         return;
     };
     let Some(library) = DocsSettings::get_global(cx).library.clone() else {
-        if always_report
-            || project_file
-                .roles
-                .values()
-                .any(|role| !role.skills.is_empty())
-        {
+        if always_report {
             notify(
                 workspace,
                 "Choose the documentation library with `docs: set library`: the skills are in its `skills` folder.",
