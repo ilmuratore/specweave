@@ -8527,6 +8527,27 @@ impl ThreadView {
                 },
             );
 
+        // SpecWeave: sends the response to another agent, chosen in a list.
+        let send_response_button = Self::agent_message_copy_index(
+            thread.read(cx).entries(),
+            entry_ix,
+            cx,
+        )
+        .map(|response_index| {
+            let thread = thread.clone();
+            IconButton::new(("send_agent_response", entry_ix), IconName::ReplyArrowRight)
+                .icon_size(IconSize::Small)
+                .icon_color(Color::Muted)
+                .tooltip(Tooltip::text("Send This Response to Another Agent"))
+                .on_click(move |_, window, cx| {
+                    let entries = thread.read(cx).entries();
+                    if let Some(text) = Self::get_agent_message_content(entries, response_index, cx)
+                    {
+                        window.dispatch_action(Box::new(crate::SendResponseToAgent { text }), cx);
+                    }
+                })
+        });
+
         let scroll_to_recent_user_prompt = IconButton::new(
             ("scroll_to_recent_user_prompt", entry_ix),
             IconName::UserArrowUp,
@@ -8667,6 +8688,7 @@ impl ThreadView {
             )
             .when_some(feedback_buttons, |this, buttons| this.child(buttons))
             .when_some(copy_response_button, |this, button| this.child(button))
+            .when_some(send_response_button, |this, button| this.child(button))
             .child(scroll_to_recent_user_prompt)
             .when_some(scroll_to_top, |this, button| this.child(button))
             .into_any_element()

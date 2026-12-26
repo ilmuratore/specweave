@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use agent_ui::{AgentPanel, NewConversation, ProjectContext};
+use agent_ui::{AgentPanel, NewConversation, ProjectContext, SendResponseToAgent};
 use editor::Editor;
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render, Task,
@@ -19,8 +19,8 @@ use workspace::{ModalView, Toast, Workspace, notifications::NotificationId};
 actions!(
     project,
     [
-        /// Writes the selected text, or the copied one, in the conversation of an agent you
-        /// choose, without sending it.
+        /// Writes the text selected in the focused editor, or else the copied one, in the
+        /// conversation of an agent you choose, without sending it.
         SendToAgent,
         /// Starts a new conversation with an agent you choose, with the project context.
         NewAgentConversation,
@@ -31,7 +31,7 @@ pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace
             .register_action(|workspace, _: &SendToAgent, window, cx| {
-                let Some(text) = text_to_send(workspace, cx) else {
+                let Some(text) = text_to_send(workspace, window, cx) else {
                     notify(
                         workspace,
                         "Select some text, or copy it, before sending it to an agent.",
@@ -43,14 +43,24 @@ pub fn init(cx: &mut App) {
             })
             .register_action(|workspace, _: &NewAgentConversation, window, cx| {
                 AgentChooser::open(workspace, Purpose::NewConversation, window, cx);
+            })
+            .register_action(|workspace, action: &SendResponseToAgent, window, cx| {
+                if action.text.trim().is_empty() {
+                    return;
+                }
+                AgentChooser::open(workspace, Purpose::Send(action.text.clone()), window, cx);
             });
     })
     .detach();
 }
 
-/// The selection in the active editor, or else the text on the clipboard.
-fn text_to_send(workspace: &Workspace, cx: &App) -> Option<String> {
+/// The selection in the active editor when the editor has the focus, or else the text on the
+/// clipboard: from the agent panel, a selection left in an editor is not what is meant.
+fn text_to_send(workspace: &Workspace, window: &Window, cx: &App) -> Option<String> {
     let selected = workspace.active_item_as::<Editor>(cx).and_then(|editor| {
+        if !editor.focus_handle(cx).contains_focused(window, cx) {
+            return None;
+        }
         let editor = editor.read(cx);
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let selection = editor.selections.newest_anchor();
@@ -240,23 +250,30 @@ impl PickerDelegate for AgentChooserDelegate {
             let agent = choice.id.clone();
             let new_conversation = self.new_conversation(&agent.0);
             let purpose = self.purpose.clone();
-            self.workspace
-                .update(cx, |workspace, cx| {
-                    let Some(panel) = workspace.panel::<AgentPanel>(cx) else {
-                        log::warn!("the agent panel is not available");
-                        return;
-                    };
-                    workspace.focus_panel::<AgentPanel>(window, cx);
-                    panel.update(cx, |panel, cx| match purpose {
-                        Purpose::Send(text) => {
-                            panel.send_text_to_agent(agent, text, new_conversation, window, cx)
-                        }
-                        Purpose::NewConversation => {
-                            panel.start_conversation_with_agent(agent, new_conversation, window, cx)
-                        }
-                    });
-                })
-                .ok();
+            let workspace = self.workspace.clone();
+            // The agent panel is used once the chooser is closed and nothing else is being
+            // updated: the message editor reads the workspace.
+            window.defer(cx, move |window, cx| {
+                let Some(panel) = workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.focus_panel::<AgentPanel>(window, cx);
+                        workspace.panel::<AgentPanel>(cx)
+                    })
+                    .ok()
+                    .flatten()
+                else {
+                    log::warn!("the agent panel is not available");
+                    return;
+                };
+                panel.update(cx, |panel, cx| match purpose {
+                    Purpose::Send(text) => {
+                        panel.send_text_to_agent(agent, text, new_conversation, window, cx)
+                    }
+                    Purpose::NewConversation => {
+                        panel.start_conversation_with_agent(agent, new_conversation, window, cx)
+                    }
+                });
+            });
         }
         self.dismissed(window, cx);
     }

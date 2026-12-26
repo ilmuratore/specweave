@@ -9855,6 +9855,58 @@ mod tests {
         assert_eq!(cx.update(|window, cx| window.focused(cx)), focused);
     }
 
+    /// SpecWeave: "send to agent" runs within a workspace action, and the message editor reads
+    /// the workspace, so writing in an open conversation must wait until the action is over.
+    #[gpui::test]
+    async fn test_send_text_to_an_open_conversation_from_a_workspace_action(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, mut cx) = setup_visible_panel(cx).await;
+        open_thread_with_connection(&panel, StubAgentConnection::new(), &mut cx);
+        let (workspace, conversation, agent_id) = panel.read_with(&cx, |panel, cx| {
+            let conversation = panel
+                .active_conversation_view()
+                .cloned()
+                .expect("conversation must exist");
+            let thread_id = conversation.read(cx).thread_id;
+            let agent_id = ThreadMetadataStore::global(cx)
+                .read(cx)
+                .entry(thread_id)
+                .expect("the conversation must be in the metadata store")
+                .agent_id
+                .clone();
+            (
+                panel.workspace.upgrade().expect("workspace must exist"),
+                conversation,
+                agent_id,
+            )
+        });
+
+        workspace.update_in(&mut cx, |_, window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.send_text_to_agent(
+                    agent_id,
+                    "Review this change".to_string(),
+                    crate::NewConversation::default(),
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+
+        let text = conversation.read_with(&cx, |conversation, cx| {
+            conversation
+                .active_thread()
+                .expect("thread must be ready")
+                .read(cx)
+                .message_editor
+                .read(cx)
+                .text(cx)
+        });
+        assert_eq!(text.trim(), "Review this change");
+    }
+
     #[gpui::test]
     async fn test_add_selection_to_terminal_thread_pastes_mention(cx: &mut TestAppContext) {
         init_test(cx);

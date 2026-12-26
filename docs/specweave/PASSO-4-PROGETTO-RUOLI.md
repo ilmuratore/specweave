@@ -78,13 +78,17 @@ Il server MCP `specweave-docs` continua a dare a ogni agente gli strumenti della
 
 ## 4a come realizzato
 
-Fatto su Linux; i comandi con gli agenti veri si provano su Windows.
+Fatto e provato su Windows con Claude Agent e Codex (PR #23 e #24).
 
 - `specweave_project`: legge `.specweave/project.md` (intestazione YAML con schema, nome, biblioteca e ruoli con agente, modello e livello; campi sconosciuti, schema diverso o un agente con due ruoli sono errori spiegati) e compone il contesto di ogni agente: il suo ruolo, chi lavora con lui, la biblioteca e il testo del file.
 - `agent_ui`, file nuovo `send_to_agent.rs`: `AgentPanel::send_text_to_agent` cerca nell'archivio delle conversazioni l'ultima di quell'agente nel progetto, la riprende se è chiusa e aggiunge il testo nella casella senza inviarlo (aspetta che la conversazione ripresa sia pronta); senza conversazioni ne apre una con il contesto allegato come `project.md` e il testo sotto. `start_conversation_with_agent` apre sempre una conversazione nuova con il contesto. Modello e livello si scelgono fra le opzioni che l'agente dichiara con le categorie standard Model e ThoughtLevel, confrontando id ed etichetta senza maiuscole, spazi e punteggiatura; se un valore manca, una notifica elenca quelli offerti. Altri due ritocchi a `agent_ui`: due campi di `AgentPanel` e `external_thread` visibili nel crate.
 - `specweave_agents`: comandi `project: send to agent` (testo selezionato nell'editor, o degli appunti) e `project: new agent conversation`, con l'elenco degli agenti esterni per nome e il ruolo accanto; prima quelli con un ruolo.
 - Menu "nuova conversazione" del pannello degli agenti: l'agente integrato di Zed dopo gli agenti esterni.
 - Prompt della biblioteca generico: il prompt MCP `torven` diventa `library` (come usare gli strumenti e citare); descrizioni degli strumenti e istruzioni MCP senza Torven. Ruoli, regole e Git di Torven passano nel file di progetto di Torven.
+
+Correzione dopo la prima prova su Windows: "Invia a…" verso una conversazione già aperta chiudeva SpecWeave con un panic ("cannot read workspace::Workspace while it is already being updated"), perché il testo veniva scritto mentre il comando stava ancora aggiornando il workspace, che la casella deve leggere. Ora il testo si scrive subito dopo, e l'azione sul pannello degli agenti parte solo a elenco chiuso. Il test `test_send_text_to_an_open_conversation_from_a_workspace_action` riproduce il caso: senza la correzione fallisce con lo stesso panic.
+
+Dopo la prima prova su Windows, richiesto dal maintainer: sotto ogni risposta di un agente, accanto a "copia", il pulsante **"Invia a…"** (icona a freccia) manda quella risposta a un altro agente scelto dall'elenco, senza copiare niente: è il modo principale per passare il lavoro fra Claude e Codex. Il comando `project: send to agent` usa la selezione dell'editor solo se l'editor è in primo piano, altrimenti gli appunti: dalla prova era arrivata a Claude una selezione rimasta in un documento al posto della risposta copiata.
 
 Differenze dal progetto, da sapere:
 

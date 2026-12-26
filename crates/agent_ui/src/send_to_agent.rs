@@ -5,14 +5,27 @@ use std::path::PathBuf;
 
 use acp_thread::MentionUri;
 use agent_client_protocol::v2::schema as acp_v2;
-use gpui::{Context, Entity, WeakEntity, Window};
+use gpui::{Action, Context, Entity, WeakEntity, Window};
 use project::AgentId;
+use schemars::JsonSchema;
+use serde::Deserialize;
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
 use crate::{
     Agent, AgentInitialContent, AgentPanel, AgentThreadSource, ConversationView,
     conversation_view::ThreadView, thread_metadata_store::ThreadMetadataStore,
 };
+
+/// Sends the text of an agent's response to another agent, which SpecWeave asks for. The
+/// button under each response dispatches it.
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = project)]
+#[serde(deny_unknown_fields)]
+pub struct SendResponseToAgent {
+    /// The text of the response.
+    #[serde(default)]
+    pub text: String,
+}
 
 /// What a conversation started by [`AgentPanel::send_text_to_agent`] begins with.
 #[derive(Default)]
@@ -164,8 +177,8 @@ impl AgentPanel {
     }
 }
 
-/// Runs `run` on the thread of `view` as soon as it has one: a conversation being resumed or
-/// started has none until its agent answers.
+/// Runs `run` on the thread of `view` as soon as it has one, and never within the caller's
+/// update: a conversation being resumed or started has no thread until its agent answers.
 fn when_ready(
     view: &Entity<ConversationView>,
     window: &mut Window,
@@ -183,7 +196,10 @@ fn when_ready(
             }
         };
     if view.read(cx).active_thread().is_some() {
-        try_run(view, window, cx);
+        // Deferred: callers such as workspace actions are updating the workspace, which the
+        // message editor reads.
+        let view = view.clone();
+        cx.defer_in(window, move |_, window, cx| try_run(&view, window, cx));
         return;
     }
     // Once `run` has run the observer does nothing; it goes with the conversation.
