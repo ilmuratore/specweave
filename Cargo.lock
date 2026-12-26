@@ -17763,8 +17763,11 @@ dependencies = [
  "log",
  "picker",
  "project",
+ "settings",
+ "specweave_docs_ui",
  "specweave_project",
  "ui",
+ "util",
  "workspace",
 ]
 
@@ -17856,6 +17859,7 @@ dependencies = [
  "pretty_assertions",
  "serde",
  "serde_yaml_ng",
+ "sha2 0.10.9",
  "tempfile",
 ]
 

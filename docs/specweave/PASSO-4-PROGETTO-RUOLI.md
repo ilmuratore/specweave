@@ -100,7 +100,7 @@ Differenze dal progetto, da sapere:
 
 ## Skills (lotto 4b)
 
-Stato: **progetto da approvare**.
+Stato: **approvato** il 2026-12-26 (D-4.11–D-4.15).
 
 Le skills sono istruzioni pronte che l'agente carica quando servono, nel formato comune `SKILL.md` (standard Agent Skills).
 
@@ -129,13 +129,20 @@ roles:
 | `torven-revisione` | reviewer | Scaletta di revisione di una PR e verifica dello SHA dopo il push; patch con SHA-256 e albero atteso |
 | `torven-stack-pte` | reviewer | Lettura di stack-audit e degli audit delle PTE rispetto alle baseline |
 | `torven-fonti` | entrambi | Ricerca nella biblioteca con `docs_extract`, tabelle che continuano, citazioni |
-| `caveman` | entrambi, facoltativa | Risposte stringate (licenza MIT, JuliusBrussee/caveman a una versione fissata), per i messaggi fra agenti |
+| `caveman` | entrambi, facoltativa | Risposte stringate (Apache-2.0, JuliusBrussee/caveman al commit `95227c7c`), per i messaggi fra agenti |
 
 Più avanti: `torven-driver-cleanroom` (flusso "clean room" per i driver da `torven-refs`) e Graphify. Graphify richiede il suo programma Python e manda all'API di Claude documenti e immagini: si userà solo sul codice, con una versione fissata, senza la sua installazione standard che scrive in `~/.claude/CLAUDE.md`.
 
 **Test:** lettura del campo `skills`; installazione in una cartella finta con copia, aggiornamento e rimozione delle sole skills segnate; skills del maintainer lasciate intatte; skill mancante segnalata. Prova su Windows: le skills compaiono negli agenti giusti.
 
-**Decisioni da approvare:**
+**4b come realizzato** (fatto su Linux, da provare su Windows):
+
+- `specweave_project`: campo `skills` di ogni ruolo; `sync_skills` copia le skills dalla cartella `skills/` della biblioteca nelle cartelle degli agenti (`~/.claude/skills` per `claude-acp`, `~/.agents/skills` per `codex-acp`). Il file `.specweave` di ogni copia porta il progetto e l'impronta SHA-256 del contenuto: una skill invariata non si ricopia, una cambiata si sostituisce, una che nessun ruolo elenca più si toglie; le cartelle senza il segno, o con il segno di un altro progetto, restano come sono e si segnalano.
+- `specweave_agents`: la sincronizzazione parte in sottofondo all'apertura dell'elenco degli agenti ("Invia a…", il pulsante sotto le risposte, nuova conversazione) e con il comando `project: sync skills`; una notifica dice cosa è cambiato o cosa non si è potuto fare.
+- Differenza dal progetto: la sincronizzazione non parte all'avvio né quando cambiano biblioteca o file di progetto, ma all'apertura dell'elenco degli agenti, che precede l'inizio di ogni conversazione, cioè il momento in cui gli agenti leggono le skills. È più semplice e copre lo stesso bisogno.
+- La licenza di caveman è Apache-2.0 dalla versione 3.0.0 (non MIT): la copia porta `LICENSE` e `NOTICE`.
+
+**Decisioni:**
 
 | ID | Questione | Proposta |
 |---|---|---|

@@ -12,7 +12,9 @@ use gpui::{
 };
 use picker::{Picker, PickerDelegate};
 use project::AgentId;
-use specweave_project::Project;
+use settings::Settings as _;
+use specweave_docs_ui::DocsSettings;
+use specweave_project::{Project, SkillsReport};
 use ui::{ListItem, ListItemSpacing, prelude::*};
 use workspace::{ModalView, Toast, Workspace, notifications::NotificationId};
 
@@ -24,6 +26,9 @@ actions!(
         SendToAgent,
         /// Starts a new conversation with an agent you choose, with the project context.
         NewAgentConversation,
+        /// Copies the skills of each role from the documentation library into the folder its
+        /// agent reads.
+        SyncSkills,
     ]
 );
 
@@ -43,6 +48,10 @@ pub fn init(cx: &mut App) {
             })
             .register_action(|workspace, _: &NewAgentConversation, window, cx| {
                 AgentChooser::open(workspace, Purpose::NewConversation, window, cx);
+            })
+            .register_action(|workspace, _: &SyncSkills, _, cx| {
+                let project_file = load_project_file(workspace, cx);
+                sync_skills_in_background(workspace, project_file, true, cx);
             })
             .register_action(|workspace, action: &SendResponseToAgent, window, cx| {
                 if action.text.trim().is_empty() {
@@ -74,6 +83,101 @@ fn text_to_send(workspace: &Workspace, window: &Window, cx: &App) -> Option<Stri
             .and_then(|item| item.text())
             .filter(|text| !text.trim().is_empty())
     })
+}
+
+/// The project file of the first folder of the workspace, if it has one; an invalid file is
+/// reported.
+fn load_project_file(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Option<Project> {
+    let root = workspace
+        .project()
+        .read(cx)
+        .visible_worktrees(cx)
+        .next()
+        .map(|worktree| worktree.read(cx).abs_path().to_path_buf());
+    match root.as_deref().map(Project::load).transpose() {
+        Ok(project_file) => project_file.flatten(),
+        Err(error) => {
+            notify(workspace, &format!("{error:#}"), cx);
+            None
+        }
+    }
+}
+
+/// Copies the skills of the project into the folders of its agents, in the background, and
+/// reports what changed or failed; `always_report` also reports that nothing changed.
+fn sync_skills_in_background(
+    workspace: &mut Workspace,
+    project_file: Option<Project>,
+    always_report: bool,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(project_file) = project_file else {
+        if always_report {
+            notify(
+                workspace,
+                "This project has no .specweave/project.md, so it has no skills.",
+                cx,
+            );
+        }
+        return;
+    };
+    let Some(library) = DocsSettings::get_global(cx).library.clone() else {
+        if always_report
+            || project_file
+                .roles
+                .values()
+                .any(|role| !role.skills.is_empty())
+        {
+            notify(
+                workspace,
+                "Choose the documentation library with `docs: set library`: the skills are in its `skills` folder.",
+                cx,
+            );
+        }
+        return;
+    };
+    let home = util::paths::home_dir().clone();
+    let sync = cx.background_spawn(async move {
+        specweave_project::sync_skills(&project_file, &library.join("skills"), &home)
+    });
+    cx.spawn(async move |workspace, cx| {
+        let message = match sync.await {
+            Ok(report) if report.is_empty() => {
+                always_report.then(|| "The agents' skills are up to date.".to_string())
+            }
+            Ok(report) => Some(describe_skills_report(&report)),
+            Err(error) => Some(format!("Updating the agents' skills failed: {error:#}")),
+        };
+        if let Some(message) = message {
+            workspace
+                .update(cx, |workspace, cx| notify(workspace, &message, cx))
+                .ok();
+        }
+    })
+    .detach();
+}
+
+fn describe_skills_report(report: &SkillsReport) -> String {
+    let mut parts = Vec::new();
+    if !report.installed.is_empty() {
+        let skills: Vec<&str> = report
+            .installed
+            .iter()
+            .map(|(skill, _)| skill.as_str())
+            .collect();
+        parts.push(format!("Skills updated: {}.", skills.join(", ")));
+    }
+    if !report.removed.is_empty() {
+        let skills: Vec<String> = report
+            .removed
+            .iter()
+            .filter_map(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
+        parts.push(format!("Skills removed: {}.", skills.join(", ")));
+    }
+    parts.extend(report.problems.iter().cloned());
+    parts.join(" ")
 }
 
 fn notify(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {
@@ -109,18 +213,9 @@ impl AgentChooser {
         cx: &mut Context<Workspace>,
     ) {
         let project = workspace.project().clone();
-        let root = project
-            .read(cx)
-            .visible_worktrees(cx)
-            .next()
-            .map(|worktree| worktree.read(cx).abs_path().to_path_buf());
-        let project_file = match root.as_deref().map(Project::load).transpose() {
-            Ok(project_file) => project_file.flatten(),
-            Err(error) => {
-                notify(workspace, &format!("{error:#}"), cx);
-                None
-            }
-        };
+        let project_file = load_project_file(workspace, cx);
+        // Agents read their skills when a conversation starts, which choosing one leads to.
+        sync_skills_in_background(workspace, project_file.clone(), false, cx);
         let store = project.read(cx).agent_server_store().read(cx);
         let mut choices: Vec<Choice> = store
             .external_agents()

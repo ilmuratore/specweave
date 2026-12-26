@@ -12,6 +12,10 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 
+mod skills;
+
+pub use skills::{MARKER_FILE, SkillsReport, agent_skills_directory, sync_skills};
+
 /// Where the project file sits in a repository.
 pub const PROJECT_FILE: &str = ".specweave/project.md";
 const SCHEMA: u32 = 1;
@@ -40,6 +44,9 @@ pub struct Role {
     /// The reasoning level, among those the agent offers.
     #[serde(default)]
     pub effort: Option<String>,
+    /// The skills of the role, by folder name in the `skills/` folder of the library.
+    #[serde(default)]
+    pub skills: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -204,6 +211,7 @@ mod tests {
                     agent: "codex-acp".into(),
                     model: Some("6.2-sol".into()),
                     effort: Some("high".into()),
+                    skills: Vec::new(),
                 }
             ))
         );
