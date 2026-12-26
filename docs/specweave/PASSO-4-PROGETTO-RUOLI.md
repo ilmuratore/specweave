@@ -78,7 +78,7 @@ Il server MCP `specweave-docs` continua a dare a ogni agente gli strumenti della
 
 ## 4a come realizzato
 
-Fatto su Linux; i comandi con gli agenti veri si provano su Windows.
+Fatto e provato su Windows con Claude Agent e Codex (PR #23 e #24).
 
 - `specweave_project`: legge `.specweave/project.md` (intestazione YAML con schema, nome, biblioteca e ruoli con agente, modello e livello; campi sconosciuti, schema diverso o un agente con due ruoli sono errori spiegati) e compone il contesto di ogni agente: il suo ruolo, chi lavora con lui, la biblioteca e il testo del file.
 - `agent_ui`, file nuovo `send_to_agent.rs`: `AgentPanel::send_text_to_agent` cerca nell'archivio delle conversazioni l'ultima di quell'agente nel progetto, la riprende se è chiusa e aggiunge il testo nella casella senza inviarlo (aspetta che la conversazione ripresa sia pronta); senza conversazioni ne apre una con il contesto allegato come `project.md` e il testo sotto. `start_conversation_with_agent` apre sempre una conversazione nuova con il contesto. Modello e livello si scelgono fra le opzioni che l'agente dichiara con le categorie standard Model e ThoughtLevel, confrontando id ed etichetta senza maiuscole, spazi e punteggiatura; se un valore manca, una notifica elenca quelli offerti. Altri due ritocchi a `agent_ui`: due campi di `AgentPanel` e `external_thread` visibili nel crate.

@@ -5,7 +5,7 @@
 | Campo | Valore |
 |---|---|
 | Base Zed | `7fc0876349576444bde0d3f09c4a342e5f3832b8` (2026-12-23) |
-| Passo attivo | 4 — progetto e ruoli ([progetto](PASSO-4-PROGETTO-RUOLI.md)) |
+| Passo attivo | 4b — skills, poi 3d — valutazione ([progetto 4](PASSO-4-PROGETTO-RUOLI.md), [progetto 3](PASSO-3-IA-LOCALE.md)) |
 | Vecchio SpecWeave | ramo `legacy-codex` eliminato il 2026-12-26 (SW-D21); era all'ultimo commit `5214cab3094f54f6430c8cf375c03999ba9f9be3` |
 
 ## Passi
@@ -18,7 +18,7 @@
 | 2b | Server MCP `specweave-docs` per gli agenti esterni (Claude Agent, Codex) | Fatto (PR #18); provato su Windows con Claude Agent e Codex |
 | 2c | Istruzioni per gli agenti: regole di lettura nelle descrizioni degli strumenti e nelle istruzioni MCP; prompt `torven` come prompt MCP e comando `docs: copy agent prompt` | Fatto (PR #19); provato su Windows con Claude Agent e Codex |
 | 3 | IA locale estrattiva ([progetto](PASSO-3-IA-LOCALE.md), approvato): 3a indice per paragrafo e `docs_extract`; 3b reranker con llama.cpp e Vulkan; 3c embedding | 3a fatto (PR #20), provato su Windows con Claude Agent e Codex; 3b fatto (PR #21), provato su Windows con Claude Agent e Codex; 3c fatto (PR #22), provato su Windows: elaborazione di tutta la biblioteca in circa 40 minuti, domanda in italiano con Claude Agent; 3d da approvare |
-| 4 | Progetto e ruoli ([progetto](PASSO-4-PROGETTO-RUOLI.md), approvato): file `.specweave/project.md`, ruoli con modello e livello, "Invia a…" sull'ultima conversazione, skills (4b) | 4a fatto su Linux, da provare su Windows; file di progetto e regole operative di Torven uniti in Torven (PR #494, `c9f933bb`) e letti correttamente da SpecWeave; 4b da fare |
+| 4 | Progetto e ruoli ([progetto](PASSO-4-PROGETTO-RUOLI.md), approvato): file `.specweave/project.md`, ruoli con modello e livello, "Invia a…" sull'ultima conversazione, skills (4b) | 4a fatto (PR #23 e #24) e provato su Windows: "Invia a…" dal comando e dal pulsante sotto le risposte, conversazione nuova con `project.md`, modello e livello, agente integrato dopo gli esterni; file di progetto e regole operative uniti in Torven (PR #494, `c9f933bb`); 4b da fare |
 | 5 | Strumenti Torven: citazioni, tracciabilità, gate e log | Da fare |
 
 ## Pacchetti
