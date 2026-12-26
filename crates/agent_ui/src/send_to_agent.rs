@@ -164,8 +164,8 @@ impl AgentPanel {
     }
 }
 
-/// Runs `run` on the thread of `view` as soon as it has one: a conversation being resumed or
-/// started has none until its agent answers.
+/// Runs `run` on the thread of `view` as soon as it has one, and never within the caller's
+/// update: a conversation being resumed or started has no thread until its agent answers.
 fn when_ready(
     view: &Entity<ConversationView>,
     window: &mut Window,
@@ -183,7 +183,10 @@ fn when_ready(
             }
         };
     if view.read(cx).active_thread().is_some() {
-        try_run(view, window, cx);
+        // Deferred: callers such as workspace actions are updating the workspace, which the
+        // message editor reads.
+        let view = view.clone();
+        cx.defer_in(window, move |_, window, cx| try_run(&view, window, cx));
         return;
     }
     // Once `run` has run the observer does nothing; it goes with the conversation.

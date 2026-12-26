@@ -240,23 +240,30 @@ impl PickerDelegate for AgentChooserDelegate {
             let agent = choice.id.clone();
             let new_conversation = self.new_conversation(&agent.0);
             let purpose = self.purpose.clone();
-            self.workspace
-                .update(cx, |workspace, cx| {
-                    let Some(panel) = workspace.panel::<AgentPanel>(cx) else {
-                        log::warn!("the agent panel is not available");
-                        return;
-                    };
-                    workspace.focus_panel::<AgentPanel>(window, cx);
-                    panel.update(cx, |panel, cx| match purpose {
-                        Purpose::Send(text) => {
-                            panel.send_text_to_agent(agent, text, new_conversation, window, cx)
-                        }
-                        Purpose::NewConversation => {
-                            panel.start_conversation_with_agent(agent, new_conversation, window, cx)
-                        }
-                    });
-                })
-                .ok();
+            let workspace = self.workspace.clone();
+            // The agent panel is used once the chooser is closed and nothing else is being
+            // updated: the message editor reads the workspace.
+            window.defer(cx, move |window, cx| {
+                let Some(panel) = workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.focus_panel::<AgentPanel>(window, cx);
+                        workspace.panel::<AgentPanel>(cx)
+                    })
+                    .ok()
+                    .flatten()
+                else {
+                    log::warn!("the agent panel is not available");
+                    return;
+                };
+                panel.update(cx, |panel, cx| match purpose {
+                    Purpose::Send(text) => {
+                        panel.send_text_to_agent(agent, text, new_conversation, window, cx)
+                    }
+                    Purpose::NewConversation => {
+                        panel.start_conversation_with_agent(agent, new_conversation, window, cx)
+                    }
+                });
+            });
         }
         self.dismissed(window, cx);
     }
