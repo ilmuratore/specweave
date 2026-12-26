@@ -6,7 +6,7 @@
 |---|---|
 | Base Zed | `7fc0876349576444bde0d3f09c4a342e5f3832b8` (2026-12-23) |
 | Passo attivo | 4 — progetto e ruoli ([progetto](PASSO-4-PROGETTO-RUOLI.md)) |
-| Vecchio SpecWeave | ramo `legacy-codex` |
+| Vecchio SpecWeave | ramo `legacy-codex` da eliminare (decisione SW-D21), ultimo commit `5214cab3094f54f6430c8cf375c03999ba9f9be3` |
 
 ## Passi
 
@@ -124,6 +124,11 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | SW-D06 | 2026-12-23 | Server remoto incluso nel pacchetto e caricato sull'host, con nome e cartella propri; nessun download da zed.dev |
 | SW-D07 | 2026-12-23 | Aggiornamento automatico rinominato e bloccato con `ZED_UPDATE_EXPLANATION` fino a un canale di release di SpecWeave |
 | SW-D08 | 2026-12-23 | Icona provvisoria: S con due fili di trama, colori diversi per canale, generata da un unico SVG |
+| SW-D21 | 2026-12-26 | Il ramo `legacy-codex` (prototipo precedente) si elimina; ultimo commit registrato nello stato |
+| SW-D20 | 2026-12-26 | Versioni di SpecWeave preparate dal maintainer e pubblicate come release su GitHub; l'aggiornamento automatico punta a quelle release (passo da progettare; il repository è privato, quindi va deciso come il programma le raggiunge) |
+| SW-D19 | 2026-12-26 | Catalogo delle estensioni di Zed: decisione aperta, con la proposta di tenerlo acceso e installare solo estensioni scelte |
+| SW-D18 | 2026-12-26 | L'agente integrato di Zed resta come voce secondaria: prima gli agenti esterni (Claude, Codex, Gemini e altri); nel lotto 4a |
+| SW-D17 | 2026-12-26 | SpecWeave continua a ricevere gli aggiornamenti di Zed, ciascuno adattato e provato prima di entrare in una versione; per questo si tocca il codice di Zed il meno possibile e la pulizia toglie solo ciò che non è codice in uso |
 | SW-D16 | 2026-12-26 | Passo 4 approvato (D-4.1–D-4.10): SpecWeave resta generico, ogni progetto si descrive con `.specweave/project.md`; gli strumenti Torven diventano il passo 5 |
 | SW-D15 | 2026-12-25 | Passo 3c approvato con la misura sulla RX 9070 XT: elaborazione in sottofondo ripresa da dove era arrivata, vettori di 256 dimensioni a 8 bit in memoria, candidati per parole e per significato, solo la prima scheda Vulkan; 3d (valutazione, poi eventuale addestramento) da approvare dopo |
 | SW-D14 | 2026-12-25 | D-3.4 emendata: `llama-server` della release ufficiale come processo figlio, con la sua API HTTP, al posto della API C di llama.cpp chiamata dal processo |
