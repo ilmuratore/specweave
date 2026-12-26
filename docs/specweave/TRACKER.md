@@ -124,9 +124,10 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | SW-D06 | 2026-12-23 | Server remoto incluso nel pacchetto e caricato sull'host, con nome e cartella propri; nessun download da zed.dev |
 | SW-D07 | 2026-12-23 | Aggiornamento automatico rinominato e bloccato con `ZED_UPDATE_EXPLANATION` fino a un canale di release di SpecWeave |
 | SW-D08 | 2026-12-23 | Icona provvisoria: S con due fili di trama, colori diversi per canale, generata da un unico SVG |
+| SW-D22 | 2026-12-26 | Guida d'uso: una guida generale di SpecWeave nel suo repository e una guida passo per passo dello sviluppo di Torven con SpecWeave in `torven-docs` |
 | SW-D21 | 2026-12-26 | Il ramo `legacy-codex` (prototipo precedente) si elimina; ultimo commit registrato nello stato |
-| SW-D20 | 2026-12-26 | Versioni di SpecWeave preparate dal maintainer e pubblicate come release su GitHub; l'aggiornamento automatico punta a quelle release (passo da progettare; il repository è privato, quindi va deciso come il programma le raggiunge) |
-| SW-D19 | 2026-12-26 | Catalogo delle estensioni di Zed: decisione aperta, con la proposta di tenerlo acceso e installare solo estensioni scelte |
+| SW-D20 | 2026-12-26 | Versioni di SpecWeave preparate dal maintainer e pubblicate come release su GitHub; l'aggiornamento automatico punta a quelle release. Il repository di SpecWeave diventerà pubblico (niente repository a parte per le release); prima, un controllo che non contenga informazioni riservate. Finché è privato l'aggiornamento automatico resta spento |
+| SW-D19 | 2026-12-26 | Catalogo delle estensioni di Zed acceso; si installano solo le estensioni che servono |
 | SW-D18 | 2026-12-26 | L'agente integrato di Zed resta come voce secondaria: prima gli agenti esterni (Claude, Codex, Gemini e altri); nel lotto 4a |
 | SW-D17 | 2026-12-26 | SpecWeave continua a ricevere gli aggiornamenti di Zed, ciascuno adattato e provato prima di entrare in una versione; per questo si tocca il codice di Zed il meno possibile e la pulizia toglie solo ciò che non è codice in uso |
 | SW-D16 | 2026-12-26 | Passo 4 approvato (D-4.1–D-4.10): SpecWeave resta generico, ogni progetto si descrive con `.specweave/project.md`; gli strumenti Torven diventano il passo 5 |
