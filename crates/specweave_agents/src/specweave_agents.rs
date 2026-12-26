@@ -391,3 +391,16 @@ impl PickerDelegate for AgentChooserDelegate {
         Some(item)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reader_names_the_action_that_offers_text_to_an_agent() {
+        assert_eq!(
+            <SendResponseToAgent as gpui::Action>::name_for_type(),
+            specweave_docs_ui::SEND_TO_AGENT_ACTION
+        );
+    }
+}

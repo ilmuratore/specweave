@@ -459,6 +459,17 @@ fn agent_tools_return_citations_and_exact_text() {
         section.starts_with("`docs/adr/ADR-9101.md` §Decisione (torven b751f91)\nADR-9101 Energia")
     );
 
+    let translation = tools::translation_request(&index, "test-manual", 2, tools::Language::German)
+        .expect("translation request");
+    assert!(
+        translation.starts_with("Translate this page of the documentation library into German.\n")
+    );
+    assert!(translation.contains("Never translate names of registers"));
+    assert!(
+        translation.ends_with(&page),
+        "the page follows the rules unchanged"
+    );
+
     let missing = tools::read_page(&index, "unknown", 1).expect_err("unknown document");
     assert_eq!(
         missing.to_string(),

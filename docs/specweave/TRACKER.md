@@ -5,7 +5,7 @@
 | Campo | Valore |
 |---|---|
 | Base Zed | `7fc0876349576444bde0d3f09c4a342e5f3832b8` (2026-12-23) |
-| Passo attivo | Pulizia, lotto 1: indicizzazione su un thread suo, `index.rs` diviso per responsabilità |
+| Passo attivo | Traduzione accanto all'originale ([progetto](TRADUZIONE.md)); poi chiusura della versione |
 | Vecchio SpecWeave | ramo `legacy-codex` eliminato il 2026-12-26 (SW-D21); era all'ultimo commit `5214cab3094f54f6430c8cf375c03999ba9f9be3` |
 
 ## Passi
@@ -127,6 +127,7 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | SW-D06 | 2026-12-23 | Server remoto incluso nel pacchetto e caricato sull'host, con nome e cartella propri; nessun download da zed.dev |
 | SW-D07 | 2026-12-23 | Aggiornamento automatico rinominato e bloccato con `ZED_UPDATE_EXPLANATION` fino a un canale di release di SpecWeave |
 | SW-D08 | 2026-12-23 | Icona provvisoria: S con due fili di trama, colori diversi per canale, generata da un unico SVG |
+| SW-D28 | 2026-12-26 | Traduzione accanto all'originale (D-T.1–D-T.4): la fa l'agente scelto, con l'originale 1:1 accanto; regola nel prompt della biblioteca e pulsante «Translate» nel lettore, in inglese, tedesco, francese, spagnolo e italiano |
 | SW-D27 | 2026-12-26 | Pulizia, lotto 1 (approvato): indicizzazione ed elaborazione dei vettori su un thread suo (`docs-indexer`) invece di occupare per decine di minuti un thread condiviso di gpui, che produceva l'avviso «Background hang detected»; `index.rs` diviso in `index.rs`, `index/extract.rs` e `index/vectors.rs`. I testi «Zed» nelle parti di Zed restano dove sono, per non complicare gli aggiornamenti da Zed (SW-D17); codice morto: nessuno trovato; telemetria già spenta |
 | SW-D26 | 2026-12-26 | 3d archiviato: la ricerca funziona nelle prove reali, la misura servirebbe solo per cambiarla; si riapre se un giorno serve |
 | SW-D25 | 2026-12-26 | Passo 4b approvato (D-4.11–D-4.15): skills nella cartella `skills/` della biblioteca, assegnate per ruolo dal loro campo `metadata.roles` (nessuna modifica a `torven` durante K5-MP), copiate da SpecWeave nelle cartelle degli agenti |

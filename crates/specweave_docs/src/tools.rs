@@ -205,6 +205,74 @@ pub fn read_page(index: &Index, id: &str, page: u32) -> Result<String> {
     Ok(format!("{citation}\n{}\n\n{text}", document.title))
 }
 
+/// The languages a page of the library can be translated into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Language {
+    English,
+    German,
+    French,
+    Spanish,
+    Italian,
+}
+
+impl Language {
+    pub const ALL: [Language; 5] = [
+        Language::English,
+        Language::German,
+        Language::French,
+        Language::Spanish,
+        Language::Italian,
+    ];
+
+    /// The name of the language in English, as the agents read it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Language::English => "English",
+            Language::German => "German",
+            Language::French => "French",
+            Language::Spanish => "Spanish",
+            Language::Italian => "Italian",
+        }
+    }
+
+    /// The name of the language in the language itself, as the menu shows it.
+    pub fn native_name(self) -> &'static str {
+        match self {
+            Language::English => "English",
+            Language::German => "Deutsch",
+            Language::French => "Français",
+            Language::Spanish => "Español",
+            Language::Italian => "Italiano",
+        }
+    }
+}
+
+/// How a translation keeps the original authoritative; the agent prompt states the same rules
+/// for answers in another language.
+const TRANSLATION_RULES: &str = "\
+- Keep the original text exactly as it is and give the translation next to it, paragraph by \
+paragraph; the translation is for understanding, the original is authoritative.
+- In tables keep every original column and add one with the translated descriptions.
+- Never translate names of registers, fields, bits, instructions, commands, values, offsets and \
+units; keep normative words (MUST, SHOULD, MAY, reserved) in English with the translation in \
+parentheses.
+- Mark the translation as a translation, and keep the citation.";
+
+/// The request to an agent to translate a page of the library into `language`: the rules, then
+/// the page as `docs_read_page` returns it.
+pub fn translation_request(
+    index: &Index,
+    id: &str,
+    page: u32,
+    language: Language,
+) -> Result<String> {
+    let page_text = read_page(index, id, page)?;
+    Ok(format!(
+        "Translate this page of the documentation library into {}.\n{TRANSLATION_RULES}\n\n{page_text}",
+        language.name()
+    ))
+}
+
 /// The snippet on one line, with runs of white space collapsed and highlighted terms in bold.
 fn plain_snippet(snippet: &str) -> String {
     let mut text = String::with_capacity(snippet.len());

@@ -21,6 +21,7 @@ use specweave_docs::{
     Bookmark, Facets, Index, IndexStatus, IndexedDocument, IndexedPage, Library, Mirror, PdfEngine,
     RenderedPage, SearchHit, SearchQuery, UpdateProgress, UpdateReport, VectorProgress,
     llm::{EMBEDDER, LocalModels, MODELS_MISSING, models_directory, quantize},
+    tools::{self, Language},
 };
 use util::ResultExt as _;
 
@@ -368,6 +369,18 @@ impl DocsStore {
 
     pub fn page(&self, key: String, page: u32, cx: &App) -> Task<Result<Option<IndexedPage>>> {
         self.read_index(cx, move |index| index.page(&key, page))
+    }
+
+    pub fn translation_request(
+        &self,
+        key: String,
+        page: u32,
+        language: Language,
+        cx: &App,
+    ) -> Task<Result<String>> {
+        self.read_index(cx, move |index| {
+            tools::translation_request(index, &key, page, language)
+        })
     }
 
     pub fn bookmarks(&self, key: String, cx: &App) -> Task<Result<Vec<Bookmark>>> {

@@ -2,12 +2,14 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use editor::Editor;
 use gpui::{
-    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, ImageFrame,
+    Anchor, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, ImageFrame,
     ImageSource, KeyBinding, Render, RenderImage, SharedString, Task, WeakEntity, Window, img, px,
 };
-use specweave_docs::{Bookmark, SourceKind, citation};
+use specweave_docs::{Bookmark, SourceKind, citation, tools::Language};
 use text::Point;
-use ui::{Button, IconButton, IconName, Label, LabelSize, Tooltip, prelude::*};
+use ui::{
+    Button, ContextMenu, IconButton, IconName, Label, LabelSize, PopoverMenu, Tooltip, prelude::*,
+};
 use util::ResultExt as _;
 use workspace::{
     OpenOptions, Workspace,
@@ -15,6 +17,9 @@ use workspace::{
 };
 
 use crate::{CopyCitation, DocsStore, NextPage, PreviousPage, ZoomIn, ZoomOut};
+
+/// The action that offers a text to the agent the maintainer chooses (`specweave_agents`).
+pub const SEND_TO_AGENT_ACTION: &str = "project::SendResponseToAgent";
 
 const BASE_WIDTH: f32 = 816.;
 const MIN_ZOOM: f32 = 0.5;
@@ -306,6 +311,7 @@ impl DocsReader {
                     .color(Color::Muted)
                     .truncate(),
             )
+            .child(self.render_translate_menu(cx))
             .child(
                 Button::new("copy-citation", "Copy Citation")
                     .label_size(LabelSize::Small)
@@ -313,6 +319,53 @@ impl DocsReader {
                         cx.write_to_clipboard(ClipboardItem::new_string(reader.citation()));
                     })),
             )
+    }
+
+    /// The menu of languages: the chosen one sends the page, with the translation rules, to the
+    /// agent the maintainer picks, next to the original.
+    fn render_translate_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let reader = cx.entity().downgrade();
+        PopoverMenu::new("translate-page")
+            .trigger_with_tooltip(
+                Button::new("translate-page-button", "Translate").label_size(LabelSize::Small),
+                Tooltip::text("Translate this page with an agent, next to the original"),
+            )
+            .anchor(Anchor::TopRight)
+            .menu(move |window, cx| {
+                let reader = reader.clone();
+                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                    for language in Language::ALL {
+                        let reader = reader.clone();
+                        menu = menu.entry(language.native_name(), None, move |window, cx| {
+                            reader
+                                .update(cx, |reader, cx| reader.translate(language, window, cx))
+                                .ok();
+                        });
+                    }
+                    menu
+                }))
+            })
+    }
+
+    fn translate(&mut self, language: Language, window: &mut Window, cx: &mut Context<Self>) {
+        let request =
+            self.store
+                .read(cx)
+                .translation_request(self.key.clone(), self.page, language, cx);
+        cx.spawn_in(window, async move |_, cx| {
+            let text = request.await?;
+            cx.update(|window, cx| {
+                // The agent chooser is in a crate that depends on this one: the action is built
+                // by name.
+                let action = cx.build_action(
+                    SEND_TO_AGENT_ACTION,
+                    Some(serde_json::json!({ "text": text })),
+                )?;
+                window.dispatch_action(action, cx);
+                anyhow::Ok(())
+            })?
+        })
+        .detach_and_log_err(cx);
     }
 
     fn render_bookmarks(&self, cx: &mut Context<Self>) -> impl IntoElement {
