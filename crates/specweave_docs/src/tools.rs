@@ -15,17 +15,17 @@ pub const READ_PAGE_TOOL_NAME: &str = "docs_read_page";
 pub const EXTRACT_TOOL_NAME: &str = "docs_extract";
 
 pub const EXTRACT_TOOL_DESCRIPTION: &str = "Answers a technical question about hardware or \
-specifications with the paragraphs of the documentation library of Torven that match it best, \
-copied exactly as they appear in the manuals and in Torven's own documentation, each page with \
+specifications with the paragraphs of the project's documentation library that match it best, \
+copied exactly as they appear in the manuals and in the project's own documentation, each page with \
 its citation. Table rows come whole, with the caption of their table, and text that continues \
 across a page break comes with its continuation. Use it first for details such as fields, \
 offsets, bits, registers, sequences and conditions; ask in the words of the manuals (English) for \
 the best matches. Quote the citations of the passages you use; when the passages leave something \
 open, read the whole page with `docs_read_page`.";
 
-pub const SEARCH_TOOL_DESCRIPTION: &str = "Searches the documentation library of Torven: vendor \
+pub const SEARCH_TOOL_DESCRIPTION: &str = "Searches the project's documentation library: vendor \
 manuals and specifications (Intel, AMD, UEFI, ACPI, PCI, USB, VirtIO, TCG, Khronos and others) \
-and Torven's own documentation (ADRs, designs, trackers). Use it instead of searching the web for \
+and the project's own documentation (decisions, designs, trackers). Use it instead of searching the web for \
 hardware and specification details; for the paragraphs that answer a question, use \
 `docs_extract`.\n\nThe results are short snippets, not enough to rely on: \
 before stating values, offsets, bits, sequences or conditions, read each page you use with \
@@ -34,16 +34,16 @@ citation of every page you read, such as `intel-sdm-vol3a` rev. 093 §12.11.1 (p
 all required; use \"double quotes\" for exact phrases and a trailing `*` for prefixes.";
 
 pub const READ_PAGE_TOOL_DESCRIPTION: &str = "Reads one page of a PDF of the documentation \
-library, or one section of a document of Torven, as found by `docs_search`. Returns the text \
+library, or one section of a document of the project, as found by `docs_search`. Returns the text \
 exactly as indexed, with its citation. When a table or section continues past the end of the \
 page, read the next page as well.";
 
-/// The working prompt for agents on Torven, offered as the MCP prompt [`AGENT_PROMPT_NAME`] and
+/// How to use the documentation library, offered as the MCP prompt [`AGENT_PROMPT_NAME`] and
 /// by the `docs: copy agent prompt` action.
 pub const AGENT_PROMPT: &str = include_str!("agent_prompt.md");
-pub const AGENT_PROMPT_NAME: &str = "torven";
+pub const AGENT_PROMPT_NAME: &str = "library";
 pub const AGENT_PROMPT_DESCRIPTION: &str =
-    "Rules for working on Torven: sources, citations, roles, project rules and Git";
+    "How to use the documentation library: which tool to use, reading pages and citing sources";
 
 pub const DEFAULT_EXTRACT_PARAGRAPHS: u32 = 12;
 pub const MAX_EXTRACT_PARAGRAPHS: u32 = 40;

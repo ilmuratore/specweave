@@ -10,13 +10,13 @@ use specweave_docs::{Index, llm::LocalModels, tools};
 const SERVER_NAME: &str = "specweave-docs";
 /// Protocol versions this server speaks, newest first.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
-const INSTRUCTIONS: &str = "Documentation library of Torven: vendor manuals and specifications \
-and Torven's own documentation. Use it instead of searching the web. For technical details ask \
-docs_extract first: it returns the matching paragraphs copied exactly, whole tables included. \
-docs_search finds pages by words and returns snippets: before stating values, offsets, bits or \
-sequences from a snippet, read the whole page with docs_read_page, and the next page when a \
-table or section continues. Quote the citations of what you use. The prompt `torven` holds the \
-full working rules of the project.";
+const INSTRUCTIONS: &str = "The project's documentation library: vendor manuals and \
+specifications and the project's own documentation. Use it instead of searching the web. For \
+technical details ask docs_extract first: it returns the matching paragraphs copied exactly, whole \
+tables included. docs_search finds pages by words and returns snippets: before stating values, \
+offsets, bits or sequences from a snippet, read the whole page with docs_read_page, and the next \
+page when a table or section continues. Quote the citations of what you use. The prompt `library` \
+says more.";
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -232,7 +232,7 @@ fn tool_definitions() -> Value {
                     },
                     "vendor": {
                         "type": "string",
-                        "description": "Only documents of this vendor, for example `Intel`, `AMD` or `Torven`."
+                        "description": "Only documents of this vendor, for example `Intel` or `AMD`."
                     },
                     "limit": {
                         "type": "integer",
@@ -257,7 +257,7 @@ fn tool_definitions() -> Value {
                     },
                     "vendor": {
                         "type": "string",
-                        "description": "Only documents of this vendor, for example `Intel`, `AMD` or `Torven`."
+                        "description": "Only documents of this vendor, for example `Intel` or `AMD`."
                     },
                     "limit": {
                         "type": "integer",
@@ -452,16 +452,16 @@ mod tests {
     }
 
     #[test]
-    fn offers_the_torven_prompt() {
+    fn offers_the_library_prompt() {
         let (_directory, server) = server();
         let list = request(
             &server,
             json!({ "jsonrpc": "2.0", "id": 20, "method": "prompts/list" }),
         );
-        assert_eq!(list["result"]["prompts"][0]["name"], "torven");
+        assert_eq!(list["result"]["prompts"][0]["name"], "library");
         let prompt = request(
             &server,
-            json!({ "jsonrpc": "2.0", "id": 21, "method": "prompts/get", "params": { "name": "torven" } }),
+            json!({ "jsonrpc": "2.0", "id": 21, "method": "prompts/get", "params": { "name": "library" } }),
         );
         let message = &prompt["result"]["messages"][0];
         assert_eq!(message["role"], "user");

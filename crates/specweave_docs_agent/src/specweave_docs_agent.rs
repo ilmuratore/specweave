@@ -96,7 +96,7 @@ impl ContextServerDescriptor for DocsMcpServer {
 pub struct DocsExtractToolInput {
     /// The question, in the words of the manuals, for example `microcode update header fields`.
     pub question: String,
-    /// Only documents of this vendor, for example `Intel`, `AMD` or `Torven`.
+    /// Only documents of this vendor, for example `Intel` or `AMD`.
     #[serde(default)]
     pub vendor: Option<String>,
     /// How many paragraphs to match (default 12, at most 40); tables and continuations of the
@@ -162,7 +162,7 @@ impl AgentTool for DocsExtractTool {
 pub struct DocsSearchToolInput {
     /// The words to search for, for example `microcode update header` or `"extended signature table"`.
     pub query: String,
-    /// Only documents of this vendor, for example `Intel`, `AMD` or `Torven`.
+    /// Only documents of this vendor, for example `Intel` or `AMD`.
     #[serde(default)]
     pub vendor: Option<String>,
     /// How many results to return (default 10, at most 30).

@@ -6370,6 +6370,7 @@ mod tests {
                 "outline_panel",
                 "pane",
                 "picker",
+                "project",
                 "project_bookmarks",
                 "project_panel",
                 "project_search",
@@ -6599,6 +6600,7 @@ mod tests {
             outline_panel::init(cx);
             specweave_docs_ui::init(cx);
             specweave_docs_agent::init(cx);
+            specweave_agents::init(cx);
             terminal_view::init(cx);
             let credentials_provider = zed_credentials_provider::global(cx);
             copilot_chat::init(

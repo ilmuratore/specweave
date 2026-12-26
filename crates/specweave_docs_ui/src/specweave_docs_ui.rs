@@ -24,11 +24,11 @@ actions!(
         Reindex,
         /// Stops the update of the documentation index.
         CancelIndexing,
-        /// Chooses the folder of the documentation library (a clone of torven-docs).
+        /// Chooses the folder of the documentation library.
         SetLibrary,
         /// Copies the citation of the page shown in the PDF reader.
         CopyCitation,
-        /// Copies the working prompt for agents on Torven, to give to an agent.
+        /// Copies the instructions on using the documentation library, to give to an agent.
         CopyAgentPrompt,
         /// Downloads the local models of docs_extract: llama.cpp and the Qwen3 reranker.
         DownloadModels,

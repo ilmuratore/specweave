@@ -167,6 +167,7 @@ notifications.workspace = true
 onboarding.workspace = true
 outline.workspace = true
 outline_panel.workspace = true
+specweave_agents.workspace = true
 specweave_docs_agent.workspace = true
 specweave_docs_ui.workspace = true
 parking_lot.workspace = true

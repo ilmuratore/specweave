@@ -5,8 +5,8 @@
 | Campo | Valore |
 |---|---|
 | Base Zed | `7fc0876349576444bde0d3f09c4a342e5f3832b8` (2026-12-23) |
-| Passo attivo | 3c — ricerca per significato con embedding ([progetto](PASSO-3-IA-LOCALE.md)) |
-| Vecchio SpecWeave | ramo `legacy-codex` |
+| Passo attivo | 4 — progetto e ruoli ([progetto](PASSO-4-PROGETTO-RUOLI.md)) |
+| Vecchio SpecWeave | ramo `legacy-codex` eliminato il 2026-12-26 (SW-D21); era all'ultimo commit `5214cab3094f54f6430c8cf375c03999ba9f9be3` |
 
 ## Passi
 
@@ -17,8 +17,9 @@
 | 2 | Motore documenti: `catalog.json` e specchio della documentazione di Torven in `torven-docs`, indice FTS5, ricerca, lettore PDF, citazioni, strumenti per l'agente | Fatto (PR #17); ricerca e citazione provate su Windows |
 | 2b | Server MCP `specweave-docs` per gli agenti esterni (Claude Agent, Codex) | Fatto (PR #18); provato su Windows con Claude Agent e Codex |
 | 2c | Istruzioni per gli agenti: regole di lettura nelle descrizioni degli strumenti e nelle istruzioni MCP; prompt `torven` come prompt MCP e comando `docs: copy agent prompt` | Fatto (PR #19); provato su Windows con Claude Agent e Codex |
-| 3 | IA locale estrattiva ([progetto](PASSO-3-IA-LOCALE.md), approvato): 3a indice per paragrafo e `docs_extract`; 3b reranker con llama.cpp e Vulkan; 3c embedding | 3a fatto (PR #20), provato su Windows con Claude Agent e Codex; 3b fatto (PR #21), provato su Windows con Claude Agent e Codex; 3c fatto su Linux, da provare su Windows; 3d da approvare |
-| 4 | Strumenti Torven: citazioni, tracciabilità, gate e log | Da fare |
+| 3 | IA locale estrattiva ([progetto](PASSO-3-IA-LOCALE.md), approvato): 3a indice per paragrafo e `docs_extract`; 3b reranker con llama.cpp e Vulkan; 3c embedding | 3a fatto (PR #20), provato su Windows con Claude Agent e Codex; 3b fatto (PR #21), provato su Windows con Claude Agent e Codex; 3c fatto (PR #22), provato su Windows: elaborazione di tutta la biblioteca in circa 40 minuti, domanda in italiano con Claude Agent; 3d da approvare |
+| 4 | Progetto e ruoli ([progetto](PASSO-4-PROGETTO-RUOLI.md), approvato): file `.specweave/project.md`, ruoli con modello e livello, "Invia a…" sull'ultima conversazione, skills (4b) | 4a fatto su Linux, da provare su Windows; file di progetto e regole operative di Torven uniti in Torven (PR #494, `c9f933bb`) e letti correttamente da SpecWeave; 4b da fare |
+| 5 | Strumenti Torven: citazioni, tracciabilità, gate e log | Da fare |
 
 ## Pacchetti
 
@@ -53,6 +54,8 @@ Icone: sorgente `crates/zed/resources/app-icon.svg.in`; `script/generate-app-ico
 |---|---|
 | `specweave_docs` | Biblioteca (`catalog.json`, specchio `torven/`), verifica dei file, PDFium, Markdown, indice SQLite FTS5 per pagine e paragrafi, ricostruzione dei paragrafi dalle posizioni del testo, ricerca, estrazione, citazioni; modelli locali (`llama-server` come processo figlio per reranker ed embedding, file fissati con SHA-256), vettori dei paragrafi e ricerca per significato |
 | `specweave_docs_ui` | `DocsStore` globale, pannello Docs, lettore PDF, impostazioni `specweave.docs`, azioni `docs: …` |
+| `specweave_project` | Lettura di `.specweave/project.md` e contesto di ogni agente |
+| `specweave_agents` | Comandi `project: send to agent` e `project: new agent conversation` |
 | `specweave_docs_agent` | Strumenti `docs_extract`, `docs_search` e `docs_read_page` dell'agente integrato; registrazione del server MCP `specweave-docs` |
 | `specweave_docs_mcp` | Eseguibile `specweave-docs-mcp`: server MCP su stdio con gli stessi strumenti, per gli agenti esterni |
 
@@ -99,8 +102,9 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | `crates/workspace/src/welcome.rs`, `crates/onboarding/src/{onboarding,basics_page}.rs` | Titolo e sottotitolo di benvenuto e onboarding; le opzioni di telemetria e crash report dicono che i dati vanno a Zed Industries |
 | `Cargo.toml` | Crate `specweave_docs` e `specweave_docs_ui`, dipendenza `pdfium-render` |
 | `crates/settings_content/src/settings_content.rs`, `crates/settings/src/vscode_import.rs` | Sezione `specweave` delle impostazioni (`specweave.docs`) |
-| `crates/zed/src/main.rs`, `crates/zed/src/zed.rs` | Inizializzazione di `specweave_docs_ui` e `specweave_docs_agent`, pannello Docs nel dock |
+| `crates/zed/src/main.rs`, `crates/zed/src/zed.rs` | Inizializzazione di `specweave_docs_ui`, `specweave_docs_agent` e `specweave_agents`, pannello Docs nel dock; namespace `docs` e `project` nel test delle azioni |
 | `crates/agent/src/thread.rs` | `register_additional_tools`: aggancio con cui crate esterni aggiungono strumenti all'agente |
+| `crates/agent_ui/src/send_to_agent.rs` (nuovo), `crates/agent_ui/src/agent_ui.rs`, `crates/agent_ui/src/agent_panel.rs` | Invio di testo all'ultima conversazione di un agente e apertura con contesto, modello e livello; campi `workspace` e `project` e `external_thread` visibili nel crate; nel menu "nuova conversazione" l'agente integrato dopo gli esterni |
 | `crates/settings_content/src/agent.rs`, `assets/settings/default.json` | Strumenti `docs_extract`, `docs_search` e `docs_read_page` nello schema e nei profili "write" e "ask"; server MCP `specweave-docs` in `context_servers`, con i suoi strumenti esclusi dal profilo "write" |
 | `crates/util/src/util.rs` | Percorso della CLI installata; messaggio sull'esecuzione come root |
 | `crates/windows_resources/src/windows_resources.rs` | Nome del prodotto e copyright nelle risorse Windows |
@@ -123,6 +127,15 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | SW-D06 | 2026-12-23 | Server remoto incluso nel pacchetto e caricato sull'host, con nome e cartella propri; nessun download da zed.dev |
 | SW-D07 | 2026-12-23 | Aggiornamento automatico rinominato e bloccato con `ZED_UPDATE_EXPLANATION` fino a un canale di release di SpecWeave |
 | SW-D08 | 2026-12-23 | Icona provvisoria: S con due fili di trama, colori diversi per canale, generata da un unico SVG |
+| SW-D24 | 2026-12-26 | Torven adotta SpecWeave dalla revisione di consolidamento dopo l'acceptance di K5-MP (decisione del revisore di Torven, da registrare nel TRACKER di K5-MP); fino ad allora K5-MP prosegue con il flusso attuale. Prima: prova dei nomi dei modelli, eventuale riscrittura della sezione «Ruoli» della GOVERNANCE, ritiro del vecchio `AGENTS.md` di Codex |
+| SW-D23 | 2026-12-26 | Ordine: lotto 4a, poi 3d; Gemini in una versione futura |
+| SW-D22 | 2026-12-26 | Guida d'uso: una guida generale di SpecWeave nel suo repository e una guida passo per passo dello sviluppo di Torven con SpecWeave in `torven-docs` |
+| SW-D21 | 2026-12-26 | Il ramo `legacy-codex` (prototipo precedente) si elimina; ultimo commit registrato nello stato |
+| SW-D20 | 2026-12-26 | Versioni di SpecWeave preparate dal maintainer e pubblicate come release su GitHub; l'aggiornamento automatico punta a quelle release. Il repository di SpecWeave diventerà pubblico (niente repository a parte per le release); prima, un controllo che non contenga informazioni riservate. Finché è privato l'aggiornamento automatico resta spento |
+| SW-D19 | 2026-12-26 | Catalogo delle estensioni di Zed acceso; si installano solo le estensioni che servono |
+| SW-D18 | 2026-12-26 | L'agente integrato di Zed resta come voce secondaria: prima gli agenti esterni (Claude, Codex, Gemini e altri); nel lotto 4a |
+| SW-D17 | 2026-12-26 | SpecWeave continua a ricevere gli aggiornamenti di Zed, ciascuno adattato e provato prima di entrare in una versione; per questo si tocca il codice di Zed il meno possibile e la pulizia toglie solo ciò che non è codice in uso |
+| SW-D16 | 2026-12-26 | Passo 4 approvato (D-4.1–D-4.10): SpecWeave resta generico, ogni progetto si descrive con `.specweave/project.md`; gli strumenti Torven diventano il passo 5 |
 | SW-D15 | 2026-12-25 | Passo 3c approvato con la misura sulla RX 9070 XT: elaborazione in sottofondo ripresa da dove era arrivata, vettori di 256 dimensioni a 8 bit in memoria, candidati per parole e per significato, solo la prima scheda Vulkan; 3d (valutazione, poi eventuale addestramento) da approvare dopo |
 | SW-D14 | 2026-12-25 | D-3.4 emendata: `llama-server` della release ufficiale come processo figlio, con la sua API HTTP, al posto della API C di llama.cpp chiamata dal processo |
 | SW-D13 | 2026-12-25 | Passo 3a: `docs_extract` restituisce la tabella intera quando la domanda ne trova la didascalia o almeno due righe (al massimo 80 paragrafi, con le continuazioni "(Contd.)") |
