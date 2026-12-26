@@ -88,6 +88,8 @@ Fatto su Linux; i comandi con gli agenti veri si provano su Windows.
 
 Correzione dopo la prima prova su Windows: "Invia a…" verso una conversazione già aperta chiudeva SpecWeave con un panic ("cannot read workspace::Workspace while it is already being updated"), perché il testo veniva scritto mentre il comando stava ancora aggiornando il workspace, che la casella deve leggere. Ora il testo si scrive subito dopo, e l'azione sul pannello degli agenti parte solo a elenco chiuso. Il test `test_send_text_to_an_open_conversation_from_a_workspace_action` riproduce il caso: senza la correzione fallisce con lo stesso panic.
 
+Dopo la prima prova su Windows, richiesto dal maintainer: sotto ogni risposta di un agente, accanto a "copia", il pulsante **"Invia a…"** (icona a freccia) manda quella risposta a un altro agente scelto dall'elenco, senza copiare niente: è il modo principale per passare il lavoro fra Claude e Codex. Il comando `project: send to agent` usa la selezione dell'editor solo se l'editor è in primo piano, altrimenti gli appunti: dalla prova era arrivata a Claude una selezione rimasta in un documento al posto della risposta copiata.
+
 Differenze dal progetto, da sapere:
 
 - Il prompt MCP non viene dal file di progetto: il server MCP non sa quale progetto è aperto. Il contesto del progetto arriva con il primo messaggio della conversazione, aperta dai comandi.

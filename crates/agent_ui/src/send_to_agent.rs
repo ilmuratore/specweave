@@ -5,14 +5,27 @@ use std::path::PathBuf;
 
 use acp_thread::MentionUri;
 use agent_client_protocol::v2::schema as acp_v2;
-use gpui::{Context, Entity, WeakEntity, Window};
+use gpui::{Action, Context, Entity, WeakEntity, Window};
 use project::AgentId;
+use schemars::JsonSchema;
+use serde::Deserialize;
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
 use crate::{
     Agent, AgentInitialContent, AgentPanel, AgentThreadSource, ConversationView,
     conversation_view::ThreadView, thread_metadata_store::ThreadMetadataStore,
 };
+
+/// Sends the text of an agent's response to another agent, which SpecWeave asks for. The
+/// button under each response dispatches it.
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = project)]
+#[serde(deny_unknown_fields)]
+pub struct SendResponseToAgent {
+    /// The text of the response.
+    #[serde(default)]
+    pub text: String,
+}
 
 /// What a conversation started by [`AgentPanel::send_text_to_agent`] begins with.
 #[derive(Default)]
