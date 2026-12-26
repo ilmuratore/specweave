@@ -1,6 +1,6 @@
 # Rilascio pubblico di SpecWeave
 
-Stato: **progetto da approvare**.
+Stato: **approvato** il 2026-12-26 (D-A.1–D-B.4, SW-D30); lotto A realizzato, lotto B da fare.
 
 Oggi SpecWeave è pronto per l'uso del maintainer (provato su Windows). Per pubblicarlo come prodotto che altri scaricano e installano servono due lotti: prima quello che non si può sbagliare (A), poi il rilascio vero (B). Nessuno dei due dipende da K5-MP o da K7.
 
@@ -22,6 +22,14 @@ Oggi SpecWeave è pronto per l'uso del maintainer (provato su Windows). Per pubb
 4. **Documenti di sviluppo:** secondo la decisione D-A.1.
 
 **Prove:** test della biblioteca con uno specchio di un altro progetto e con quello di Torven (citazione invariata); `script/check-licenses`; su Windows, reindicizzazione e una domanda su un ADR di Torven.
+
+### Lotto A come realizzato
+
+- Licenze: collegamenti `LICENSE-GPL` in `specweave_agents` e `specweave_project`; `script/check-licenses` passa e `script/generate-licenses` genera l'elenco senza errori.
+- README generico: cosa è SpecWeave per qualsiasi progetto (nato per Torven), licenza, origine da Zed e tabella dei componenti di terzi (Zed, crate Rust, PDFium nel pacchetto, llama.cpp e modelli Qwen scaricati dall'utente).
+- Testi: «Code, documentation and AI agents in one window» nel benvenuto e nell'onboarding; «Choose the documentation library…» nel pannello e nella finestra di scelta; impostazione `library` e descrizione di `specweave_docs` senza Torven; esempio di percorso neutro.
+- Specchio: la cartella di primo livello con un `SOURCE.json` (più di una è un errore chiaro); il nome del progetto è l'ultima parte di `repository`, o il nome della cartella. La revisione dei documenti dello specchio diventa `<progetto> <commit>` (per Torven `torven b751f91`), così la citazione resta `(torven b751f91)` e l'aggiornamento dell'indice riprende da solo i documenti Markdown; produttore `torven` (prima «Torven»), tipo `project-doc` (prima `torven-doc`).
+- `docs/specweave/` resta come diario dello sviluppo (D-A.1).
 
 ## Lotto B — rilascio
 

@@ -110,7 +110,7 @@ pub(crate) fn choose_library(fs: Arc<dyn Fs>, cx: &mut App) {
         files: false,
         directories: true,
         multiple: false,
-        prompt: Some("Choose the torven-docs folder".into()),
+        prompt: Some("Choose the documentation library folder".into()),
     });
     cx.spawn(async move |cx| {
         let Some(path) = paths

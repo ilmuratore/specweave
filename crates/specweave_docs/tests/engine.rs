@@ -255,11 +255,11 @@ fn filters_restrict_the_results() {
     assert_eq!(processor("AMD"), 0);
 
     let facets = index.facets().expect("facets");
-    assert_eq!(facets.vendors, vec!["AMD", "Intel", "Torven"]);
+    assert_eq!(facets.vendors, vec!["AMD", "Intel", "torven"]);
     assert_eq!(facets.sets, vec!["test"]);
     assert_eq!(
         facets.document_kinds,
-        vec!["architecture-manual", "torven-doc"]
+        vec!["architecture-manual", "project-doc"]
     );
     assert_eq!(facets.relevances, vec!["target"]);
 }
@@ -413,6 +413,48 @@ fn invalid_catalogs_are_rejected() {
     assert!(
         error(json!({ "schema": 1, "documents": [entry("a", "../outside.pdf")] }))
             .contains("inside the library")
+    );
+}
+
+#[test]
+fn the_mirror_of_any_project_is_found() {
+    // A mirror without a repository takes its name from its folder.
+    let other = tempfile::tempdir().expect("temporary directory");
+    std::fs::write(
+        other.path().join("catalog.json"),
+        json!({ "schema": 1, "documents": [] }).to_string(),
+    )
+    .expect("catalog");
+    std::fs::create_dir_all(other.path().join("atlas/docs")).expect("mirror");
+    std::fs::write(
+        other.path().join("atlas/SOURCE.json"),
+        r#"{"commit": "0123456789abcdef", "date": "2026-12-26"}"#,
+    )
+    .expect("source");
+    std::fs::write(
+        other.path().join("atlas/docs/README.md"),
+        "# Atlas\n\nText.\n",
+    )
+    .expect("document");
+    let library = Library::load(other.path()).expect("library");
+    let mirror = library.mirror().expect("mirror");
+    assert_eq!(mirror.project, "atlas");
+    let source = &library.sources()[0];
+    assert_eq!(source.key, "docs/README.md");
+    assert_eq!(source.revision, "atlas 0123456");
+    assert_eq!(source.vendor.as_deref(), Some("atlas"));
+
+    // Two mirrors in one library are refused.
+    std::fs::create_dir_all(other.path().join("beta")).expect("second mirror");
+    std::fs::write(
+        other.path().join("beta/SOURCE.json"),
+        r#"{"commit": "1", "date": "2026-12-26"}"#,
+    )
+    .expect("source");
+    let error = Library::load(other.path()).expect_err("two mirrors");
+    assert!(
+        format!("{error:#}").contains("more than one documentation mirror: atlas, beta"),
+        "{error:#}"
     );
 }
 

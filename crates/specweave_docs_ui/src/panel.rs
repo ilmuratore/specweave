@@ -212,7 +212,7 @@ impl DocsPanel {
             return lines
                 .child(Label::new("No documentation library is configured.").color(Color::Muted))
                 .child(
-                    Button::new("choose-library", "Choose the torven-docs folder…").on_click(
+                    Button::new("choose-library", "Choose the documentation library…").on_click(
                         |_, window, cx| window.dispatch_action(SetLibrary.boxed_clone(), cx),
                     ),
                 );
@@ -222,7 +222,8 @@ impl DocsPanel {
         let mut summary = format!("{} documents, {} pages", status.documents, status.pages);
         if let Some(mirror) = store.mirror() {
             summary.push_str(&format!(
-                " · Torven {} ({})",
+                " · {} {} ({})",
+                mirror.project,
                 mirror.short_commit(),
                 mirror.date.get(..10).unwrap_or(&mirror.date)
             ));

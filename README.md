@@ -1,8 +1,8 @@
 # SpecWeave
 
-Ambiente di sviluppo locale per **Torven**: editor di codice completo con Git, terminale e LSP, più un motore di documentazione e un motore AI integrati per cercare, citare e usare la documentazione tecnica durante lo sviluppo del sistema operativo, delle sue applicazioni e dei suoi driver.
+Ambiente di sviluppo locale: editor di codice completo con Git, terminale e LSP, più una biblioteca di documentazione tecnica e gli agenti AI (Claude Agent, Codex) in una sola finestra. Gli agenti cercano e citano i manuali della biblioteca invece di cercare su internet, lavorano con ruoli e skills del progetto e si passano il lavoro con un clic.
 
-> Stato: base importata da Zed e rinominata. Il motore documenti e il motore AI non sono ancora integrati.
+È nato per sviluppare il sistema operativo Torven, ma funziona con qualsiasi progetto che abbia una biblioteca di documenti.
 
 ## Base
 
@@ -14,7 +14,7 @@ SpecWeave è un fork di [Zed](https://github.com/zed-industries/zed), importato 
 
 - Il codice di Zed mantiene le sue licenze: GPL-3.0-or-later per l'applicazione e la maggior parte dei crate, Apache-2.0 per alcuni crate (`LICENSE-GPL`, `LICENSE-APACHE` e il campo `license` di ogni `Cargo.toml`).
 - Le modifiche di SpecWeave sono distribuite sotto GPL-3.0-or-later. Copyright delle modifiche: Simone Iengo.
-- Il codice di Torven sviluppato con SpecWeave non eredita la licenza dell'editor.
+- Il codice dei progetti sviluppati con SpecWeave non eredita la licenza dell'editor.
 
 ## Cosa cambia rispetto a Zed
 
@@ -27,14 +27,14 @@ Passi 1 e 1b (questa base):
 
 Passi 2 e 2b (motore documenti):
 
-- pannello **Docs** (menu View → Documentation Panel): ricerca a testo pieno nella biblioteca `torven-docs`, PDF dei vendor e specchio della documentazione di Torven, con filtri per vendor, insieme, tipo e rilevanza;
-- lettore PDF integrato e citazione in un clic nel formato di GOVERNANCE di Torven, per esempio `intel-sdm-vol3a` rev. 093 §12.11.1 (p. 400);
+- pannello **Docs** (menu View → Documentation Panel): ricerca a testo pieno nella biblioteca: PDF del catalogo (`catalog.json`) e, se c'è, lo specchio della documentazione del progetto (una cartella con `SOURCE.json` e `docs/`), con filtri per vendor, insieme, tipo e rilevanza;
+- lettore PDF integrato e citazione in un clic, per esempio `intel-sdm-vol3a` rev. 093 §12.11.1 (p. 400);
 - file di progetto `.specweave/project.md` (ruoli degli agenti, modello e livello, biblioteca, rimandi a regole e stato) e pulsante "Invia a…" sotto ogni risposta per passare il lavoro da un agente all'altro nella conversazione già aperta; skills del progetto (dalla cartella `skills/` della biblioteca) copiate nelle cartelle che ogni agente legge; traduzione di una pagina della biblioteca in inglese, tedesco, francese, spagnolo o italiano, fatta dall'agente con l'originale accanto;
 - strumenti `docs_extract`, `docs_search` e `docs_read_page` per l'agente integrato e, tramite il server MCP `specweave-docs`, per Claude Agent e Codex, che così cercano e citano la biblioteca invece di cercare su internet. `docs_extract` risponde a una domanda con i paragrafi dei manuali copiati 1:1, ricostruiti dalle posizioni del testo, con le tabelle intere e le citazioni. Con il comando `docs: download models` (llama.cpp, il reranker e il modello di embedding Qwen3, circa 1,3 GB) i paragrafi si trovano anche per significato, con domande in italiano sui manuali in inglese, e sono ordinati da un reranker locale sulla scheda video.
 
-Le regole di lavoro su Torven per gli agenti (fonti, citazioni, ruoli, regole del progetto e Git) sono nel prompt `torven`: comando con la barra negli agenti che supportano i prompt MCP, oppure `docs: copy agent prompt` per incollarlo.
+Le regole per usare la biblioteca sono nel prompt `library` del server MCP (comando con la barra negli agenti che supportano i prompt MCP), oppure si copiano con `docs: copy agent prompt`; le regole del progetto stanno nel suo `.specweave/project.md`.
 
-Per usarlo: comando `docs: set library` (o impostazione `specweave.docs.library`) con il percorso del clone di `torven-docs`; la prima indicizzazione richiede circa due minuti, poi è incrementale.
+Per usarlo: comando `docs: set library` (o impostazione `specweave.docs.library`) con la cartella della biblioteca; la prima indicizzazione richiede qualche minuto, poi è incrementale.
 
 Il piano completo e le decisioni sono in [ARCHITETTURA](docs/specweave/ARCHITETTURA.md) e [TRACKER](docs/specweave/TRACKER.md).
 
@@ -55,12 +55,14 @@ Pacchetti:
 
 Dettagli e limiti nel [TRACKER](docs/specweave/TRACKER.md#pacchetti).
 
-## Ecosistema Torven
+## Componenti di terzi
 
-| Repository | Ruolo |
-|---|---|
-| `ilmuratore/torven` | Sistema operativo |
-| `ilmuratore/torven-docs` | Biblioteca documentale: PDF, catalogo, copertura |
-| `ilmuratore/specweave` | Questo ambiente di sviluppo |
+| Componente | Licenza | Come arriva |
+|---|---|---|
+| [Zed](https://github.com/zed-industries/zed) | GPL-3.0-or-later, Apache-2.0 per alcuni crate | Base del codice |
+| Crate Rust usati | Varie (MIT, Apache-2.0, BSD…) | Elenco generato con `script/generate-licenses`, controllato da `script/check-licenses` |
+| [PDFium](https://pdfium.googlesource.com/pdfium/) (binari di [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)) | BSD-3-Clause e Apache-2.0 | Nel pacchetto, con le licenze in `licenses/pdfium` |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | Scaricato dall'utente con `docs: download models` |
+| Qwen3-Reranker-0.6B, Qwen3-Embedding-0.6B | Apache-2.0 | Scaricati dall'utente con `docs: download models` |
 
 Il README originale di Zed è in [docs/specweave/README-ZED.md](docs/specweave/README-ZED.md).
