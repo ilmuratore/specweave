@@ -17754,6 +17754,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "specweave_agents"
+version = "0.1.0"
+dependencies = [
+ "agent_ui",
+ "editor",
+ "gpui",
+ "log",
+ "picker",
+ "project",
+ "specweave_project",
+ "ui",
+ "workspace",
+]
+
+[[package]]
 name = "specweave_docs"
 version = "0.1.0"
 dependencies = [
@@ -17831,6 +17846,17 @@ dependencies = [
  "ui",
  "util",
  "workspace",
+]
+
+[[package]]
+name = "specweave_project"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "pretty_assertions",
+ "serde",
+ "serde_yaml_ng",
+ "tempfile",
 ]
 
 [[package]]
@@ -23486,6 +23512,7 @@ dependencies = [
  "smol",
  "snippet_provider",
  "snippets_ui",
+ "specweave_agents",
  "specweave_docs_agent",
  "specweave_docs_ui",
  "svg_preview",

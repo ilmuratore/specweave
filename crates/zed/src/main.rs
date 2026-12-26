@@ -736,6 +736,7 @@ fn main() {
         outline_panel::init(cx);
         specweave_docs_ui::init(cx);
         specweave_docs_agent::init(cx);
+        specweave_agents::init(cx);
         tasks_ui::init(cx);
         snippets_ui::init(cx);
         channel::init(&app_state.client, app_state.user_store.clone(), cx);

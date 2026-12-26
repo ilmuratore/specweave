@@ -1,0 +1,24 @@
+[package]
+name = "specweave_agents"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/specweave_agents.rs"
+doctest = false
+
+[dependencies]
+agent_ui.workspace = true
+editor.workspace = true
+gpui.workspace = true
+log.workspace = true
+picker.workspace = true
+project.workspace = true
+specweave_project.workspace = true
+ui.workspace = true
+workspace.workspace = true

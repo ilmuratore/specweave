@@ -76,6 +76,24 @@ Il passaggio resta in mano al maintainer: SpecWeave toglie solo il copia-incolla
 
 Il server MCP `specweave-docs` continua a dare a ogni agente gli strumenti della biblioteca e le istruzioni d'uso.
 
+## 4a come realizzato
+
+Fatto su Linux; i comandi con gli agenti veri si provano su Windows.
+
+- `specweave_project`: legge `.specweave/project.md` (intestazione YAML con schema, nome, biblioteca e ruoli con agente, modello e livello; campi sconosciuti, schema diverso o un agente con due ruoli sono errori spiegati) e compone il contesto di ogni agente: il suo ruolo, chi lavora con lui, la biblioteca e il testo del file.
+- `agent_ui`, file nuovo `send_to_agent.rs`: `AgentPanel::send_text_to_agent` cerca nell'archivio delle conversazioni l'ultima di quell'agente nel progetto, la riprende se è chiusa e aggiunge il testo nella casella senza inviarlo (aspetta che la conversazione ripresa sia pronta); senza conversazioni ne apre una con il contesto allegato come `project.md` e il testo sotto. `start_conversation_with_agent` apre sempre una conversazione nuova con il contesto. Modello e livello si scelgono fra le opzioni che l'agente dichiara con le categorie standard Model e ThoughtLevel, confrontando id ed etichetta senza maiuscole, spazi e punteggiatura; se un valore manca, una notifica elenca quelli offerti. Altri due ritocchi a `agent_ui`: due campi di `AgentPanel` e `external_thread` visibili nel crate.
+- `specweave_agents`: comandi `project: send to agent` (testo selezionato nell'editor, o degli appunti) e `project: new agent conversation`, con l'elenco degli agenti esterni per nome e il ruolo accanto; prima quelli con un ruolo.
+- Menu "nuova conversazione" del pannello degli agenti: l'agente integrato di Zed dopo gli agenti esterni.
+- Prompt della biblioteca generico: il prompt MCP `torven` diventa `library` (come usare gli strumenti e citare); descrizioni degli strumenti e istruzioni MCP senza Torven. Ruoli, regole e Git di Torven passano nel file di progetto di Torven.
+
+Differenze dal progetto, da sapere:
+
+- Il prompt MCP non viene dal file di progetto: il server MCP non sa quale progetto è aperto. Il contesto del progetto arriva con il primo messaggio della conversazione, aperta dai comandi.
+- L'avviso per una biblioteca aperta con un nome diverso da quello del file non è fatto: il nome compare nel contesto degli agenti.
+- L'invio immediato non è fatto: il testo resta sempre nella casella, che era il comportamento predefinito.
+- Lo specchio dei documenti resta specifico di Torven (cartella `torven/`, vendor "Torven", citazioni "(torven <commit>)") finché si toglie, dopo K7.
+- La scelta di modello e livello funziona con gli agenti che li dichiarano come opzioni della sessione; per gli altri SpecWeave lo dice, e il nome dei valori da scrivere nel file si legge nella notifica.
+
 ## Skills (lotto 4b)
 
 Le skills sono istruzioni pronte che l'agente carica quando servono, nel formato comune `SKILL.md`. Stanno in una cartella di SpecWeave, uguale per tutti gli agenti; il file di progetto dice quali skills dare a ogni ruolo, e SpecWeave le installa dove ciascun agente le legge (cartelle personali di Claude e di Codex, mai il repository del progetto). Prima del lotto si verifica dove Codex legge le skills e se le usa dentro SpecWeave; un agente che non le supporta si segnala.
