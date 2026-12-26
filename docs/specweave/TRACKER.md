@@ -6,7 +6,7 @@
 |---|---|
 | Base Zed | `7fc0876349576444bde0d3f09c4a342e5f3832b8` (2026-12-23) |
 | Passo attivo | 4 — progetto e ruoli ([progetto](PASSO-4-PROGETTO-RUOLI.md)) |
-| Vecchio SpecWeave | ramo `legacy-codex` da eliminare (decisione SW-D21), ultimo commit `5214cab3094f54f6430c8cf375c03999ba9f9be3` |
+| Vecchio SpecWeave | ramo `legacy-codex` eliminato il 2026-12-26 (SW-D21); era all'ultimo commit `5214cab3094f54f6430c8cf375c03999ba9f9be3` |
 
 ## Passi
 
@@ -124,6 +124,7 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | SW-D06 | 2026-12-23 | Server remoto incluso nel pacchetto e caricato sull'host, con nome e cartella propri; nessun download da zed.dev |
 | SW-D07 | 2026-12-23 | Aggiornamento automatico rinominato e bloccato con `ZED_UPDATE_EXPLANATION` fino a un canale di release di SpecWeave |
 | SW-D08 | 2026-12-23 | Icona provvisoria: S con due fili di trama, colori diversi per canale, generata da un unico SVG |
+| SW-D23 | 2026-12-26 | Ordine: lotto 4a, poi 3d; Gemini in una versione futura |
 | SW-D22 | 2026-12-26 | Guida d'uso: una guida generale di SpecWeave nel suo repository e una guida passo per passo dello sviluppo di Torven con SpecWeave in `torven-docs` |
 | SW-D21 | 2026-12-26 | Il ramo `legacy-codex` (prototipo precedente) si elimina; ultimo commit registrato nello stato |
 | SW-D20 | 2026-12-26 | Versioni di SpecWeave preparate dal maintainer e pubblicate come release su GitHub; l'aggiornamento automatico punta a quelle release. Il repository di SpecWeave diventerà pubblico (niente repository a parte per le release); prima, un controllo che non contenga informazioni riservate. Finché è privato l'aggiornamento automatico resta spento |
