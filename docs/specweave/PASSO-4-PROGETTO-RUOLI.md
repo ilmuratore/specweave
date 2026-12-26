@@ -100,14 +100,55 @@ Differenze dal progetto, da sapere:
 
 ## Skills (lotto 4b)
 
-Le skills sono istruzioni pronte che l'agente carica quando servono, nel formato comune `SKILL.md`. Stanno in una cartella di SpecWeave, uguale per tutti gli agenti; il file di progetto dice quali skills dare a ogni ruolo, e SpecWeave le installa dove ciascun agente le legge (cartelle personali di Claude e di Codex, mai il repository del progetto). Prima del lotto si verifica dove Codex legge le skills e se le usa dentro SpecWeave; un agente che non le supporta si segnala.
+Stato: **progetto da approvare**.
 
-Esempi: Graphify (citato dalla GOVERNANCE di Torven come strumento locale facoltativo), per orientarsi nel codice senza rileggere molti file; caveman, per i messaggi fra agenti più brevi, non per le risposte al maintainer, che restano chiare.
+Le skills sono istruzioni pronte che l'agente carica quando servono, nel formato comune `SKILL.md` (standard Agent Skills).
+
+**Dove le leggono gli agenti**, provato su Windows il 2026-12-26 dentro SpecWeave: Claude Agent legge `~/.claude/skills`; Codex legge `~/.agents/skills` e `~/.codex/skills`. SpecWeave installa le skills di Claude in `~/.claude/skills` e quelle di Codex in `~/.agents/skills`, la posizione dello standard aperto (la legge anche l'agente integrato di Zed).
+
+**Dove stanno:** nella biblioteca del progetto, in una cartella `skills/` (per Torven: `torven-docs/skills/<nome>/SKILL.md`). Le skills di un progetto sono procedure di quel progetto: non ripetono le regole, le applicano passo per passo e rimandano ai documenti. Una skill di terzi sta accanto alle altre con il suo file di licenza.
+
+**Chi riceve cosa:** il file di progetto elenca le skills di ogni ruolo:
+
+```yaml
+roles:
+  reviewer:
+    agent: claude-acp
+    skills: [torven-revisione, torven-stack-pte, torven-fonti]
+```
+
+**Installazione:** all'avvio, quando cambia la biblioteca o il file di progetto, SpecWeave copia ogni skill elencata nella cartella dell'agente del ruolo e mette nella copia un file `.specweave` che la segna come sua. Aggiorna e toglie solo le skills che ha installato lui: quelle create dal maintainer o da altri strumenti nelle stesse cartelle non si toccano mai. Una skill elencata che non esiste nella biblioteca, o un agente senza cartella nota, si segnalano.
+
+**Skills proposte per Torven** (testi scritti da SpecWeave e approvati dal revisore di Torven, come il file di progetto):
+
+| Skill | Ruolo | Cosa fa |
+|---|---|---|
+| `torven-verifiche` | implementer | Verifiche prima del push nell'ordine delle regole operative, esito nel formato della PR |
+| `torven-unsafe` | implementer | Blocchi `unsafe` con il commento `// SAFETY:` e le prove; stack nei percorsi critici |
+| `torven-commit` | implementer | TRACKER o `Docs-Impact`, `covers` dei file nuovi, backtick ammessi dal gate C |
+| `torven-revisione` | reviewer | Scaletta di revisione di una PR e verifica dello SHA dopo il push; patch con SHA-256 e albero atteso |
+| `torven-stack-pte` | reviewer | Lettura di stack-audit e degli audit delle PTE rispetto alle baseline |
+| `torven-fonti` | entrambi | Ricerca nella biblioteca con `docs_extract`, tabelle che continuano, citazioni |
+| `caveman` | entrambi, facoltativa | Risposte stringate (licenza MIT, JuliusBrussee/caveman a una versione fissata), per i messaggi fra agenti |
+
+Più avanti: `torven-driver-cleanroom` (flusso "clean room" per i driver da `torven-refs`) e Graphify. Graphify richiede il suo programma Python e manda all'API di Claude documenti e immagini: si userà solo sul codice, con una versione fissata, senza la sua installazione standard che scrive in `~/.claude/CLAUDE.md`.
+
+**Test:** lettura del campo `skills`; installazione in una cartella finta con copia, aggiornamento e rimozione delle sole skills segnate; skills del maintainer lasciate intatte; skill mancante segnalata. Prova su Windows: le skills compaiono negli agenti giusti.
+
+**Decisioni da approvare:**
+
+| ID | Questione | Proposta |
+|---|---|---|
+| D-4.11 | Dove leggono gli agenti | Claude `~/.claude/skills`, Codex `~/.agents/skills` (provato) |
+| D-4.12 | Dove stanno le skills | Nella biblioteca, cartella `skills/` (per Torven: `torven-docs`) |
+| D-4.13 | Assegnazione | Campo `skills` per ruolo nel file di progetto |
+| D-4.14 | Installazione | Copia nelle cartelle degli agenti segnata da `.specweave`; si toccano solo le copie di SpecWeave |
+| D-4.15 | Prime skills | Le sei di Torven e caveman; testi approvati dal revisore di Torven |
 
 ## Lotti
 
 - **4a:** file di progetto, ruoli con modello e livello, contesto allegato alla prima conversazione, "Invia a…" sull'ultima conversazione ripresa, prompt generico, documento delle regole operative in Torven.
-- **4b:** skills.
+- **4b:** skills (progetto sopra).
 
 ## Cosa si toglie dal codice di SpecWeave
 
