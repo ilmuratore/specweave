@@ -101,7 +101,10 @@ Fatto su Linux; il modello reale è provato qui sulla CPU.
 - Prima riga del risultato: come i paragrafi sono stati trovati (per parole e per significato, o solo per parole e perché) e ordinati.
 - Prova su Windows: con 4 posti in `llama-server` l'elaborazione andava a circa 180 paragrafi al secondo (9.000–10.000 token/s), perché ogni passaggio conteneva solo 4 paragrafi corti. `llama-batched-bench` sulla RX 9070 XT, 32 testi da 64 token insieme: 14.100 token/s. I due `llama-server` usano 32 posti con un solo contesto condiviso di 8.192 token (`--kv-unified`): la memoria video resta quella di prima, e le richieste che non ci stanno aspettano il loro turno. Nell'uso reale sulla RX 9070 XT l'elaborazione è passata da circa 180 a circa 500 paragrafi al secondo: tutta la biblioteca (1.136.000 paragrafi) richiede circa 40 minuti la prima volta. Con la domanda in italiano sul microcodice, Claude Agent ha ricevuto da `docs_extract` la tabella 12-7 completa.
 
-### 3d — Valutazione (proposta, da approvare dopo il 3c)
+### 3d — Valutazione (archiviato il 2026-12-26)
+
+Archiviato (SW-D26): la ricerca funziona nelle prove reali e la misura servirebbe solo per cambiarla. La proposta resta qui per quando servirà.
+
 
 Banco di prova dalle citazioni verificate di Torven (argomento → sezione esatta del manuale), per misurare quante volte `docs_extract` porta la sezione giusta fra i primi risultati, con sola ricerca per parole, con il reranker e con gli embedding. Solo se i numeri mostrano lacune, addestramento di reranker ed embedding su coppie domanda–paragrafo della biblioteca, con una parte del banco mai usata nell'addestramento per scoprire se il modello impara a memoria.
 

@@ -246,7 +246,10 @@ impl DocsStore {
         let models = self.models.clone();
         let (ready_tx, ready_rx) = oneshot::channel();
         let (progress_tx, mut progress_rx) = mpsc::unbounded();
-        let work = cx.background_spawn(async move {
+        // Indexing and embedding can take most of an hour: they run on a thread of their own
+        // rather than holding one of the shared background threads for that long.
+        let (done_tx, done_rx) = oneshot::channel();
+        let run = move || {
             // The existing index stays searchable while the update runs.
             let reader = Index::open(&index_path)?;
             let library = Arc::new(Library::load(&root)?);
@@ -284,10 +287,21 @@ impl DocsStore {
                 )
             };
             anyhow::Ok((report, writer.status()?, writer.facets()?, embedding))
-        });
+        };
+        let spawned = std::thread::Builder::new()
+            .name("docs-indexer".into())
+            .spawn(move || {
+                done_tx.send(run()).ok();
+            });
+        let work = async move {
+            spawned.context("starting the indexing thread")?;
+            done_rx
+                .await
+                .map_err(|_| anyhow!("the indexing thread stopped unexpectedly"))?
+        };
 
         self.indexing = Some(cx.spawn(async move |this, cx| {
-            let mut work = work.fuse();
+            let mut work = std::pin::pin!(work.fuse());
             let mut ready_rx = ready_rx.fuse();
             let outcome = loop {
                 // The snapshot is sent before the work ends, so it is always applied first.
@@ -480,9 +494,22 @@ mod tests {
             cx.set_global(settings);
             init_with_index(index_path, cx);
         });
-        cx.run_until_parked();
 
+        // Indexing runs on a thread of its own, which wakes the test from outside: wait for it to
+        // report back.
+        cx.executor().allow_parking();
         let store = cx.update(|cx| DocsStore::global(cx));
+        for _ in 0..500 {
+            cx.run_until_parked();
+            let done = store.read_with(cx, |store, _| {
+                store.state() == &IndexingState::Idle
+                    && (store.status().documents > 0 || store.error().is_some())
+            });
+            if done {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         store.read_with(cx, |store, _| {
             assert_eq!(store.state(), &IndexingState::Idle);
             assert_eq!(store.error(), None);

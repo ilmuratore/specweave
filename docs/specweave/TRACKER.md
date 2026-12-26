@@ -5,7 +5,7 @@
 | Campo | Valore |
 |---|---|
 | Base Zed | `7fc0876349576444bde0d3f09c4a342e5f3832b8` (2026-12-23) |
-| Passo attivo | 4b — skills, poi 3d — valutazione ([progetto 4](PASSO-4-PROGETTO-RUOLI.md), [progetto 3](PASSO-3-IA-LOCALE.md)) |
+| Passo attivo | Pulizia, lotto 1: indicizzazione su un thread suo, `index.rs` diviso per responsabilità |
 | Vecchio SpecWeave | ramo `legacy-codex` eliminato il 2026-12-26 (SW-D21); era all'ultimo commit `5214cab3094f54f6430c8cf375c03999ba9f9be3` |
 
 ## Passi
@@ -18,7 +18,7 @@
 | 2b | Server MCP `specweave-docs` per gli agenti esterni (Claude Agent, Codex) | Fatto (PR #18); provato su Windows con Claude Agent e Codex |
 | 2c | Istruzioni per gli agenti: regole di lettura nelle descrizioni degli strumenti e nelle istruzioni MCP; prompt `torven` come prompt MCP e comando `docs: copy agent prompt` | Fatto (PR #19); provato su Windows con Claude Agent e Codex |
 | 3 | IA locale estrattiva ([progetto](PASSO-3-IA-LOCALE.md), approvato): 3a indice per paragrafo e `docs_extract`; 3b reranker con llama.cpp e Vulkan; 3c embedding | 3a fatto (PR #20), provato su Windows con Claude Agent e Codex; 3b fatto (PR #21), provato su Windows con Claude Agent e Codex; 3c fatto (PR #22), provato su Windows: elaborazione di tutta la biblioteca in circa 40 minuti, domanda in italiano con Claude Agent; 3d da approvare |
-| 4 | Progetto e ruoli ([progetto](PASSO-4-PROGETTO-RUOLI.md), approvato): file `.specweave/project.md`, ruoli con modello e livello, "Invia a…" sull'ultima conversazione, skills (4b) | 4a fatto (PR #23 e #24) e provato su Windows: "Invia a…" dal comando e dal pulsante sotto le risposte, conversazione nuova con `project.md`, modello e livello, agente integrato dopo gli esterni; file di progetto e regole operative uniti in Torven (PR #494, `c9f933bb`); 4b chiuso: skills da `torven-docs/skills` nelle cartelle degli agenti, provato su Windows; prossimo: 3d (valutazione della ricerca) |
+| 4 | Progetto e ruoli ([progetto](PASSO-4-PROGETTO-RUOLI.md), approvato): file `.specweave/project.md`, ruoli con modello e livello, "Invia a…" sull'ultima conversazione, skills (4b) | 4a fatto (PR #23 e #24) e provato su Windows: "Invia a…" dal comando e dal pulsante sotto le risposte, conversazione nuova con `project.md`, modello e livello, agente integrato dopo gli esterni; file di progetto e regole operative uniti in Torven (PR #494, `c9f933bb`); 4b chiuso: skills da `torven-docs/skills` nelle cartelle degli agenti, provato su Windows |
 | 5 | Strumenti Torven: citazioni, tracciabilità, gate e log | Da fare |
 
 ## Pacchetti
@@ -127,6 +127,8 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | SW-D06 | 2026-12-23 | Server remoto incluso nel pacchetto e caricato sull'host, con nome e cartella propri; nessun download da zed.dev |
 | SW-D07 | 2026-12-23 | Aggiornamento automatico rinominato e bloccato con `ZED_UPDATE_EXPLANATION` fino a un canale di release di SpecWeave |
 | SW-D08 | 2026-12-23 | Icona provvisoria: S con due fili di trama, colori diversi per canale, generata da un unico SVG |
+| SW-D27 | 2026-12-26 | Pulizia, lotto 1 (approvato): indicizzazione ed elaborazione dei vettori su un thread suo (`docs-indexer`) invece di occupare per decine di minuti un thread condiviso di gpui, che produceva l'avviso «Background hang detected»; `index.rs` diviso in `index.rs`, `index/extract.rs` e `index/vectors.rs`. I testi «Zed» nelle parti di Zed restano dove sono, per non complicare gli aggiornamenti da Zed (SW-D17); codice morto: nessuno trovato; telemetria già spenta |
+| SW-D26 | 2026-12-26 | 3d archiviato: la ricerca funziona nelle prove reali, la misura servirebbe solo per cambiarla; si riapre se un giorno serve |
 | SW-D25 | 2026-12-26 | Passo 4b approvato (D-4.11–D-4.15): skills nella cartella `skills/` della biblioteca, assegnate per ruolo dal loro campo `metadata.roles` (nessuna modifica a `torven` durante K5-MP), copiate da SpecWeave nelle cartelle degli agenti |
 | SW-D24 | 2026-12-26 | Torven adotta SpecWeave dalla revisione di consolidamento dopo l'acceptance di K5-MP (decisione del revisore di Torven, da registrare nel TRACKER di K5-MP); fino ad allora K5-MP prosegue con il flusso attuale. Prima: prova dei nomi dei modelli, eventuale riscrittura della sezione «Ruoli» della GOVERNANCE, ritiro del vecchio `AGENTS.md` di Codex |
 | SW-D23 | 2026-12-26 | Ordine: lotto 4a, poi 3d; Gemini in una versione futura |
