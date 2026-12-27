@@ -115,3 +115,9 @@ Restano di proposito: la documentazione di Zed in `docs/src/` (descrive l'editor
 - Trovato durante il lotto: gli aggiornamenti erano ancora bloccati da `ZED_UPDATE_EXPLANATION` in `.cargo/config.toml` (passo 1b, quando sarebbero arrivati da Zed), quindi la modifica della PR #31 non sarebbe mai partita. Tolta la variabile; il test che verificava il blocco è sostituito da uno che verifica che il controllo chieda le release di `ilmuratore/specweave` all'API di GitHub e che i canali non stabili non abbiano release.
 - La versione dell'applicazione arriva agli agenti nel protocollo ACP: con 0.1.0 va provato che Claude Agent e Codex funzionino come prima.
 
+## Pubblicazione (2026-12-27)
+
+- Repository pubblico; segnalazioni private delle vulnerabilità attive.
+- Release [`v0.1.0`](https://github.com/ilmuratore/specweave/releases/tag/v0.1.0) con `SpecWeave-x86_64.exe` (117 MB), creato con `script/bundle-windows.ps1` da `main` in circa 23 minuti con 4 compilatori.
+- Nota per le build: senza file di paging su Windows il limite delle prenotazioni di memoria è uguale alla RAM, e 8 compilatori in modalità rilascio lo superano anche con 64 GB; con il file di paging attivo, o con `CARGO_BUILD_JOBS=4`, la build va a buon fine.
+

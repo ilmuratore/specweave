@@ -5,7 +5,7 @@
 | Campo | Valore |
 |---|---|
 | Base Zed | `7fc0876349576444bde0d3f09c4a342e5f3832b8` (2026-12-23) |
-| Passo attivo | Rilascio pubblico ([progetto](RILASCIO.md)): lotti A, B e C fatti (Linux rimandato alla versione successiva); restano i passi del maintainer: repository pubblico e release 0.1.0 |
+| Passo attivo | SpecWeave 0.1.0 pubblicato il 2026-12-27; prossima versione: aggiornamenti da Zed e Linux (vedi «Dopo questa versione») |
 | Vecchio SpecWeave | ramo `legacy-codex` eliminato il 2026-12-26 (SW-D21); era all'ultimo commit `5214cab3094f54f6430c8cf375c03999ba9f9be3` |
 
 ## Passi
@@ -127,6 +127,7 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | SW-D06 | 2026-12-23 | Server remoto incluso nel pacchetto e caricato sull'host, con nome e cartella propri; nessun download da zed.dev |
 | SW-D07 | 2026-12-23 | Aggiornamento automatico rinominato e bloccato con `ZED_UPDATE_EXPLANATION` fino a un canale di release di SpecWeave |
 | SW-D08 | 2026-12-23 | Icona provvisoria: S con due fili di trama, colori diversi per canale, generata da un unico SVG |
+| SW-D32 | 2026-12-27 | Pubblicazione: repository `ilmuratore/specweave` pubblico, segnalazioni private delle vulnerabilità attive, release `v0.1.0` con `SpecWeave-x86_64.exe` (117 MB); l'API delle release risponde senza autenticazione, quindi l'aggiornamento automatico la trova |
 | SW-D31 | 2026-12-27 | Lotto C (pubblicazione) approvato e realizzato: file della comunità e workflow di Zed tolti, `AGENTS.md` di Zed tolti, CONTRIBUTING, codice di condotta e SECURITY per SpecWeave; versione propria dalla 0.1.0; prima release solo Windows; aggiornamenti accesi (tolto il blocco `ZED_UPDATE_EXPLANATION`) |
 | SW-D30 | 2026-12-26 | Rilascio pubblico approvato (RILASCIO.md): repository pubblicato con la sua storia; lotto A (licenze, testi e specchio generici) e lotto B (installer, aggiornamenti dalle release GitHub, guida nel repository di SpecWeave, Linux; firma facoltativa) |
 | SW-D29 | 2026-12-26 | Versione chiusa dopo la traduzione; traduzione dell'interfaccia rimandata: Zed non ha un sistema di traduzione e tradurre i suoi testi andrebbe contro SW-D17 |
