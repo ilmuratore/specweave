@@ -10,7 +10,7 @@ Versione italiana: [it.md](it.md).
 
 **Linux:** download `specweave-linux-x86_64.tar.gz`, extract it and run `specweave.app/bin/specweave`.
 
-**From source:** see "Compilare ed eseguire" in the [README](../../README.md). On machines with many cores, limit the parallel compilers (`cargo build -j 8`), or memory can run out.
+**From source:** see "Building from source" in the [README](../../README.md#building-from-source). On machines with many cores, limit the parallel compilers (`cargo build -j 8`), or memory can run out.
 
 ## 2. The library
 
@@ -147,4 +147,4 @@ Telemetry is off: no data leaves the computer, except what is exchanged with the
 
 ## 9. License
 
-SpecWeave is a fork of [Zed](https://github.com/zed-industries/zed) and is distributed under GPL-3.0-or-later. Third-party components and licenses: [README](../../README.md#componenti-di-terzi).
+SpecWeave is a fork of [Zed](https://github.com/zed-industries/zed) and is distributed under GPL-3.0-or-later. Third-party components and licenses: [README](../../README.md#third-party-components).
