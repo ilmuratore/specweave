@@ -43,7 +43,14 @@ Oggi SpecWeave è pronto per l'uso del maintainer (provato su Windows). Per pubb
 
 - **Installer Windows:** `script/bundle-windows.ps1` provato il 2026-12-27 (circa 16 minuti la prima volta); installazione da zero, prima apertura, biblioteca, modelli, ricerca e PDF, agenti e disinstallazione tutti a posto. L'installer è ora in inglese, italiano, tedesco, francese e spagnolo, con i messaggi ufficiali di Inno Setup e i nostri in `crates/zed/resources/windows/messages/` (al posto del cinese ereditato da Zed, i cui file davano avvisi con Inno Setup 7). Inno Setup 7 è gratuito per uso non commerciale; per uso commerciale servirebbe la sua licenza o la versione 6.
 - **Guida:** `docs/guida/it.md` e `docs/guida/en.md`.
-- **Da fare:** aggiornamento automatico dalle release GitHub; Linux (pacchetto e server remoto per i progetti via SSH e WSL).
+- **Aggiornamento automatico** (PR #31): `auto_update` legge l'ultima release stabile di `ilmuratore/specweave` dall'API di GitHub (non pre-release, con file allegati), sceglie `SpecWeave-<arch>.exe` su Windows o `specweave-linux-<arch>.tar.gz` su Linux, confronta il tag (senza la `v`) con la versione installata e scarica il pacchetto; download e installazione restano quelli di Zed. Le note di versione aprono la pagina della release. Solo il canale stabile; l'impostazione `auto_update` resta spenta finché non c'è la prima release.
+- **Da fare:** Linux (pacchetto e server remoto per i progetti via SSH e WSL).
+
+### Pubblicare una release
+
+1. Alzare la versione in `crates/zed/Cargo.toml` (oggi 1.36.0, ereditata da Zed): l'aggiornamento parte solo se il tag è più alto della versione installata.
+2. Creare i pacchetti con `script/bundle-windows.ps1` e `script/bundle-linux`.
+3. Creare su GitHub la release `v<versione>` (non pre-release) e allegare `SpecWeave-x86_64.exe` e `specweave-linux-x86_64.tar.gz`, con questi nomi.
 
 ## Decisioni da approvare
 

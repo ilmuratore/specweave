@@ -131,7 +131,11 @@ SpecWeave copies the skills into the folders the agents read (`~/.claude/skills`
 
 In the PDF reader, "Translate" offers the page to an agent in English, German, French, Spanish or Italian. The agent puts the translation next to the original; in tables it adds a translated column; names of registers, fields, bits, values and units are not translated; MUST, SHOULD, MAY and reserved stay in English with the translation in parentheses. In conversations in another language, too, the agent quotes the original and translates next to it. For code, the original is always authoritative.
 
-## 7. Folders and logs
+## 7. Updates
+
+SpecWeave updates from the releases published on GitHub (`ilmuratore/specweave`). Automatic updates are turned on with the `"auto_update": true` setting; the `auto update: check` command checks at once. The new version is installed on restart.
+
+## 8. Folders and logs
 
 | What | Windows | Linux |
 |---|---|---|
@@ -141,6 +145,6 @@ In the PDF reader, "Translate" offers the page to an agent in English, German, F
 
 Telemetry is off: no data leaves the computer, except what is exchanged with the agents you choose.
 
-## 8. License
+## 9. License
 
 SpecWeave is a fork of [Zed](https://github.com/zed-industries/zed) and is distributed under GPL-3.0-or-later. Third-party components and licenses: [README](../../README.md#componenti-di-terzi).
