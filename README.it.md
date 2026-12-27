@@ -1,0 +1,96 @@
+<p align="center">
+  <img src="crates/zed/resources/app-icon@2x.png" alt="SpecWeave" width="128" height="128">
+</p>
+
+<h1 align="center">SpecWeave</h1>
+
+<p align="center">
+  <strong>Codice, documentazione e agenti AI in una sola finestra.</strong><br>
+  Gli agenti leggono e citano i tuoi manuali, invece di tirare a indovinare.
+</p>
+
+<p align="center">
+  <a href="https://github.com/ilmuratore/specweave/releases/latest"><img alt="Ultima versione" src="https://img.shields.io/github/v/release/ilmuratore/specweave?label=release&color=2b8fb3"></a>
+  <a href="LICENSE-GPL"><img alt="Licenza: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-3d4fc4"></a>
+  <img alt="Piattaforma: Windows" src="https://img.shields.io/badge/platform-Windows%20x64-1ab0a3">
+  <a href="https://github.com/zed-industries/zed"><img alt="Basato su Zed" src="https://img.shields.io/badge/built%20on-Zed-555"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/ilmuratore/specweave/releases/latest"><b>Scarica</b></a> ·
+  <a href="docs/guida/it.md"><b>Guida</b></a> ·
+  <a href="README.md"><b>English</b></a>
+</p>
+
+---
+
+SpecWeave è un ambiente di sviluppo locale: un editor di codice completo (Git, terminale, language server) con una **biblioteca di documentazione tecnica** e gli agenti AI **Claude Agent** e **Codex** fianco a fianco. Gli dai i tuoi manuali e le tue specifiche, e gli agenti rispondono con i paragrafi esatti, le tabelle intere e le citazioni, così puoi controllare ogni valore che ti danno.
+
+È nato per sviluppare il sistema operativo Torven, e funziona con qualsiasi progetto che abbia documenti da seguire.
+
+## Funzioni
+
+| | |
+|---|---|
+| 📚 **Biblioteca di documentazione** | Indicizza i tuoi PDF e la documentazione Markdown del progetto. Ricerca a testo pieno con filtri, lettore PDF integrato e citazioni in un clic. |
+| 🔎 **Agenti che citano i manuali** | Il server `specweave-docs` dà agli agenti `docs_extract`, `docs_search` e `docs_read_page`: paragrafi copiati 1:1 dai documenti, con tabelle e citazioni. |
+| 🧠 **IA locale sulla tua scheda video** | Ricerca per significato, anche fra lingue diverse, e riordino locale (llama.cpp con Vulkan, modelli Qwen3). Non scrive mai testo: trova e ordina paragrafi. |
+| 🤝 **Ruoli e passaggi di lavoro** | `.specweave/project.md` dà a ogni agente un ruolo, un modello e un livello di ragionamento. Un pulsante passa una risposta alla conversazione dell'altro agente. |
+| 🧩 **Skills per ruolo** | Le skills della biblioteca vengono installate nella cartella che ogni agente legge, solo per i ruoli a cui sono destinate. |
+| 🌍 **Traduzione accanto all'originale** | Inglese, tedesco, francese, spagnolo o italiano, con registri, valori e parole normative lasciati intatti. |
+| 🔄 **Aggiornamenti automatici** | Le nuove versioni arrivano dalle release GitHub di SpecWeave. Nessuna telemetria. |
+
+## Come funziona
+
+```mermaid
+flowchart LR
+    L["📚 Biblioteca<br/>PDF · documenti del progetto · skills"] --> I["🗂️ Indice<br/>parole + significato"]
+    G["🧠 Modelli locali<br/>scheda video, Vulkan"] --> I
+    I --> M["🔌 specweave-docs<br/>server MCP"]
+    M --> C["Claude Agent"]
+    M --> X["Codex"]
+    C <-- "Invia a…" --> X
+```
+
+## Avvio rapido
+
+1. **Installa** — scarica `SpecWeave-x86_64.exe` dall'[ultima release](https://github.com/ilmuratore/specweave/releases/latest) e avvialo. L'installer non è firmato: se Windows mostra «editore sconosciuto», scegli *Ulteriori informazioni → Esegui comunque*.
+2. **Scegli la biblioteca** — apri il pannello Docs e indica la cartella con `catalog.json` e i PDF ([formato](docs/guida/it.md#2-la-biblioteca)). L'indicizzazione parte da sola.
+3. **Aggiungi i modelli locali** (facoltativo) — lancia `docs: download models` (circa 1,3 GB) per la ricerca per significato e il riordino.
+4. **Chiedi a un agente** — apri Claude Agent o Codex, accedi e fai la tua domanda: le risposte citano la biblioteca.
+
+Tutto il resto è nella [guida](docs/guida/it.md).
+
+## Compilare dal sorgente
+
+I prerequisiti sono quelli di Zed ([`docs/src/development/`](docs/src/development/)). PDFium si scarica una volta con `script/download-pdfium` (Linux) o `script\download-pdfium.ps1` (Windows).
+
+```bash
+cargo run --release
+```
+
+- **Installer Windows:** `script/bundle-windows.ps1` (Visual Studio con gli strumenti C++, CMake, Inno Setup 6 o 7) crea `target\SpecWeave-x86_64.exe`.
+- **Pacchetto Linux:** `script/bundle-linux` crea `target/release/specweave-linux-x86_64.tar.gz`.
+- Su macchine con molti core conviene limitare i compilatori in parallelo (`CARGO_BUILD_JOBS=4`) o attivare il file di paging su Windows: le build di rilascio usano molta memoria.
+
+## Basato su Zed
+
+SpecWeave è un fork di [Zed](https://github.com/zed-industries/zed) e ne integra gli aggiornamenti. Le funzioni di SpecWeave stanno nei crate `specweave_*`, e le modifiche al codice di Zed sono tenute al minimo. «Zed» è un marchio di Zed Industries: SpecWeave non è affiliato né approvato da Zed Industries. Il README originale di Zed è in [docs/specweave/README-ZED.md](docs/specweave/README-ZED.md).
+
+## Licenza
+
+SpecWeave è distribuito sotto **GPL-3.0-or-later**; alcuni crate ereditati da Zed sono sotto Apache-2.0 (`LICENSE-GPL`, `LICENSE-APACHE` e il campo `license` di ogni `Cargo.toml`). Il codice scritto con SpecWeave non eredita la licenza dell'editor.
+
+### Componenti di terzi
+
+| Componente | Licenza | Come arriva |
+|---|---|---|
+| [Zed](https://github.com/zed-industries/zed) | GPL-3.0-or-later, Apache-2.0 per alcuni crate | Base del codice |
+| Crate Rust | Varie (MIT, Apache-2.0, BSD…) | Elenco generato con `script/generate-licenses`, controllato da `script/check-licenses` |
+| [PDFium](https://pdfium.googlesource.com/pdfium/) ([bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)) | BSD-3-Clause, Apache-2.0 | Nel pacchetto, con le licenze in `licenses/pdfium` |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | Scaricato dall'utente con `docs: download models` |
+| Qwen3-Reranker-0.6B, Qwen3-Embedding-0.6B | Apache-2.0 | Scaricati dall'utente con `docs: download models` |
+
+## Contribuire
+
+Issue e pull request sono benvenute, in italiano o in inglese: vedi [CONTRIBUTING](CONTRIBUTING.md), il [codice di condotta](CODE_OF_CONDUCT.md) e, per le vulnerabilità, la [politica di sicurezza](SECURITY.md). Il progetto e le decisioni sono in [docs/specweave](docs/specweave/TRACKER.md).

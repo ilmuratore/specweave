@@ -1,68 +1,96 @@
-# SpecWeave
+<p align="center">
+  <img src="crates/zed/resources/app-icon@2x.png" alt="SpecWeave" width="128" height="128">
+</p>
 
-Ambiente di sviluppo locale: editor di codice completo con Git, terminale e LSP, più una biblioteca di documentazione tecnica e gli agenti AI (Claude Agent, Codex) in una sola finestra. Gli agenti cercano e citano i manuali della biblioteca invece di cercare su internet, lavorano con ruoli e skills del progetto e si passano il lavoro con un clic.
+<h1 align="center">SpecWeave</h1>
 
-È nato per sviluppare il sistema operativo Torven, ma funziona con qualsiasi progetto che abbia una biblioteca di documenti.
+<p align="center">
+  <strong>Code, documentation and AI agents in one window.</strong><br>
+  The agents read and cite your manuals instead of guessing.
+</p>
 
-## Base
+<p align="center">
+  <a href="https://github.com/ilmuratore/specweave/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ilmuratore/specweave?label=release&color=2b8fb3"></a>
+  <a href="LICENSE-GPL"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-3d4fc4"></a>
+  <img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows%20x64-1ab0a3">
+  <a href="https://github.com/zed-industries/zed"><img alt="Built on Zed" src="https://img.shields.io/badge/built%20on-Zed-555"></a>
+</p>
 
-SpecWeave è un fork di [Zed](https://github.com/zed-industries/zed), importato con tutta la storia Git il 2026-12-23 dal commit `7fc0876`. Zed resta configurato come remoto `upstream` e i suoi aggiornamenti si integrano con un merge periodico ([procedura](docs/specweave/UPSTREAM.md)).
+<p align="center">
+  <a href="https://github.com/ilmuratore/specweave/releases/latest"><b>Download</b></a> ·
+  <a href="docs/guida/en.md"><b>User guide</b></a> ·
+  <a href="README.it.md"><b>Italiano</b></a>
+</p>
 
-"Zed" è un marchio di Zed Industries: SpecWeave non lo usa come nome del prodotto e non è approvato da Zed Industries.
+---
 
-## Licenza
+SpecWeave is a local development environment: a full code editor (Git, terminal, language servers) with a **library of technical documentation** and the **Claude Agent** and **Codex** AI agents side by side. Point it at your manuals and specifications, and the agents answer with the exact paragraphs, whole tables and citations, so you can check every value they give you.
 
-- Il codice di Zed mantiene le sue licenze: GPL-3.0-or-later per l'applicazione e la maggior parte dei crate, Apache-2.0 per alcuni crate (`LICENSE-GPL`, `LICENSE-APACHE` e il campo `license` di ogni `Cargo.toml`).
-- Le modifiche di SpecWeave sono distribuite sotto GPL-3.0-or-later. Copyright delle modifiche: Simone Iengo.
-- Il codice dei progetti sviluppati con SpecWeave non eredita la licenza dell'editor.
+It was born to develop the Torven operating system, and it works for any project that has documents to follow.
 
-## Cosa cambia rispetto a Zed
+## Features
 
-Passi 1 e 1b (questa base):
+| | |
+|---|---|
+| 📚 **Documentation library** | Index your PDFs and your project's Markdown documentation. Full-text search with filters, a built-in PDF reader and citations in one click. |
+| 🔎 **Agents that cite the manuals** | The `specweave-docs` server gives the agents `docs_extract`, `docs_search` and `docs_read_page`: paragraphs copied 1:1 from the documents, with tables and citations. |
+| 🧠 **Local AI on your GPU** | Search by meaning, also across languages, and a local reranker (llama.cpp with Vulkan, Qwen3 models). It never writes text: it only finds and orders paragraphs. |
+| 🤝 **Roles and hand-offs** | `.specweave/project.md` gives each agent a role, a model and a reasoning level. One button hands a response to the other agent's conversation. |
+| 🧩 **Skills per role** | Skills from the library are installed in the folder each agent reads, only for the roles they are meant for. |
+| 🌍 **Translation next to the original** | English, German, French, Spanish or Italian, with registers, values and normative words left untouched. |
+| 🔄 **Automatic updates** | New versions arrive from the GitHub releases of SpecWeave. No telemetry. |
 
-- nome dell'applicazione, eseguibile `specweave`, identificatori, icone e cartelle di dati e configurazione propri, così SpecWeave non tocca un'eventuale installazione di Zed;
-- servizi di Zed disattivati nelle impostazioni predefinite: telemetria, pulsante di accesso, pannello di collaborazione, previsioni di modifica ospitate;
-- aggiornamenti dalle release GitHub di SpecWeave, mai da Zed;
-- pacchetti per Windows e Linux; il server per i workspace remoti (SSH, WSL) è incluso nel pacchetto e non viene scaricato da zed.dev.
+## How it works
 
-Passi 2 e 2b (motore documenti):
+```mermaid
+flowchart LR
+    L["📚 Library<br/>PDFs · project docs · skills"] --> I["🗂️ Index<br/>words + meaning"]
+    G["🧠 Local models<br/>GPU, Vulkan"] --> I
+    I --> M["🔌 specweave-docs<br/>MCP server"]
+    M --> C["Claude Agent"]
+    M --> X["Codex"]
+    C <-- "Send to agent" --> X
+```
 
-- pannello **Docs** (menu View → Documentation Panel): ricerca a testo pieno nella biblioteca: PDF del catalogo (`catalog.json`) e, se c'è, lo specchio della documentazione del progetto (una cartella con `SOURCE.json` e `docs/`), con filtri per vendor, insieme, tipo e rilevanza;
-- lettore PDF integrato e citazione in un clic, per esempio `intel-sdm-vol3a` rev. 093 §12.11.1 (p. 400);
-- file di progetto `.specweave/project.md` (ruoli degli agenti, modello e livello, biblioteca, rimandi a regole e stato) e pulsante "Invia a…" sotto ogni risposta per passare il lavoro da un agente all'altro nella conversazione già aperta; skills del progetto (dalla cartella `skills/` della biblioteca) copiate nelle cartelle che ogni agente legge; traduzione di una pagina della biblioteca in inglese, tedesco, francese, spagnolo o italiano, fatta dall'agente con l'originale accanto;
-- strumenti `docs_extract`, `docs_search` e `docs_read_page` per l'agente integrato e, tramite il server MCP `specweave-docs`, per Claude Agent e Codex, che così cercano e citano la biblioteca invece di cercare su internet. `docs_extract` risponde a una domanda con i paragrafi dei manuali copiati 1:1, ricostruiti dalle posizioni del testo, con le tabelle intere e le citazioni. Con il comando `docs: download models` (llama.cpp, il reranker e il modello di embedding Qwen3, circa 1,3 GB) i paragrafi si trovano anche per significato, con domande in italiano sui manuali in inglese, e sono ordinati da un reranker locale sulla scheda video.
+## Quick start
 
-Le regole per usare la biblioteca sono nel prompt `library` del server MCP (comando con la barra negli agenti che supportano i prompt MCP), oppure si copiano con `docs: copy agent prompt`; le regole del progetto stanno nel suo `.specweave/project.md`.
+1. **Install** — download `SpecWeave-x86_64.exe` from the [latest release](https://github.com/ilmuratore/specweave/releases/latest) and run it. The installer is not signed: if Windows shows "unknown publisher", choose *More info → Run anyway*.
+2. **Choose your library** — open the Docs panel and pick the folder with your `catalog.json` and PDFs ([format](docs/guida/en.md#2-the-library)). Indexing starts by itself.
+3. **Add the local models** (optional) — run `docs: download models` (about 1.3 GB) for search by meaning and the reranker.
+4. **Ask an agent** — open Claude Agent or Codex, sign in, and ask: the answers quote the library.
 
-Per usarlo: comando `docs: set library` (o impostazione `specweave.docs.library`) con la cartella della biblioteca; la prima indicizzazione richiede qualche minuto, poi è incrementale.
+Everything else is in the [user guide](docs/guida/en.md).
 
-Guida d'uso: [italiano](docs/guida/it.md), [English](docs/guida/en.md). Il piano completo e le decisioni sono in [ARCHITETTURA](docs/specweave/ARCHITETTURA.md) e [TRACKER](docs/specweave/TRACKER.md).
+## Building from source
 
-## Compilare ed eseguire
+The prerequisites are those of Zed ([`docs/src/development/`](docs/src/development/)). PDFium is downloaded once with `script/download-pdfium` (Linux) or `script\download-pdfium.ps1` (Windows).
 
-Prerequisiti e dipendenze di sistema sono quelli di Zed, descritti in `docs/src/development/` (Windows, Linux, macOS).
-
-```text
+```bash
 cargo run --release
 ```
 
-L'eseguibile si chiama `specweave`; per gli agenti esterni serve anche il server della documentazione: `cargo build -p specweave_docs_mcp`. Il motore documenti usa PDFium: per `cargo run` e per i test va scaricato una volta con `script/download-pdfium` (Linux) o `script\download-pdfium.ps1` (Windows), che lo mettono in `target/pdfium`; gli installer lo includono.
+- **Windows installer:** `script/bundle-windows.ps1` (Visual Studio with C++ tools, CMake, Inno Setup 6 or 7) creates `target\SpecWeave-x86_64.exe`.
+- **Linux package:** `script/bundle-linux` creates `target/release/specweave-linux-x86_64.tar.gz`.
+- On machines with many cores, limit the parallel compilers (`CARGO_BUILD_JOBS=4`) or enable a page file on Windows: release builds need a lot of memory.
 
-Pacchetti:
+## Built on Zed
 
-- Windows: `script/bundle-windows.ps1` crea l'installer `target\SpecWeave-x86_64.exe` (servono Visual Studio con gli strumenti C++, CMake e Inno Setup 6 o 7). Per i workspace remoti su Linux, compilare prima il server con `script/bundle-linux`, per esempio in WSL, e passarlo con `-LinuxRemoteServer`.
-- Linux: `script/bundle-linux` crea `target/release/specweave-linux-x86_64.tar.gz`; `script/install-linux` compila e installa in `~/.local`.
+SpecWeave is a fork of [Zed](https://github.com/zed-industries/zed) and merges its updates. The features of SpecWeave live in the `specweave_*` crates, and changes to Zed's code are kept small. "Zed" is a trademark of Zed Industries: SpecWeave is not affiliated with or endorsed by Zed Industries. The original Zed README is in [docs/specweave/README-ZED.md](docs/specweave/README-ZED.md).
 
-Dettagli e limiti nel [TRACKER](docs/specweave/TRACKER.md#pacchetti).
+## License
 
-## Componenti di terzi
+SpecWeave is distributed under **GPL-3.0-or-later**; some crates inherited from Zed are under Apache-2.0 (`LICENSE-GPL`, `LICENSE-APACHE` and the `license` field of each `Cargo.toml`). Code written with SpecWeave does not inherit the editor's license.
 
-| Componente | Licenza | Come arriva |
+### Third-party components
+
+| Component | License | How it arrives |
 |---|---|---|
-| [Zed](https://github.com/zed-industries/zed) | GPL-3.0-or-later, Apache-2.0 per alcuni crate | Base del codice |
-| Crate Rust usati | Varie (MIT, Apache-2.0, BSD…) | Elenco generato con `script/generate-licenses`, controllato da `script/check-licenses` |
-| [PDFium](https://pdfium.googlesource.com/pdfium/) (binari di [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)) | BSD-3-Clause e Apache-2.0 | Nel pacchetto, con le licenze in `licenses/pdfium` |
-| [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | Scaricato dall'utente con `docs: download models` |
-| Qwen3-Reranker-0.6B, Qwen3-Embedding-0.6B | Apache-2.0 | Scaricati dall'utente con `docs: download models` |
+| [Zed](https://github.com/zed-industries/zed) | GPL-3.0-or-later, Apache-2.0 for some crates | Code base |
+| Rust crates | Various (MIT, Apache-2.0, BSD…) | Listed by `script/generate-licenses`, checked by `script/check-licenses` |
+| [PDFium](https://pdfium.googlesource.com/pdfium/) ([bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)) | BSD-3-Clause, Apache-2.0 | In the package, with its licenses in `licenses/pdfium` |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | Downloaded by the user with `docs: download models` |
+| Qwen3-Reranker-0.6B, Qwen3-Embedding-0.6B | Apache-2.0 | Downloaded by the user with `docs: download models` |
 
-Il README originale di Zed è in [docs/specweave/README-ZED.md](docs/specweave/README-ZED.md).
+## Contributing
+
+Issues and pull requests are welcome, in English or Italian: see [CONTRIBUTING](CONTRIBUTING.md), the [Code of Conduct](CODE_OF_CONDUCT.md) and, for vulnerabilities, the [security policy](SECURITY.md). The design and the decisions of the project are in [docs/specweave](docs/specweave/TRACKER.md).
