@@ -212,7 +212,7 @@ impl DocsPanel {
             return lines
                 .child(Label::new("No documentation library is configured.").color(Color::Muted))
                 .child(
-                    Button::new("choose-library", "Choose the torven-docs folder…").on_click(
+                    Button::new("choose-library", "Choose the documentation library…").on_click(
                         |_, window, cx| window.dispatch_action(SetLibrary.boxed_clone(), cx),
                     ),
                 );
@@ -222,7 +222,8 @@ impl DocsPanel {
         let mut summary = format!("{} documents, {} pages", status.documents, status.pages);
         if let Some(mirror) = store.mirror() {
             summary.push_str(&format!(
-                " · Torven {} ({})",
+                " · {} {} ({})",
+                mirror.project,
                 mirror.short_commit(),
                 mirror.date.get(..10).unwrap_or(&mirror.date)
             ));
@@ -438,9 +439,13 @@ impl DocsPanel {
                         .justify_between()
                         .gap_1()
                         .child(
-                            Label::new(format!("{} · rev. {}", hit.title, hit.revision))
-                                .size(LabelSize::Small)
-                                .truncate(),
+                            Label::new(match hit.kind {
+                                // A mirrored document's revision already names its project.
+                                SourceKind::Markdown => format!("{} · {}", hit.title, hit.revision),
+                                SourceKind::Pdf => format!("{} · rev. {}", hit.title, hit.revision),
+                            })
+                            .size(LabelSize::Small)
+                            .truncate(),
                         )
                         .child(
                             IconButton::new(("copy-citation", index), IconName::Copy)

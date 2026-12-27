@@ -483,7 +483,7 @@ impl Render for WelcomePage {
                             .child(Vector::square(VectorName::ZedLogo, rems_from_px(45_f32)))
                             .child(
                                 v_flex().child(Headline::new(welcome_label)).child(
-                                    Label::new("The development environment for Torven")
+                                    Label::new("Code, documentation and AI agents in one window")
                                         .size(LabelSize::Small)
                                         .color(Color::Muted)
                                         .italic(),

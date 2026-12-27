@@ -831,8 +831,10 @@ pub(crate) fn section_number(title: &str) -> Option<&str> {
     ((first_is_number || (first_is_letter && has_more_parts)) && rest_are_numbers).then_some(number)
 }
 
-/// A citation in the format of Torven's GOVERNANCE, for example
-/// `` `intel-sdm-vol3a` rev. 093 §12.11.1 (p. 400) ``.
+/// A citation: for a PDF the catalog id, revision, section and page, for example
+/// `` `intel-sdm-vol3a` rev. 093 §12.11.1 (p. 400) ``; for a mirrored document its path, section
+/// and the project and commit it was copied from, for example
+/// `` `docs/adr/ADR-9101.md` §Decisione (torven b751f91) ``.
 pub fn citation(
     kind: SourceKind,
     key: &str,
@@ -846,8 +848,8 @@ pub fn citation(
             None => format!("`{key}` rev. {revision} (p. {page})"),
         },
         SourceKind::Markdown => match section {
-            Some(section) => format!("`{key}` §{section} (torven {revision})"),
-            None => format!("`{key}` (torven {revision})"),
+            Some(section) => format!("`{key}` §{section} ({revision})"),
+            None => format!("`{key}` ({revision})"),
         },
     }
 }
@@ -896,7 +898,7 @@ mod tests {
             citation(
                 SourceKind::Markdown,
                 "docs/adr/ADR-9101.md",
-                "b751f91",
+                "torven b751f91",
                 Some("Decisione"),
                 2
             ),

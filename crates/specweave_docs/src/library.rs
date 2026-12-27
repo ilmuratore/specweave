@@ -11,13 +11,13 @@ use sha2::{Digest as _, Sha256};
 
 const CATALOG_FILE: &str = "catalog.json";
 const CATALOG_SCHEMA: u32 = 1;
-const MIRROR_DIR: &str = "torven";
 const MIRROR_SOURCE_FILE: &str = "SOURCE.json";
 const MIRROR_DOCS_DIR: &str = "docs";
 const LFS_POINTER_PREFIX: &[u8] = b"version https://git-lfs.github.com/spec/v1";
 const LFS_POINTER_MAX_BYTES: u64 = 1024;
 
-/// A local clone of `torven-docs`: the PDF catalog and the mirror of Torven's documentation.
+/// A documentation library: the PDF catalog and, if present, the mirror of a project's
+/// documentation.
 #[derive(Debug)]
 pub struct Library {
     root: PathBuf,
@@ -25,11 +25,20 @@ pub struct Library {
     mirror: Option<Mirror>,
 }
 
-/// The commit of the Torven repository that the documentation mirror was copied from.
+/// The mirror of a project's documentation: a folder of the library with a `SOURCE.json`, naming
+/// the repository and the commit it was copied from, and the documents under `docs/`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Mirror {
     pub commit: String,
     pub date: String,
+    /// The repository, as `owner/name`.
+    #[serde(default)]
+    pub repository: Option<String>,
+    /// The name of the project: the last part of the repository, or else the folder name.
+    #[serde(skip)]
+    pub project: String,
+    #[serde(skip)]
+    directory: PathBuf,
 }
 
 impl Mirror {
@@ -162,13 +171,13 @@ impl Library {
 
         let mirror = load_mirror(root)?;
         if let Some(mirror) = &mirror {
-            let docs = root.join(MIRROR_DIR).join(MIRROR_DOCS_DIR);
+            let docs = mirror.directory.join(MIRROR_DOCS_DIR);
             let mut markdown = Vec::new();
             collect_markdown(&docs, &mut markdown)?;
             markdown.sort();
             for path in markdown {
                 let relative = path
-                    .strip_prefix(root.join(MIRROR_DIR))
+                    .strip_prefix(&mirror.directory)
                     .context("mirrored file outside the mirror")?;
                 let key = relative
                     .to_str()
@@ -178,12 +187,12 @@ impl Library {
                     title: key.clone(),
                     key,
                     kind: SourceKind::Markdown,
-                    revision: mirror.short_commit().to_string(),
+                    revision: format!("{} {}", mirror.project, mirror.short_commit()),
                     path,
                     expected_sha256: None,
-                    vendor: Some("Torven".to_string()),
+                    vendor: Some(mirror.project.clone()),
                     set: None,
-                    document_kind: Some("torven-doc".to_string()),
+                    document_kind: Some("project-doc".to_string()),
                     relevance: Some("target".to_string()),
                 });
             }
@@ -283,15 +292,47 @@ fn library_path(root: &Path, relative: &str) -> Result<PathBuf> {
     Ok(root.join(relative))
 }
 
+/// The mirror of the library: the one folder at its top with a `SOURCE.json`.
 fn load_mirror(root: &Path) -> Result<Option<Mirror>> {
-    let path = root.join(MIRROR_DIR).join(MIRROR_SOURCE_FILE);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root).with_context(|| format!("reading {}", root.display()))? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() && entry.path().join(MIRROR_SOURCE_FILE).is_file() {
+            found.push(entry.path());
+        }
+    }
+    found.sort();
+    let directory = match found.as_slice() {
+        [] => return Ok(None),
+        [directory] => directory.clone(),
+        _ => bail!(
+            "{} has more than one documentation mirror: {}",
+            root.display(),
+            found
+                .iter()
+                .filter_map(|path| path.file_name())
+                .map(|name| name.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     };
-    let mirror =
+    let path = directory.join(MIRROR_SOURCE_FILE);
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let mut mirror: Mirror =
         serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    let folder = directory
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    mirror.project = mirror
+        .repository
+        .as_deref()
+        .and_then(|repository| repository.rsplit('/').next())
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .unwrap_or(folder);
+    mirror.directory = directory;
     Ok(Some(mirror))
 }
 

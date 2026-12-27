@@ -1,6 +1,6 @@
-//! The documentation engine of SpecWeave: reads a `torven-docs` library (the PDF catalog and
-//! the mirror of Torven's documentation), indexes it in SQLite with FTS5 and answers searches
-//! with citations in the format of Torven's GOVERNANCE.
+//! The documentation engine of SpecWeave: reads a documentation library (the PDF catalog and,
+//! if present, the mirror of a project's documentation), indexes it in SQLite with FTS5 and
+//! answers searches with citations.
 
 mod index;
 mod library;

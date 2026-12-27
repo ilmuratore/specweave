@@ -357,7 +357,7 @@ impl Render for Onboarding {
                                             )
                                             .child(
                                                 Label::new(
-                                                    "The development environment for Torven",
+                                                    "Code, documentation and AI agents in one window",
                                                 )
                                                 .color(Color::Muted)
                                                 .size(LabelSize::Small)

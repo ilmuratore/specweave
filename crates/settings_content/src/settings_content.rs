@@ -1566,7 +1566,7 @@ pub struct SpecWeaveSettingsContent {
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct SpecWeaveDocsSettingsContent {
-    /// The local clone of torven-docs to index and search.
+    /// The folder of the documentation library to index and search.
     ///
     /// Default: null
     pub library: Option<String>,
