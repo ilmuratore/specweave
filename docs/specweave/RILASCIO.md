@@ -1,6 +1,6 @@
 # Rilascio pubblico di SpecWeave
 
-Stato: **approvato** il 2026-12-26 (D-A.1–D-B.4, SW-D30); lotto A realizzato, lotto B da fare.
+Stato: **approvato** il 2026-12-26 (D-A.1–D-B.4, SW-D30); lotto A realizzato; lotto B in corso.
 
 Oggi SpecWeave è pronto per l'uso del maintainer (provato su Windows). Per pubblicarlo come prodotto che altri scaricano e installano servono due lotti: prima quello che non si può sbagliare (A), poi il rilascio vero (B). Nessuno dei due dipende da K5-MP o da K7.
 
@@ -38,6 +38,12 @@ Oggi SpecWeave è pronto per l'uso del maintainer (provato su Windows). Per pubb
 3. **Guida d'uso** nel repository di SpecWeave (`docs/guida/`), in italiano e in inglese: installazione, biblioteca (formato di `catalog.json`, specchio, skills), modelli, agenti e file di progetto. Correzione rispetto al piano precedente: la guida di un prodotto pubblico non può stare in `torven-docs`, che è privato.
 4. **Linux:** pacchetto con `script/bundle-linux`, provato su un desktop Linux.
 5. **Firma dell'installer:** facoltativa, richiede un certificato a pagamento; senza, Windows mostra «editore sconosciuto».
+
+### Lotto B, avanzamento
+
+- **Installer Windows:** `script/bundle-windows.ps1` provato il 2026-12-27 (circa 16 minuti la prima volta); installazione da zero, prima apertura, biblioteca, modelli, ricerca e PDF, agenti e disinstallazione tutti a posto. L'installer è ora in inglese, italiano, tedesco, francese e spagnolo, con i messaggi ufficiali di Inno Setup e i nostri in `crates/zed/resources/windows/messages/` (al posto del cinese ereditato da Zed, i cui file davano avvisi con Inno Setup 7). Inno Setup 7 è gratuito per uso non commerciale; per uso commerciale servirebbe la sua licenza o la versione 6.
+- **Guida:** `docs/guida/it.md` e `docs/guida/en.md`.
+- **Da fare:** aggiornamento automatico dalle release GitHub; Linux (pacchetto e server remoto per i progetti via SSH e WSL).
 
 ## Decisioni da approvare
 

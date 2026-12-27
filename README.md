@@ -36,7 +36,7 @@ Le regole per usare la biblioteca sono nel prompt `library` del server MCP (coma
 
 Per usarlo: comando `docs: set library` (o impostazione `specweave.docs.library`) con la cartella della biblioteca; la prima indicizzazione richiede qualche minuto, poi è incrementale.
 
-Il piano completo e le decisioni sono in [ARCHITETTURA](docs/specweave/ARCHITETTURA.md) e [TRACKER](docs/specweave/TRACKER.md).
+Guida d'uso: [italiano](docs/guida/it.md), [English](docs/guida/en.md). Il piano completo e le decisioni sono in [ARCHITETTURA](docs/specweave/ARCHITETTURA.md) e [TRACKER](docs/specweave/TRACKER.md).
 
 ## Compilare ed eseguire
 
