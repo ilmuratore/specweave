@@ -40,7 +40,10 @@ ArchitecturesInstallIn64BitMode=x64compatible
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl,{#ResourcesDir}\messages\en.isl"; LicenseFile: "{#ResourcesDir}\license.txt"
-Name: "simplifiedChinese"; MessagesFile: "{#ResourcesDir}\messages\Default.zh-cn.isl,{#ResourcesDir}\messages\zh-cn.isl"; LicenseFile: "{#ResourcesDir}\license.txt"
+Name: "italian"; MessagesFile: "compiler:Languages\Italian.isl,{#ResourcesDir}\messages\it.isl"; LicenseFile: "{#ResourcesDir}\license.txt"
+Name: "german"; MessagesFile: "compiler:Languages\German.isl,{#ResourcesDir}\messages\de.isl"; LicenseFile: "{#ResourcesDir}\license.txt"
+Name: "french"; MessagesFile: "compiler:Languages\French.isl,{#ResourcesDir}\messages\fr.isl"; LicenseFile: "{#ResourcesDir}\license.txt"
+Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl,{#ResourcesDir}\messages\es.isl"; LicenseFile: "{#ResourcesDir}\license.txt"
 
 [UninstallDelete]
 ; Delete logs
