@@ -55,7 +55,7 @@ flowchart LR
 ## Avvio rapido
 
 1. **Installa** — scarica `SpecWeave-x86_64.exe` dall'[ultima release](https://github.com/ilmuratore/specweave/releases/latest) e avvialo. L'installer non è firmato: se Windows mostra «editore sconosciuto», scegli *Ulteriori informazioni → Esegui comunque*.
-2. **Scegli la biblioteca** — apri il pannello Docs e indica la cartella con `catalog.json` e i PDF ([formato](docs/guida/it.md#2-la-biblioteca)). L'indicizzazione parte da sola.
+2. **Scegli la biblioteca** — apri il pannello Docs e indica la cartella con `catalog.json` e i PDF ([formato](docs/guida/it.md#4-la-biblioteca)). L'indicizzazione parte da sola.
 3. **Aggiungi i modelli locali** (facoltativo) — lancia `docs: download models` (circa 1,3 GB) per la ricerca per significato e il riordino.
 4. **Chiedi a un agente** — apri Claude Agent o Codex, accedi e fai la tua domanda: le risposte citano la biblioteca.
 
