@@ -1,6 +1,7 @@
 use anyhow::{Context as _, Result};
-use client::{Client, CloudUrlExt as _};
+use client::Client;
 use db::kvp::KeyValueStore;
+use github_releases::GithubRelease;
 use gpui::{
     App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, EventEmitter, Global,
     Task, TaskExt, Window, actions,
@@ -103,16 +104,6 @@ actions!(
         ViewReleaseNotes,
     ]
 );
-
-#[derive(Serialize, Debug)]
-pub struct AssetQuery<'a> {
-    asset: &'a str,
-    os: &'a str,
-    arch: &'a str,
-    metrics_id: Option<&'a str>,
-    system_id: Option<&'a str>,
-    is_staff: Option<bool>,
-}
 
 #[derive(Clone, Debug)]
 pub enum AutoUpdateStatus {
@@ -342,20 +333,49 @@ pub fn release_notes_url(cx: &mut App) -> Option<String> {
     let url = match release_channel {
         ReleaseChannel::Stable | ReleaseChannel::Preview => {
             let auto_updater = AutoUpdater::get(cx)?;
-            let auto_updater = auto_updater.read(cx);
-            let mut current_version = auto_updater.current_version.clone();
+            let mut current_version = auto_updater.read(cx).current_version.clone();
             current_version.pre = semver::Prerelease::EMPTY;
             current_version.build = semver::BuildMetadata::EMPTY;
-            let release_channel = release_channel.dev_name();
-            let path = format!("/releases/{release_channel}/{current_version}");
-            auto_updater.client.http_client().build_url(&path)
+            format!("https://github.com/{RELEASES_REPOSITORY}/releases/tag/v{current_version}")
         }
-        ReleaseChannel::Nightly => {
-            "https://github.com/zed-industries/zed/commits/nightly/".to_string()
+        ReleaseChannel::Nightly | ReleaseChannel::Dev => {
+            format!("https://github.com/{RELEASES_REPOSITORY}/commits/main/")
         }
-        ReleaseChannel::Dev => "https://github.com/zed-industries/zed/commits/main/".to_string(),
     };
     Some(url)
+}
+
+/// The GitHub repository whose releases SpecWeave updates from.
+const RELEASES_REPOSITORY: &str = "ilmuratore/specweave";
+
+/// The name of the release file with the package for `os` and `arch`, as the bundle scripts
+/// name it.
+fn release_asset_name(os: &str, arch: &str) -> Option<String> {
+    match os {
+        "windows" => Some(format!("SpecWeave-{arch}.exe")),
+        "linux" => Some(format!("specweave-linux-{arch}.tar.gz")),
+        _ => None,
+    }
+}
+
+/// The version of a release (its tag, without a leading `v`) and the download of the package for
+/// `os` and `arch`.
+fn release_asset(release: GithubRelease, os: &str, arch: &str) -> Result<ReleaseAsset> {
+    let name = release_asset_name(os, arch)
+        .with_context(|| format!("SpecWeave publishes no package for {os}"))?;
+    let asset = release
+        .assets
+        .into_iter()
+        .find(|asset| asset.name == name)
+        .with_context(|| format!("release {} has no {name}", release.tag_name))?;
+    Ok(ReleaseAsset {
+        version: release
+            .tag_name
+            .strip_prefix('v')
+            .unwrap_or(&release.tag_name)
+            .to_string(),
+        url: asset.browser_download_url,
+    })
 }
 
 pub fn view_release_notes(_: &ViewReleaseNotes, cx: &mut App) -> Option<()> {
@@ -620,67 +640,25 @@ impl AutoUpdater {
         Ok(None)
     }
 
+    /// The newest stable release of SpecWeave published on GitHub, with the download of the
+    /// package for `os` and `arch`. Only the stable channel has releases.
     async fn get_release_asset(
         this: &Entity<Self>,
         release_channel: ReleaseChannel,
-        version: Option<Version>,
-        asset: &str,
         os: &str,
         arch: &str,
         cx: &mut AsyncApp,
     ) -> Result<ReleaseAsset> {
-        let client = this.read_with(cx, |this, _| this.client.clone());
-
-        let (system_id, metrics_id, is_staff) = if client.telemetry().metrics_enabled() {
-            (
-                client.telemetry().system_id(),
-                client.telemetry().metrics_id(),
-                client.telemetry().is_staff(),
-            )
-        } else {
-            (None, None, None)
-        };
-
-        let version = if let Some(mut version) = version {
-            version.pre = semver::Prerelease::EMPTY;
-            version.build = semver::BuildMetadata::EMPTY;
-            version.to_string()
-        } else {
-            "latest".to_string()
-        };
-        let http_client = client.http_client();
-
-        let path = format!("/releases/{}/{}/asset", release_channel.dev_name(), version,);
-        let url = http_client.build_cloud_url_with_query(
-            &path,
-            AssetQuery {
-                os,
-                arch,
-                asset,
-                metrics_id: metrics_id.as_deref(),
-                system_id: system_id.as_deref(),
-                is_staff,
-            },
-        )?;
-
-        let mut response = http_client
-            .get(url.as_str(), Default::default(), true)
-            .await?;
-        let mut body = Vec::new();
-        response.body_mut().read_to_end(&mut body).await?;
-
         anyhow::ensure!(
-            response.status().is_success(),
-            "failed to fetch release: {:?}",
-            String::from_utf8_lossy(&body),
+            release_channel == ReleaseChannel::Stable,
+            "SpecWeave publishes updates only for the stable channel"
         );
-
-        serde_json::from_slice(body.as_slice()).with_context(|| {
-            format!(
-                "error deserializing release {:?}",
-                String::from_utf8_lossy(&body),
-            )
-        })
+        let http_client: Arc<dyn HttpClient> =
+            this.read_with(cx, |this, _| this.client.http_client());
+        let release =
+            github_releases::latest_github_release(RELEASES_REPOSITORY, true, false, http_client)
+                .await?;
+        release_asset(release, os, arch)
     }
 
     async fn update(this: Entity<Self>, cx: &mut AsyncApp) -> Result<()> {
@@ -703,8 +681,7 @@ impl AutoUpdater {
         });
 
         let fetched_release_data =
-            Self::get_release_asset(&this, release_channel, None, "specweave", OS, ARCH, cx)
-                .await?;
+            Self::get_release_asset(&this, release_channel, OS, ARCH, cx).await?;
         let fetched_version = fetched_release_data.clone().version;
         let app_commit_sha = Ok(cx.update(|cx| AppCommitSha::try_global(cx).map(|sha| sha.full())));
         let newer_version = Self::check_if_fetched_version_is_newer(
@@ -1252,6 +1229,45 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn releases_come_from_the_package_of_the_platform() {
+        let asset = |name: &str| github_releases::GithubReleaseAsset {
+            name: name.to_string(),
+            browser_download_url: format!("https://example.com/{name}"),
+            digest: None,
+        };
+        let release = || GithubRelease {
+            tag_name: "v1.37.0".to_string(),
+            pre_release: false,
+            assets: vec![
+                asset("SpecWeave-x86_64.exe"),
+                asset("specweave-linux-x86_64.tar.gz"),
+            ],
+            tarball_url: String::new(),
+            zipball_url: String::new(),
+        };
+
+        let windows = release_asset(release(), "windows", "x86_64").expect("windows package");
+        assert_eq!(windows.version, "1.37.0");
+        assert_eq!(windows.url, "https://example.com/SpecWeave-x86_64.exe");
+        let linux = release_asset(release(), "linux", "x86_64").expect("linux package");
+        assert_eq!(
+            linux.url,
+            "https://example.com/specweave-linux-x86_64.tar.gz"
+        );
+
+        let missing = release_asset(release(), "windows", "aarch64").expect_err("no arm package");
+        assert_eq!(
+            missing.to_string(),
+            "release v1.37.0 has no SpecWeave-aarch64.exe"
+        );
+        let unsupported = release_asset(release(), "macos", "aarch64").expect_err("no macOS");
+        assert_eq!(
+            unsupported.to_string(),
+            "SpecWeave publishes no package for macos"
+        );
+    }
 
     #[gpui::test]
     fn test_auto_update_defaults_to_false(cx: &mut TestAppContext) {
