@@ -21,8 +21,8 @@ SpecWeave è un fork di [Zed](https://github.com/zed-industries/zed), importato 
 Passi 1 e 1b (questa base):
 
 - nome dell'applicazione, eseguibile `specweave`, identificatori, icone e cartelle di dati e configurazione propri, così SpecWeave non tocca un'eventuale installazione di Zed;
-- servizi di Zed disattivati nelle impostazioni predefinite: telemetria, aggiornamento automatico, pulsante di accesso, pannello di collaborazione, previsioni di modifica ospitate;
-- aggiornamenti di Zed bloccati: SpecWeave non scarica mai versioni di Zed;
+- servizi di Zed disattivati nelle impostazioni predefinite: telemetria, pulsante di accesso, pannello di collaborazione, previsioni di modifica ospitate;
+- aggiornamenti dalle release GitHub di SpecWeave, mai da Zed;
 - pacchetti per Windows e Linux; il server per i workspace remoti (SSH, WSL) è incluso nel pacchetto e non viene scaricato da zed.dev.
 
 Passi 2 e 2b (motore documenti):

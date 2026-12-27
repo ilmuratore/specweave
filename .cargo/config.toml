@@ -22,6 +22,3 @@ rustflags = ["-C", "link-arg=-fuse-ld=lld"]
 
 [env]
 MACOSX_DEPLOYMENT_TARGET = "12.0"
-# SpecWeave has no release channel of its own yet: this turns off Zed's update
-# checks, which would otherwise download Zed releases from zed.dev.
-ZED_UPDATE_EXPLANATION = "SpecWeave has no update channel yet. Install new versions from https://github.com/ilmuratore/specweave."

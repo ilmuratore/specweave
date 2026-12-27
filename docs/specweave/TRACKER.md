@@ -5,7 +5,7 @@
 | Campo | Valore |
 |---|---|
 | Base Zed | `7fc0876349576444bde0d3f09c4a342e5f3832b8` (2026-12-23) |
-| Passo attivo | Rilascio pubblico ([progetto](RILASCIO.md)): lotto A fatto, lotto B (installer, aggiornamenti, guida, Linux) da fare |
+| Passo attivo | Rilascio pubblico ([progetto](RILASCIO.md)): lotti A, B e C fatti (Linux rimandato alla versione successiva); restano i passi del maintainer: repository pubblico e release 0.1.0 |
 | Vecchio SpecWeave | ramo `legacy-codex` eliminato il 2026-12-26 (SW-D21); era all'ultimo commit `5214cab3094f54f6430c8cf375c03999ba9f9be3` |
 
 ## Passi
@@ -127,6 +127,7 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | SW-D06 | 2026-12-23 | Server remoto incluso nel pacchetto e caricato sull'host, con nome e cartella propri; nessun download da zed.dev |
 | SW-D07 | 2026-12-23 | Aggiornamento automatico rinominato e bloccato con `ZED_UPDATE_EXPLANATION` fino a un canale di release di SpecWeave |
 | SW-D08 | 2026-12-23 | Icona provvisoria: S con due fili di trama, colori diversi per canale, generata da un unico SVG |
+| SW-D31 | 2026-12-27 | Lotto C (pubblicazione) approvato e realizzato: file della comunità e workflow di Zed tolti, `AGENTS.md` di Zed tolti, CONTRIBUTING, codice di condotta e SECURITY per SpecWeave; versione propria dalla 0.1.0; prima release solo Windows; aggiornamenti accesi (tolto il blocco `ZED_UPDATE_EXPLANATION`) |
 | SW-D30 | 2026-12-26 | Rilascio pubblico approvato (RILASCIO.md): repository pubblicato con la sua storia; lotto A (licenze, testi e specchio generici) e lotto B (installer, aggiornamenti dalle release GitHub, guida nel repository di SpecWeave, Linux; firma facoltativa) |
 | SW-D29 | 2026-12-26 | Versione chiusa dopo la traduzione; traduzione dell'interfaccia rimandata: Zed non ha un sistema di traduzione e tradurre i suoi testi andrebbe contro SW-D17 |
 | SW-D28 | 2026-12-26 | Traduzione accanto all'originale (D-T.1–D-T.4): la fa l'agente scelto, con l'originale 1:1 accanto; regola nel prompt della biblioteca e pulsante «Translate» nel lettore, in inglese, tedesco, francese, spagnolo e italiano |
@@ -158,8 +159,9 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | Allineamento della documentazione ufficiale di Torven e delle skills | Da fare | Dopo K5-MP |
 | Traduzione dell'interfaccia delle parti di SpecWeave (biblioteca, agenti, notifiche) | Rimandata (SW-D29) | Su richiesta; il resto di Zed solo se Zed introduce un sistema di traduzione |
 | Valutazione della ricerca (3d) | Archiviata (SW-D26) | Solo se si vuole cambiare la ricerca |
-| Guida d'uso nel repository di SpecWeave, italiano e inglese (non in `torven-docs`, che è privato) | Lotto B del rilascio | Prima della release |
-| Installer, aggiornamento automatico dalle release di GitHub, Linux, firma facoltativa | Lotto B del rilascio | Prima della release |
+| Guida d'uso nel repository di SpecWeave, italiano e inglese | Fatta (`docs/guida`) | — |
+| Linux (pacchetto, prova su desktop, server remoto per SSH e WSL) | Rimandato (D-C.6) | Versione successiva |
+| Aggiornamenti da Zed (8 commit al 2026-12-27, fra cui ACP 5.10) | Da fare | Primo lotto della versione successiva |
 | Controllo che il repository non contenga informazioni riservate | Fatto (lotto A): nessun segreto | — |
 | Specchio dei documenti di Torven nella biblioteca (`sync_torven.py`); il codice dello specchio è già generico (lotto A) | Da riallineare quando cambiano i documenti | Da togliere dopo K7, quando i documenti passano in `torven-docs` |
 | `torven-refs` (codice di riferimento) e skill `torven-driver-cleanroom` | Da fare | Con i driver |
