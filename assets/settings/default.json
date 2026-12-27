@@ -1796,7 +1796,7 @@
   // Automatically update Zed. This setting may be ignored on Linux if
   // installed through a package manager.
   // SpecWeave: updates come from the repository, not from Zed's servers.
-  "auto_update": false,
+  "auto_update": true,
   // How to render LSP `textDocument/documentColor` colors in the editor.
   //
   // Possible values:

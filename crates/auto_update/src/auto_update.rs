@@ -1211,15 +1211,13 @@ pub async fn finalize_auto_update_on_quit() {
 mod tests {
     use client::Client;
     use clock::FakeSystemClock;
-    use gpui::{TestAppContext, UpdateGlobal as _};
+    use gpui::TestAppContext;
     use http_client::{FakeHttpClient, Response};
+    use parking_lot::Mutex;
     use settings::default_settings;
     use std::{
         rc::Rc,
-        sync::{
-            Arc,
-            atomic::{self, AtomicUsize},
-        },
+        sync::Arc,
     };
     use tempfile::tempdir;
 
@@ -1270,7 +1268,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_auto_update_defaults_to_false(cx: &mut TestAppContext) {
+    fn test_auto_update_defaults_to_true(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let mut store = SettingsStore::new(cx, &settings::default_settings());
             store
@@ -1280,37 +1278,31 @@ mod tests {
                 .set_user_settings("{}", cx)
                 .expect("Unable to set user settings");
             cx.set_global(store);
-            assert!(!AutoUpdateSetting::get_global(cx).0);
+            assert!(AutoUpdateSetting::get_global(cx).0);
         });
     }
 
-    // SpecWeave blocks Zed's update checks with ZED_UPDATE_EXPLANATION: even with
-    // auto_update enabled and a newer release on the server, no request may reach
-    // the release server, which would offer a Zed release.
+    // Updates come from the GitHub releases of SpecWeave: the check asks the GitHub API for the
+    // releases of the repository, never Zed's release server.
     #[gpui::test]
-    async fn test_auto_update_never_checks_for_releases(cx: &mut TestAppContext) {
+    async fn test_updates_come_from_the_github_releases_of_specweave(cx: &mut TestAppContext) {
         cx.background_executor.allow_parking();
-        zlog::init_test();
-        let release_requests = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(Mutex::new(Vec::new()));
 
         cx.update(|cx| {
             settings::init(cx);
-            SettingsStore::update_global(cx, |store, cx| {
-                store
-                    .set_user_settings(r#"{"auto_update": true}"#, cx)
-                    .expect("Unable to set user settings");
-            });
-            release_channel::init_test(semver::Version::new(0, 100, 0), ReleaseChannel::Stable, cx);
-
-            let release_requests = Arc::clone(&release_requests);
+            release_channel::init_test(semver::Version::new(0, 1, 0), ReleaseChannel::Stable, cx);
+            let requests = Arc::clone(&requests);
             let fake_client_http = FakeHttpClient::create(move |req| {
-                if req.uri().path().starts_with("/releases") {
-                    release_requests.fetch_add(1, atomic::Ordering::SeqCst);
-                }
+                requests.lock().push(req.uri().to_string());
                 async move {
                     Ok(Response::builder()
                         .status(200)
-                        .body(r#"{"version":"0.100.1","url":"https://test.example/new"}"#.into())
+                        .body(
+                            r#"[{"tag_name":"v0.2.0","prerelease":false,"tarball_url":"","zipball_url":"",
+                                "assets":[{"name":"SpecWeave-x86_64.exe","browser_download_url":"https://test.example/SpecWeave-x86_64.exe"}]}]"#
+                                .into(),
+                        )
                         .unwrap())
                 }
             });
@@ -1318,14 +1310,37 @@ mod tests {
             crate::init(client, cx);
         });
 
-        cx.background_executor.advance_clock(POLL_INTERVAL * 2);
-        cx.run_until_parked();
-
         let auto_updater = cx.update(|cx| AutoUpdater::get(cx).expect("auto updater should exist"));
-        auto_updater.read_with(cx, |updater, _| {
-            assert_eq!(updater.status(), AutoUpdateStatus::Idle);
-        });
-        assert_eq!(release_requests.load(atomic::Ordering::SeqCst), 0);
+        let mut async_cx = cx.to_async();
+        let release = AutoUpdater::get_release_asset(
+            &auto_updater,
+            ReleaseChannel::Stable,
+            "windows",
+            "x86_64",
+            &mut async_cx,
+        )
+        .await
+        .expect("release");
+        assert_eq!(release.version, "0.2.0");
+        assert_eq!(release.url, "https://test.example/SpecWeave-x86_64.exe");
+        assert_eq!(
+            requests.lock().as_slice(),
+            ["https://api.github.com/repos/ilmuratore/specweave/releases"]
+        );
+
+        let nightly = AutoUpdater::get_release_asset(
+            &auto_updater,
+            ReleaseChannel::Nightly,
+            "windows",
+            "x86_64",
+            &mut async_cx,
+        )
+        .await
+        .expect_err("no nightly releases");
+        assert_eq!(
+            nightly.to_string(),
+            "SpecWeave publishes updates only for the stable channel"
+        );
     }
 
     #[gpui::test]

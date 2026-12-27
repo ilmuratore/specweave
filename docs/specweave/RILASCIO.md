@@ -64,3 +64,54 @@ Oggi SpecWeave è pronto per l'uso del maintainer (provato su Windows). Per pubb
 | D-B.2 | Aggiornamenti | Dalle release GitHub di SpecWeave, attivi dopo la prima release |
 | D-B.3 | Guida | Nel repository di SpecWeave, italiano e inglese |
 | D-B.4 | Linux e firma | Linux provato prima della release; firma facoltativa |
+
+## Lotto C — pubblicazione
+
+Stato: **approvato** il 2026-12-27 (D-C.1–D-C.7, SW-D31) e realizzato.
+
+Il repository contiene ancora file pensati per la comunità e l'organizzazione di Zed, che in un repository pubblico di SpecWeave sarebbero sbagliati o fuorvianti. Il lotto è quasi tutto testo e cancellazioni.
+
+### Inventario (2026-12-27)
+
+| File | Cosa fa oggi | Proposta |
+|---|---|---|
+| `.github/FUNDING.yml` | Pulsante «Sponsor» verso `zed-industries` | Tolto |
+| `.github/CODEOWNERS` | Revisori obbligatori `@zed-industries/…` | Tolto |
+| `.github/DISCUSSION_TEMPLATE/`, `.github/ISSUE_TEMPLATE/` | Modelli di Zed (staff, triage, crash di Zed) | Un modello di segnalazione di problema per SpecWeave (versione, sistema, passi, log) e `config.yml` senza i collegamenti di Zed; discussioni senza modello |
+| `.github/pull_request_template.md` | Regole delle PR di Zed | Modello breve: riepilogo, prove |
+| `.github/renovate.json`, `.github/actionlint.yml`, `.github/zizmor.yml` | Aggiornamento automatico delle dipendenze e controlli dei workflow di Zed | Tolti |
+| `.github/workflows/` (48 workflow) | Automazioni, release e deploy di Zed: partiti 316 volte qui, tutti «skipped» perché girano solo nel repository di Zed | Tolti; un workflow di SpecWeave (build e test a ogni PR) si valuta dopo la pubblicazione, quando i minuti di GitHub Actions sono gratuiti |
+| `AGENTS.md`, `docs/AGENTS.md` | Istruzioni di Zed per gli agenti; quella nella radice contiene una «HARD RULE» che fa aggiungere a ogni agente un avviso in testa al README | Tolti: contrari alla regola di SpecWeave di non avere file per agenti, e la regola del README è di Zed |
+| `CONTRIBUTING.md` | Come contribuire a Zed (staff, CLA, discussioni di Zed) | Riscritto per SpecWeave, breve, in inglese con rimando all'italiano: prima una issue, una PR per cosa, test, licenza GPL dei contributi |
+| `CODE_OF_CONDUCT.md` | Rimanda a zed.dev | Contributor Covenant 2.1 con contatto tramite GitHub (nessun indirizzo personale) |
+| `SECURITY.md` | Assente | Nuovo: segnalazioni private con «Report a vulnerability» di GitHub (da attivare dopo la pubblicazione) |
+| `assets/settings/default.json` | `"auto_update": false` | `true` dalla prima release pubblica, come previsto da D-B.2 |
+
+Restano di proposito: la documentazione di Zed in `docs/src/` (descrive l'editor, che è quello di Zed) e gli strumenti in `tooling/`, per non complicare gli aggiornamenti da Zed (SW-D17).
+
+### Passi del maintainer, dopo l'unione
+
+1. Decidere la versione della prima release (D-C.5) e, se serve, alzarla in `crates/zed/Cargo.toml`.
+2. Su GitHub: **Settings → General → Change visibility → Public**; poi **Settings → Code security → Private vulnerability reporting → Enable**.
+3. Creare l'installer con `script/bundle-windows.ps1` e la release `v<versione>` con `SpecWeave-x86_64.exe` allegato.
+
+### Decisioni da approvare
+
+| ID | Questione | Proposta |
+|---|---|---|
+| D-C.1 | File della comunità di Zed | Come nella tabella: tolti FUNDING, CODEOWNERS, renovate, actionlint, zizmor e i modelli delle discussioni; modelli di issue e PR, CONTRIBUTING e CODE_OF_CONDUCT riscritti per SpecWeave |
+| D-C.2 | Workflow di Zed | Tolti tutti; CI di SpecWeave valutata dopo la pubblicazione |
+| D-C.3 | `AGENTS.md` di Zed | Tolti entrambi |
+| D-C.4 | Sicurezza | `SECURITY.md` con le segnalazioni private di GitHub |
+| D-C.5 | Versione | Numerazione propria dalla **0.1.0**: SpecWeave è un prodotto nuovo e la 1.36 è quella di Zed. Unico costo: a ogni aggiornamento da Zed la riga della versione in `crates/zed/Cargo.toml` va tenuta nostra. Alternativa: seguire Zed (prima release 1.36.1) |
+| D-C.6 | Linux | Prima release solo per Windows; Linux nella versione successiva, dopo una prova su un desktop Linux |
+| D-C.7 | Aggiornamenti | `auto_update` acceso dalla prima release pubblica |
+
+### Lotto C come realizzato
+
+- Tolti: `FUNDING.yml`, `CODEOWNERS`, `renovate.json`, `actionlint.yml`, `zizmor.yml`, i modelli delle discussioni, i 48 workflow, il modello di crash di Zed, `AGENTS.md` e `docs/AGENTS.md`.
+- Nuovi o riscritti: modello di segnalazione di problema e `config.yml` (collegamento alle segnalazioni private), modello delle PR, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1), `SECURITY.md`.
+- Versione **0.1.0** in `crates/zed/Cargo.toml`; `auto_update` acceso.
+- Trovato durante il lotto: gli aggiornamenti erano ancora bloccati da `ZED_UPDATE_EXPLANATION` in `.cargo/config.toml` (passo 1b, quando sarebbero arrivati da Zed), quindi la modifica della PR #31 non sarebbe mai partita. Tolta la variabile; il test che verificava il blocco è sostituito da uno che verifica che il controllo chieda le release di `ilmuratore/specweave` all'API di GitHub e che i canali non stabili non abbiano release.
+- La versione dell'applicazione arriva agli agenti nel protocollo ACP: con 0.1.0 va provato che Claude Agent e Codex funzionino come prima.
+
