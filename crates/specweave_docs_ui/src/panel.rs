@@ -439,9 +439,13 @@ impl DocsPanel {
                         .justify_between()
                         .gap_1()
                         .child(
-                            Label::new(format!("{} · rev. {}", hit.title, hit.revision))
-                                .size(LabelSize::Small)
-                                .truncate(),
+                            Label::new(match hit.kind {
+                                // A mirrored document's revision already names its project.
+                                SourceKind::Markdown => format!("{} · {}", hit.title, hit.revision),
+                                SourceKind::Pdf => format!("{} · rev. {}", hit.title, hit.revision),
+                            })
+                            .size(LabelSize::Small)
+                            .truncate(),
                         )
                         .child(
                             IconButton::new(("copy-citation", index), IconName::Copy)
