@@ -36,7 +36,8 @@ run() {
     docker run --rm --volume "$PWD/$release:/packages:ro" "$image" sh -c "$install && $checks"
 }
 
-run debian:11 "apt-get update -qq && apt-get install -y -qq /packages/$(basename "$deb") >/dev/null"
+# Debian 11 is not tested: its support ended in August 2026 and its security
+# repository moved to archive.debian.org, so apt-get no longer installs there.
 run debian:12 "apt-get update -qq && apt-get install -y -qq /packages/$(basename "$deb") >/dev/null"
 run ubuntu:20.04 "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /packages/$(basename "$deb") >/dev/null"
 run ubuntu:22.04 "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /packages/$(basename "$deb") >/dev/null"
