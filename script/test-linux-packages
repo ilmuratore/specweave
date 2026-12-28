@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Installs the Linux packages made by script/bundle-linux-packages in a clean
+# container of each supported distribution and checks that they work there:
+# the package installs with its dependencies, no library is missing, and the
+# `specweave` command reports the version. Needs Docker.
+#
+# The window is not opened: that needs a desktop, and is tested by hand.
+
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+release="target/linux-packages/release"
+version="$(script/get-crate-version zed)"
+deb="$release/specweave_${version}-1_amd64.deb"
+rpm="$release/specweave-${version}-1.x86_64.rpm"
+tarball="$release/specweave-linux-x86_64.tar.gz"
+for file in "$deb" "$rpm" "$tarball"; do
+    [[ -f "$file" ]] || { echo "Missing $file: run script/bundle-linux-packages first" >&2; exit 1; }
+done
+
+# Run after the install: the editor and the documentation server must find all
+# their libraries, and the command must report this version.
+checks='
+    set -eu
+    for binary in /opt/specweave/libexec/specweave-editor /opt/specweave/libexec/specweave-docs-mcp; do
+        if ldd "$binary" | grep "not found"; then echo "missing libraries for $binary"; exit 1; fi
+    done
+    # SpecWeave refuses to run as root, as Zed does; containers start as root.
+    ZED_ALLOW_ROOT=true specweave --version | grep -F "SpecWeave '"$version"'"
+    test -f /usr/share/applications/io.github.ilmuratore.SpecWeave.desktop
+'
+
+run() {
+    local image="$1" install="$2"
+    echo "=== $image"
+    docker run --rm --volume "$PWD/$release:/packages:ro" "$image" sh -c "$install && $checks"
+}
+
+run debian:11 "apt-get update -qq && apt-get install -y -qq /packages/$(basename "$deb") >/dev/null"
+run debian:12 "apt-get update -qq && apt-get install -y -qq /packages/$(basename "$deb") >/dev/null"
+run ubuntu:20.04 "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /packages/$(basename "$deb") >/dev/null"
+run ubuntu:22.04 "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /packages/$(basename "$deb") >/dev/null"
+run ubuntu:24.04 "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /packages/$(basename "$deb") >/dev/null"
+run fedora:41 "dnf install -y -q /packages/$(basename "$rpm")"
+run rockylinux:9 "dnf install -y -q /packages/$(basename "$rpm")"
+run opensuse/leap:15.6 "zypper --non-interactive install --allow-unsigned-rpm /packages/$(basename "$rpm") >/dev/null"
+
+# The archive, on a distribution without .deb or .rpm, installed in a home folder.
+echo "=== archlinux (.tar.gz)"
+docker run --rm --volume "$PWD/$release:/packages:ro" --volume "$PWD/script/install.sh:/install.sh:ro" archlinux:latest sh -c "
+    set -eu
+    pacman -Sy --noconfirm --quiet alsa-lib vulkan-icd-loader glib2 >/dev/null
+    SPECWEAVE_BUNDLE_PATH=/packages/$(basename "$tarball") sh /install.sh
+    if ldd \$HOME/.local/specweave.app/libexec/specweave-editor | grep 'not found'; then exit 1; fi
+    ZED_ALLOW_ROOT=true \$HOME/.local/bin/specweave --version | grep -F 'SpecWeave $version'
+"
+
+# The remote server for SSH and WSL hosts is static, so it runs on any of them.
+echo "=== remote server"
+docker run --rm --volume "$PWD/target/linux-packages:/build:ro" debian:12 sh -c "
+    set -eu
+    gunzip -c /build/specweave-remote-server-linux-x86_64.gz > /tmp/remote-server
+    chmod +x /tmp/remote-server
+    /tmp/remote-server version | grep -Fx '$version'
+"
+
+echo "All Linux packages work on every distribution tested."

@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/ilmuratore/specweave/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ilmuratore/specweave?label=release&color=2b8fb3"></a>
   <a href="LICENSE-GPL"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-3d4fc4"></a>
-  <img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows%20x64-1ab0a3">
+  <img alt="Platform: Windows and Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-1ab0a3">
   <a href="https://github.com/zed-industries/zed"><img alt="Built on Zed" src="https://img.shields.io/badge/built%20on-Zed-555"></a>
 </p>
 
@@ -54,7 +54,11 @@ flowchart LR
 
 ## Quick start
 
-1. **Install** — download `SpecWeave-x86_64.exe` from the [latest release](https://github.com/ilmuratore/specweave/releases/latest) and run it. The installer is not signed: if Windows shows "unknown publisher", choose *More info → Run anyway*.
+1. **Install** — from the [latest release](https://github.com/ilmuratore/specweave/releases/latest):
+   - **Windows:** run `SpecWeave-x86_64.exe`. The installer is not signed: if Windows shows "unknown publisher", choose *More info → Run anyway*.
+   - **Debian, Ubuntu:** `sudo apt install ./specweave_<version>-1_amd64.deb`.
+   - **Fedora, RHEL, openSUSE:** `sudo dnf install ./specweave-<version>-1.x86_64.rpm` (or `zypper`).
+   - **Other Linux distributions:** the `.tar.gz` ([how](docs/guida/en.md#linux-x86_64)).
 2. **Choose your library** — open the Docs panel and pick the folder with your `catalog.json` and PDFs ([format](docs/guida/en.md#4-the-library)). Indexing starts by itself.
 3. **Add the local models** (optional) — run `docs: download models` (about 1.3 GB) for search by meaning and the reranker.
 4. **Ask an agent** — open Claude Agent or Codex, sign in, and ask: the answers quote the library.
@@ -70,7 +74,7 @@ cargo run --release
 ```
 
 - **Windows installer:** `script/bundle-windows.ps1` (Visual Studio with C++ tools, CMake, Inno Setup 6 or 7) creates `target\SpecWeave-x86_64.exe`.
-- **Linux package:** `script/bundle-linux` creates `target/release/specweave-linux-x86_64.tar.gz`.
+- **Linux packages:** `script/bundle-linux-packages` builds the `.tar.gz`, `.deb` and `.rpm` in an Ubuntu 20.04 container (Docker), so they run on glibc 2.31 and later; `script/bundle-linux` builds just the `.tar.gz` on the current system.
 - On machines with many cores, limit the parallel compilers (`CARGO_BUILD_JOBS=4`) or enable a page file on Windows: release builds need a lot of memory.
 
 ## Built on Zed

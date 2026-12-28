@@ -27,6 +27,7 @@
 |---|---|---|
 | Windows | `script/bundle-windows.ps1 [-Channel <canale>] [-LinuxRemoteServer <file>]` | `target\SpecWeave-<arch>.exe` (Inno Setup, non firmato) |
 | Linux | `script/bundle-linux` | `target/release/specweave-linux-<arch>.tar.gz` e `target/specweave-remote-server-linux-<arch>.gz` |
+| Linux, pacchetti di rilascio | `script/bundle-linux-packages` (Docker, Ubuntu 20.04, glibc 2.31) e `script/package-linux` | In `target/linux-packages/`: `.tar.gz`, `.deb`, `.rpm` e server remoto; su GitHub con il workflow `release-linux.yml` |
 | Linux, installazione locale | `script/install-linux` | `~/.local/specweave.app`, comando `~/.local/bin/specweave`; rimozione con `script/uninstall.sh` |
 
 Il canale è compilato nell'eseguibile: gli script usano `stable` per default (`-Channel` su Windows, `SPECWEAVE_CHANNEL` su Linux). Il canale `dev` resta per `cargo run`: con una build dev senza debug, i workspace SSH e Docker non trovano il server remoto, perché Zed in quel caso richiede `ZED_BUILD_REMOTE_SERVER`.
@@ -125,6 +126,7 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | SW-D06 | 2026-12-23 | Server remoto incluso nel pacchetto e caricato sull'host, con nome e cartella propri; nessun download da zed.dev |
 | SW-D07 | 2026-12-23 | Aggiornamento automatico rinominato e bloccato con `ZED_UPDATE_EXPLANATION` fino a un canale di release di SpecWeave |
 | SW-D08 | 2026-12-23 | Icona provvisoria: S con due fili di trama, colori diversi per canale, generata da un unico SVG |
+| SW-D34 | 2026-12-28 | Pacchetti Linux: `.tar.gz` (aggiornamento automatico), `.deb` e `.rpm` creati con nfpm 2.49.2 (MIT) dallo stesso archivio, in `/opt/specweave` con il comando `/usr/bin/specweave` che imposta `ZED_UPDATE_EXPLANATION` e quindi spegne l'aggiornamento automatico; compilati in un container Ubuntu 20.04 (glibc 2.31) con LLVM 18 e CMake 3.31; workflow `release-linux.yml` avviato a mano con il tag, che prova i pacchetti (`script/test-linux-packages`) e li allega alla release con il server remoto. Prova del 2026-12-28 con la 0.1.1: `.deb` installato con le dipendenze su Debian 11 e 12, Ubuntu 20.04, 22.04 e 24.04, nessuna libreria mancante, `specweave --version` 0.1.1 e server della documentazione che risponde; `.rpm` installato su Fedora 41, Rocky 9 e openSUSE Leap 15.6 (senza i repository, irraggiungibili dalla rete della prova: le dipendenze dichiarate coprono le librerie mancanti); `.tar.gz` con `script/install.sh` su Arch; server remoto statico. Trovati e corretti: dipendenze GIO e GObject per openSUSE, `install.sh` senza `~/.local`. SpecWeave rifiuta di partire come root, come Zed: le prove usano `ZED_ALLOW_ROOT` |
 | SW-D33 | 2026-12-28 | Aggiornamenti da Zed fino a `653d9b9fb1` (2026-12-25), versione 0.1.1: presi ACP SDK 5.10, SSH `-L` in «Connect New Server», Helix `space-w`, test delle keymap; dei quattro commit della catena di rilascio Windows di Zed (firma Azure, Sentry, Corgi) restano solo i file che SpecWeave non usa, il nostro `bundle-windows.ps1` resta com'è e i workflow restano tolti. Corretto anche `test_settings_store_basic`, rimasto invertito dal passo 1 dopo che il lotto C ha riacceso l'aggiornamento automatico: ora è identico a quello di Zed |
 | SW-D32 | 2026-12-27 | Pubblicazione: repository `ilmuratore/specweave` pubblico, segnalazioni private delle vulnerabilità attive, release `v0.1.0` con `SpecWeave-x86_64.exe` (117 MB); l'API delle release risponde senza autenticazione, quindi l'aggiornamento automatico la trova |
 | SW-D31 | 2026-12-27 | Lotto C (pubblicazione) approvato e realizzato: file della comunità e workflow di Zed tolti, `AGENTS.md` di Zed tolti, CONTRIBUTING, codice di condotta e SECURITY per SpecWeave; versione propria dalla 0.1.0; prima release solo Windows; aggiornamenti accesi (tolto il blocco `ZED_UPDATE_EXPLANATION`) |
@@ -160,7 +162,8 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | Traduzione dell'interfaccia delle parti di SpecWeave (biblioteca, agenti, notifiche) | Rimandata (SW-D29) | Su richiesta; il resto di Zed solo se Zed introduce un sistema di traduzione |
 | Valutazione della ricerca (3d) | Archiviata (SW-D26) | Solo se si vuole cambiare la ricerca |
 | Guida d'uso nel repository di SpecWeave, italiano e inglese | Fatta (`docs/guida`) | — |
-| Linux (pacchetto, prova su desktop, server remoto per SSH e WSL) | In corso: `.tar.gz`, `.deb`, `.rpm` | 0.1.1 |
+| Linux (pacchetto, prova su desktop, server remoto per SSH e WSL) | `.tar.gz`, `.deb`, `.rpm` nella 0.1.1 (SW-D34) | Prova su desktop da fare |
+| Altri pacchetti Linux: AUR (Arch), AppImage, Flatpak | Da valutare | Su richiesta; l'AUR può partire dal `.tar.gz` |
 | Aggiornamenti da Zed (8 commit al 2026-12-27, fra cui ACP 5.10) | Fatti nella 0.1.1 (SW-D33) | — |
 | Controllo che il repository non contenga informazioni riservate | Fatto (lotto A): nessun segreto | — |
 | Specchio dei documenti di Torven nella biblioteca (`sync_torven.py`); il codice dello specchio è già generico (lotto A) | Da riallineare quando cambiano i documenti | Da togliere dopo K7, quando i documenti passano in `torven-docs` |

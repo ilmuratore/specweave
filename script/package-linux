@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Turns the Linux archive made by script/bundle-linux into the packages for the
+# system package managers:
+#   target/release/specweave_<version>-1_amd64.deb    Debian, Ubuntu and derivatives
+#   target/release/specweave-<version>-1.x86_64.rpm   Fedora, RHEL 9 and derivatives, openSUSE
+#
+# The packages install the app in /opt/specweave and the `specweave` command in
+# /usr/bin. Their files belong to the system, so SpecWeave does not update itself:
+# the command sets ZED_UPDATE_EXPLANATION, which turns automatic updates off and
+# tells where to get the new version.
+
+set -euo pipefail
+
+if [[ $# -gt 1 ]]; then
+    echo "Usage: ${0##*/} [specweave-linux-<arch>.tar.gz]"
+    exit 1
+fi
+
+cd "$(dirname "$0")/.."
+target_dir="${CARGO_TARGET_DIR:-target}"
+arch="$(uname -m)"
+archive="${1:-${target_dir}/release/specweave-linux-${arch}.tar.gz}"
+version="$(script/get-crate-version zed)"
+app_id="io.github.ilmuratore.SpecWeave"
+
+case "$arch" in
+    x86_64) nfpm_package="nfpm_2.49.2_Linux_x86_64.tar.gz"; nfpm_sha256="494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15" ;;
+    *) echo "No pinned nfpm for $arch" >&2; exit 1 ;;
+esac
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# nfpm (MIT) writes both formats from one description, without dpkg or rpmbuild.
+curl -fsSL -o "$work/$nfpm_package" "https://github.com/goreleaser/nfpm/releases/download/v2.49.2/${nfpm_package}"
+echo "${nfpm_sha256}  $work/$nfpm_package" | sha256sum --check --quiet
+tar -xzf "$work/$nfpm_package" -C "$work" nfpm
+
+tar -xzf "$archive" -C "$work"
+app="$work/specweave.app"
+[[ -x "$app/bin/specweave" ]] || { echo "$archive does not contain specweave.app (stable channel)" >&2; exit 1; }
+
+# The command on the PATH: the app's own CLI, with automatic updates turned off.
+cat > "$work/specweave" <<'EOF'
+#!/bin/sh
+ZED_UPDATE_EXPLANATION="SpecWeave was installed with the system package manager. To update it, install the new .deb or .rpm from https://github.com/ilmuratore/specweave/releases"
+export ZED_UPDATE_EXPLANATION
+exec /opt/specweave/bin/specweave "$@"
+EOF
+chmod 755 "$work/specweave"
+
+cat > "$work/nfpm.yaml" <<EOF
+name: specweave
+arch: ${arch}
+platform: linux
+version: ${version}
+release: 1
+section: devel
+priority: optional
+maintainer: Simone Iengo <149382027+ilmuratore@users.noreply.github.com>
+description: |-
+  Code, documentation and AI agents in one window.
+  A code editor based on Zed, with a library of technical documentation that the
+  Claude Agent and Codex AI agents read and cite.
+vendor: SpecWeave
+homepage: https://github.com/ilmuratore/specweave
+license: GPL-3.0-or-later AND Apache-2.0
+# The libraries the binaries link that are not in the archive's lib/, plus Vulkan,
+# which the interface loads at startup. On openSUSE GIO and GObject are separate packages.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.31)
+      - libasound2
+      - libglib2.0-0
+      - libvulkan1
+    recommends:
+      - git
+      - mesa-vulkan-drivers
+  rpm:
+    depends:
+      - libasound.so.2()(64bit)
+      - libglib-2.0.so.0()(64bit)
+      - libgio-2.0.so.0()(64bit)
+      - libgobject-2.0.so.0()(64bit)
+      - libvulkan.so.1()(64bit)
+    recommends:
+      - git
+contents:
+  - src: ${app}/
+    dst: /opt/specweave
+    type: tree
+  - src: ${work}/specweave
+    dst: /usr/bin/specweave
+    file_info:
+      mode: 0755
+  - src: ${app}/share/applications/${app_id}.desktop
+    dst: /usr/share/applications/${app_id}.desktop
+    file_info:
+      mode: 0644
+  - src: ${app}/share/icons/hicolor/512x512/apps/${app_id}.png
+    dst: /usr/share/icons/hicolor/512x512/apps/${app_id}.png
+    file_info:
+      mode: 0644
+  - src: ${app}/share/icons/hicolor/1024x1024/apps/${app_id}.png
+    dst: /usr/share/icons/hicolor/1024x1024/apps/${app_id}.png
+    file_info:
+      mode: 0644
+EOF
+
+mkdir -p "${target_dir}/release"
+for packager in deb rpm; do
+    "$work/nfpm" package --config "$work/nfpm.yaml" --packager "$packager" --target "${target_dir}/release/"
+done
+ls -l "${target_dir}/release/"specweave*"${version}"*.{deb,rpm}

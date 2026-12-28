@@ -25,6 +25,7 @@ main() {
     app_dir="$HOME/.local/specweave$suffix.app"
 
     rm -rf "$app_dir"
+    mkdir -p "$HOME/.local"
     tar -xzf "$SPECWEAVE_BUNDLE_PATH" -C "$HOME/.local/"
 
     editor="$app_dir/libexec/specweave-editor"
