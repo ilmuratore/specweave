@@ -4,8 +4,8 @@
 
 | Campo | Valore |
 |---|---|
-| Base Zed | `7fc0876349576444bde0d3f09c4a342e5f3832b8` (2026-12-23) |
-| Passo attivo | SpecWeave 0.1.0 pubblicato il 2026-12-27; prossima versione: aggiornamenti da Zed e Linux (vedi «Dopo questa versione») |
+| Base Zed | `653d9b9fb1201edc55902db5996e190e260f720c` (2026-12-25), integrato nella 0.1.1 (SW-D33); importazione iniziale da `7fc0876349576444bde0d3f09c4a342e5f3832b8` (2026-12-23) |
+| Passo attivo | Versione 0.1.1: aggiornamenti da Zed (fatti), poi pacchetti Linux (`.tar.gz`, `.deb`, `.rpm`) |
 | Vecchio SpecWeave | ramo `legacy-codex` eliminato il 2026-12-26 (SW-D21); era all'ultimo commit `5214cab3094f54f6430c8cf375c03999ba9f9be3` |
 
 ## Passi
@@ -78,16 +78,15 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 - **Versione:** `crates/zed` mantiene la versione di Zed della base (oggi 1.36.0).
 - **Modello predefinito dell'agente:** resta il fornitore `zed.dev`, inutilizzabile senza account: il codice di Zed richiede che sia definito. Il motore locale del passo 3 lo sostituirà.
 - **Estensioni:** il catalogo delle estensioni passa ancora da `server_url` (zed.dev); scelta da decidere.
-- **CI e altri pacchetti di Zed:** i workflow in `.github/workflows` girano solo nel repository `zed-industries` e qui risultano saltati; `nix/` e i documenti in `docs/src/` restano quelli di Zed e non sono mantenuti per SpecWeave.
+- **CI e altri pacchetti di Zed:** i workflow di Zed sono stati tolti (lotto C): in un merge da upstream le loro modifiche si scartano. `nix/`, `corgi.toml`, gli script di rilascio di Zed che SpecWeave non usa e i documenti in `docs/src/` restano quelli di Zed, allineati a ogni merge ma non mantenuti per SpecWeave.
 
 ## File di Zed modificati
 
 | File | Modifica |
 |---|---|
 | `README.md` | README di SpecWeave; l'originale è in `docs/specweave/README-ZED.md` |
-| `.cargo/config.toml` | `ZED_UPDATE_EXPLANATION`: aggiornamenti di Zed bloccati |
 | `.gitignore` | Rimossa la voce di Flatpak |
-| `assets/settings/default.json` | Telemetria, aggiornamento automatico, accesso, collaborazione e previsioni ospitate disattivati; predefiniti di `specweave.docs` |
+| `assets/settings/default.json` | Telemetria, accesso, collaborazione e previsioni ospitate disattivati; predefiniti di `specweave.docs` |
 | `assets/images/zed_logo.svg`, `assets/icons/ai_zed.svg` | Marchio di SpecWeave al posto di quello di Zed |
 | `crates/auto_update/src/auto_update.rs` | Server remoto dal pacchetto, nessun download; nomi dell'asset e della cartella Linux; titolo del messaggio sugli aggiornamenti; test del predefinito. `test_auto_update_downloads` sostituito da `test_auto_update_never_checks_for_releases` (con `auto_update` attivo nessuna richiesta al server delle release) e rimosso l'aggancio di test `InstallOverride`, che serviva solo al test sostituito |
 | `crates/auto_update_helper/src/*.rs` | Nomi dei file installati e dei pacchetti Appx |
@@ -97,7 +96,6 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | `crates/release_channel/src/lib.rs` | Nomi visualizzati e identificatori per canale |
 | `crates/remote/src/transport/{ssh,wsl,docker}.rs` | Prefisso del server remoto |
 | `crates/remote_server/src/server.rs` | Prefisso del server remoto (crash report e pulizia delle vecchie versioni) |
-| `crates/settings/src/settings_store.rs` | `test_settings_store_basic`: valori di `auto_update` invertiti per il nuovo predefinito, stesso significato del test |
 | `crates/settings/src/settings_file.rs` | `test_settings()`: provider delle edit prediction `"zed"` solo nei test, perché le suite di Zed sono scritte per quel predefinito (con `"none"` i test di `edit_prediction` restano in attesa senza fine) |
 | `crates/workspace/src/welcome.rs`, `crates/onboarding/src/{onboarding,basics_page}.rs` | Titolo e sottotitolo di benvenuto e onboarding; le opzioni di telemetria e crash report dicono che i dati vanno a Zed Industries |
 | `Cargo.toml` | Crate `specweave_docs` e `specweave_docs_ui`, dipendenza `pdfium-render` |
@@ -127,6 +125,7 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | SW-D06 | 2026-12-23 | Server remoto incluso nel pacchetto e caricato sull'host, con nome e cartella propri; nessun download da zed.dev |
 | SW-D07 | 2026-12-23 | Aggiornamento automatico rinominato e bloccato con `ZED_UPDATE_EXPLANATION` fino a un canale di release di SpecWeave |
 | SW-D08 | 2026-12-23 | Icona provvisoria: S con due fili di trama, colori diversi per canale, generata da un unico SVG |
+| SW-D33 | 2026-12-28 | Aggiornamenti da Zed fino a `653d9b9fb1` (2026-12-25), versione 0.1.1: presi ACP SDK 5.10, SSH `-L` in «Connect New Server», Helix `space-w`, test delle keymap; dei quattro commit della catena di rilascio Windows di Zed (firma Azure, Sentry, Corgi) restano solo i file che SpecWeave non usa, il nostro `bundle-windows.ps1` resta com'è e i workflow restano tolti. Corretto anche `test_settings_store_basic`, rimasto invertito dal passo 1 dopo che il lotto C ha riacceso l'aggiornamento automatico: ora è identico a quello di Zed |
 | SW-D32 | 2026-12-27 | Pubblicazione: repository `ilmuratore/specweave` pubblico, segnalazioni private delle vulnerabilità attive, release `v0.1.0` con `SpecWeave-x86_64.exe` (117 MB); l'API delle release risponde senza autenticazione, quindi l'aggiornamento automatico la trova |
 | SW-D31 | 2026-12-27 | Lotto C (pubblicazione) approvato e realizzato: file della comunità e workflow di Zed tolti, `AGENTS.md` di Zed tolti, CONTRIBUTING, codice di condotta e SECURITY per SpecWeave; versione propria dalla 0.1.0; prima release solo Windows; aggiornamenti accesi (tolto il blocco `ZED_UPDATE_EXPLANATION`) |
 | SW-D30 | 2026-12-26 | Rilascio pubblico approvato (RILASCIO.md): repository pubblicato con la sua storia; lotto A (licenze, testi e specchio generici) e lotto B (installer, aggiornamenti dalle release GitHub, guida nel repository di SpecWeave, Linux; firma facoltativa) |
@@ -161,8 +160,8 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | Traduzione dell'interfaccia delle parti di SpecWeave (biblioteca, agenti, notifiche) | Rimandata (SW-D29) | Su richiesta; il resto di Zed solo se Zed introduce un sistema di traduzione |
 | Valutazione della ricerca (3d) | Archiviata (SW-D26) | Solo se si vuole cambiare la ricerca |
 | Guida d'uso nel repository di SpecWeave, italiano e inglese | Fatta (`docs/guida`) | — |
-| Linux (pacchetto, prova su desktop, server remoto per SSH e WSL) | Rimandato (D-C.6) | Versione successiva |
-| Aggiornamenti da Zed (8 commit al 2026-12-27, fra cui ACP 5.10) | Da fare | Primo lotto della versione successiva |
+| Linux (pacchetto, prova su desktop, server remoto per SSH e WSL) | In corso: `.tar.gz`, `.deb`, `.rpm` | 0.1.1 |
+| Aggiornamenti da Zed (8 commit al 2026-12-27, fra cui ACP 5.10) | Fatti nella 0.1.1 (SW-D33) | — |
 | Controllo che il repository non contenga informazioni riservate | Fatto (lotto A): nessun segreto | — |
 | Specchio dei documenti di Torven nella biblioteca (`sync_torven.py`); il codice dello specchio è già generico (lotto A) | Da riallineare quando cambiano i documenti | Da togliere dopo K7, quando i documenti passano in `torven-docs` |
 | `torven-refs` (codice di riferimento) e skill `torven-driver-cleanroom` | Da fare | Con i driver |
