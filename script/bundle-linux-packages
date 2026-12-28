@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Builds every Linux release file of SpecWeave inside an Ubuntu 20.04 container,
+# so that the binaries need only glibc 2.31 and run on most distributions:
+#   target/linux-packages/release/specweave-linux-<arch>.tar.gz
+#   target/linux-packages/release/specweave_<version>-1_amd64.deb
+#   target/linux-packages/release/specweave-<version>-1.<arch>.rpm
+#   target/linux-packages/specweave-remote-server-linux-<arch>.gz
+# Needs Docker. The build cache stays in target/linux-packages, so a second run
+# rebuilds only what changed.
+
+set -euo pipefail
+
+if [[ $# -gt 0 ]]; then
+    echo "Usage: ${0##*/}"
+    echo "Build the Linux .tar.gz, .deb and .rpm of SpecWeave in an Ubuntu 20.04 container."
+    exit 1
+fi
+
+cd "$(dirname "$0")/.."
+image="ubuntu:20.04"
+jobs="${CARGO_BUILD_JOBS:-$(nproc)}"
+# In a git worktree .git is a file that points to the main repository: mount it too.
+git_dir="$(git rev-parse --path-format=absolute --git-common-dir)"
+
+docker run --rm \
+    --volume "$PWD:/src" \
+    --volume "$git_dir:$git_dir:ro" \
+    --workdir /src \
+    --env CARGO_TARGET_DIR=/src/target/linux-packages \
+    --env CARGO_HOME=/src/target/linux-packages/cargo-home \
+    --env RUSTUP_HOME=/src/target/linux-packages/rustup-home \
+    --env CARGO_BUILD_JOBS="$jobs" \
+    --env DEBIAN_FRONTEND=noninteractive \
+    --env HOST_UID="$(id -u)" \
+    --env HOST_GID="$(id -g)" \
+    "$image" bash -euxo pipefail -c '
+        apt-get update
+        apt-get install -y ca-certificates curl gnupg lsb-release sudo
+        script/linux
+        # Ubuntu 20.04 has LLVM 10; the build needs the LLVM 18 tools that script/linux installs,
+        apt-get install -y llvm-18
+        # and its CMake 3.16 is too old for wasmtime (file(CONFIGURE) needs 3.18).
+        apt-get install -y python3-pip
+        pip3 install cmake==3.31.6
+        export PATH="$CARGO_HOME/bin:/usr/lib/llvm-18/bin:$PATH"
+        git config --global --add safe.directory "*"
+        CC=clang-18 CXX=clang++-18 LLD=/usr/lib/llvm-18/bin/ld.lld script/bundle-linux
+        script/package-linux
+        chown -R "$HOST_UID:$HOST_GID" target/linux-packages assets/licenses.md
+    '
+
+ls -l target/linux-packages/release/specweave-linux-*.tar.gz target/linux-packages/release/specweave*.{deb,rpm} \
+    target/linux-packages/specweave-remote-server-linux-*.gz

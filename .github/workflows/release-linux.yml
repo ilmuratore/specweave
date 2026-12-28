@@ -1,0 +1,55 @@
+# Builds the Linux packages of a release and attaches them to it.
+# Started by hand (Actions → Release Linux packages → Run workflow) once the
+# tag and the draft release exist; see docs/specweave/RILASCIO.md.
+name: Release Linux packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, for example v0.1.1"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Check the tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Not a release tag: $TAG"; exit 1; }
+
+      # The release build needs more disk than the runner leaves free.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # actions/checkout v5, the commit Zed pinned.
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Build the .tar.gz, .deb and .rpm
+        run: script/bundle-linux-packages
+
+      - name: Install them on Debian, Ubuntu, Fedora, Rocky, openSUSE and Arch
+        run: script/test-linux-packages
+
+      - name: Attach them to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            target/linux-packages/release/specweave-linux-x86_64.tar.gz \
+            target/linux-packages/release/specweave_*_amd64.deb \
+            target/linux-packages/release/specweave-*.x86_64.rpm \
+            target/linux-packages/specweave-remote-server-linux-x86_64.gz

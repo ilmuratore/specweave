@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/ilmuratore/specweave/releases/latest"><img alt="Ultima versione" src="https://img.shields.io/github/v/release/ilmuratore/specweave?label=release&color=2b8fb3"></a>
   <a href="LICENSE-GPL"><img alt="Licenza: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-3d4fc4"></a>
-  <img alt="Piattaforma: Windows" src="https://img.shields.io/badge/platform-Windows%20x64-1ab0a3">
+  <img alt="Piattaforma: Windows e Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-1ab0a3">
   <a href="https://github.com/zed-industries/zed"><img alt="Basato su Zed" src="https://img.shields.io/badge/built%20on-Zed-555"></a>
 </p>
 
@@ -54,7 +54,11 @@ flowchart LR
 
 ## Avvio rapido
 
-1. **Installa** — scarica `SpecWeave-x86_64.exe` dall'[ultima release](https://github.com/ilmuratore/specweave/releases/latest) e avvialo. L'installer non è firmato: se Windows mostra «editore sconosciuto», scegli *Ulteriori informazioni → Esegui comunque*.
+1. **Installa** — dall'[ultima release](https://github.com/ilmuratore/specweave/releases/latest):
+   - **Windows:** avvia `SpecWeave-x86_64.exe`. L'installer non è firmato: se Windows mostra «editore sconosciuto», scegli *Ulteriori informazioni → Esegui comunque*.
+   - **Debian, Ubuntu:** `sudo apt install ./specweave_<versione>-1_amd64.deb`.
+   - **Fedora, RHEL, openSUSE:** `sudo dnf install ./specweave-<versione>-1.x86_64.rpm` (oppure `zypper`).
+   - **Altre distribuzioni Linux:** il `.tar.gz` ([come](docs/guida/it.md#linux-x86_64)).
 2. **Scegli la biblioteca** — apri il pannello Docs e indica la cartella con `catalog.json` e i PDF ([formato](docs/guida/it.md#4-la-biblioteca)). L'indicizzazione parte da sola.
 3. **Aggiungi i modelli locali** (facoltativo) — lancia `docs: download models` (circa 1,3 GB) per la ricerca per significato e il riordino.
 4. **Chiedi a un agente** — apri Claude Agent o Codex, accedi e fai la tua domanda: le risposte citano la biblioteca.
@@ -70,7 +74,7 @@ cargo run --release
 ```
 
 - **Installer Windows:** `script/bundle-windows.ps1` (Visual Studio con gli strumenti C++, CMake, Inno Setup 6 o 7) crea `target\SpecWeave-x86_64.exe`.
-- **Pacchetto Linux:** `script/bundle-linux` crea `target/release/specweave-linux-x86_64.tar.gz`.
+- **Pacchetti Linux:** `script/bundle-linux-packages` crea `.tar.gz`, `.deb` e `.rpm` dentro un container Ubuntu 20.04 (Docker), così funzionano con glibc 2.31 e successive; `script/bundle-linux` crea solo il `.tar.gz` sul sistema in uso.
 - Su macchine con molti core conviene limitare i compilatori in parallelo (`CARGO_BUILD_JOBS=4`) o attivare il file di paging su Windows: le build di rilascio usano molta memoria.
 
 ## Basato su Zed

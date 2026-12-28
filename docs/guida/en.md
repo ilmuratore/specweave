@@ -55,12 +55,39 @@ The installer contains everything the library needs, including PDFium, the engin
 
 SpecWeave uses its own folders and names. If you also have Zed installed, the two programs do not interfere.
 
-### Linux
+### Linux (x86_64)
 
-The Linux package is not in the releases yet: it will come in a later version. Meanwhile you can build it from source:
+From the [latest release](https://github.com/ilmuratore/specweave/releases/latest) page, download the package for your distribution:
 
-- `script/bundle-linux` creates `target/release/specweave-linux-x86_64.tar.gz`. Extract it and run `specweave.app/bin/specweave`;
-- `script/install-linux` builds and installs straight into `~/.local`.
+| Distribution | File | Installation |
+|---|---|---|
+| Debian, Ubuntu, Linux Mint, Pop!_OS | `specweave_<version>-1_amd64.deb` | `sudo apt install ./specweave_<version>-1_amd64.deb` |
+| Fedora, RHEL, Rocky, Alma | `specweave-<version>-1.x86_64.rpm` | `sudo dnf install ./specweave-<version>-1.x86_64.rpm` |
+| openSUSE | `specweave-<version>-1.x86_64.rpm` | `sudo zypper install --allow-unsigned-rpm ./specweave-<version>-1.x86_64.rpm` |
+| All the others (Arch, …) | `specweave-linux-x86_64.tar.gz` | see below |
+
+With `.deb` and `.rpm`:
+- SpecWeave is installed in `/opt/specweave`;
+- the `specweave` command is available in the terminal;
+- the entry appears in the applications menu.
+
+To uninstall: `sudo apt remove specweave` or `sudo dnf remove specweave` (`sudo zypper remove specweave` on openSUSE).
+
+**With the `.tar.gz`** SpecWeave is installed in your home folder, without administrator rights. The repository's install script does it all:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/ilmuratore/specweave/main/script/install.sh
+SPECWEAVE_BUNDLE_PATH=./specweave-linux-x86_64.tar.gz sh install.sh
+```
+
+The script extracts SpecWeave into `~/.local/specweave.app`, creates the `~/.local/bin/specweave` command and adds the menu entry. If system libraries are missing, it lists them. To uninstall: `rm -rf ~/.local/specweave.app ~/.local/bin/specweave ~/.local/share/applications/io.github.ilmuratore.SpecWeave.desktop`.
+
+**Requirements:**
+- a distribution with glibc 2.31 or later: Debian 11+, Ubuntu 20.04+, Fedora 32+, RHEL/Rocky/Alma 9, openSUSE Leap 15, Arch;
+- a graphics card with a **Vulkan** driver: SpecWeave's interface uses it to draw. On Debian and Ubuntu the `mesa-vulkan-drivers` package covers AMD and Intel cards; NVIDIA needs the proprietary driver;
+- the **local models** (section 6) need Ubuntu 22.04, Debian 12 or a newer distribution: llama.cpp for Linux does not run on older ones. The rest of SpecWeave does.
+
+**Updates:** with the `.tar.gz` SpecWeave updates itself, as on Windows. With `.deb` and `.rpm` the files belong to the system: to update, download the new package and install it with the same command (section 11).
 
 ### From source
 
@@ -370,6 +397,7 @@ SpecWeave updates itself from the releases published on GitHub ([ilmuratore/spec
 - The `auto update: check` command checks right away.
 - The new version is installed **when SpecWeave restarts**.
 - To turn it off, write `"auto_update": false` in the settings.
+- **Linux with `.deb` or `.rpm`:** automatic updates are off, because the files belong to the system. `auto update: check` says where to get the new version: download the package from the release and install it with the same command as the first time.
 
 The notes of each version are on its release page.
 

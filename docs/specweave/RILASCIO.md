@@ -48,9 +48,26 @@ Oggi SpecWeave è pronto per l'uso del maintainer (provato su Windows). Per pubb
 
 ### Pubblicare una release
 
-1. Alzare la versione in `crates/zed/Cargo.toml` (oggi 1.36.0, ereditata da Zed): l'aggiornamento parte solo se il tag è più alto della versione installata.
-2. Creare i pacchetti con `script/bundle-windows.ps1` e `script/bundle-linux`.
-3. Creare su GitHub la release `v<versione>` (non pre-release) e allegare `SpecWeave-x86_64.exe` e `specweave-linux-x86_64.tar.gz`, con questi nomi.
+Procedura aggiornata con la 0.1.1, che aggiunge i pacchetti Linux.
+
+1. **Versione.** Alzarla in `crates/zed/Cargo.toml`: l'aggiornamento automatico parte solo se il tag della release è più alto della versione installata.
+2. **Tag e bozza.** Prima il tag, perché una bozza non lo crea finché non viene pubblicata:
+   ```text
+   git switch main && git pull --ff-only
+   git tag v<versione>
+   git push origin v<versione>
+   ```
+   Poi su GitHub, *Releases → Draft a new release*: scegliere il tag `v<versione>`, titolo `SpecWeave <versione>`, note di versione, e salvare come bozza (*Save draft*), senza pubblicare.
+3. **Pacchetti Linux.** *Actions → Release Linux packages → Run workflow*, con il tag `v<versione>`. Il workflow compila in un container Ubuntu 20.04 (`script/bundle-linux-packages`) e allega alla bozza quattro file:
+   - `specweave-linux-x86_64.tar.gz`;
+   - `specweave_<versione>-1_amd64.deb`;
+   - `specweave-<versione>-1.x86_64.rpm`;
+   - `specweave-remote-server-linux-x86_64.gz`.
+   In alternativa lo stesso script gira in locale, con Docker (anche in WSL), e i file si allegano a mano.
+4. **Installer Windows.** Scaricare dalla bozza `specweave-remote-server-linux-x86_64.gz`, poi `script/bundle-windows.ps1 -LinuxRemoteServer <file>`, così l'installer contiene il server per SSH e WSL verso Linux. Allegare `SpecWeave-x86_64.exe`.
+5. **Pubblicazione.** Controllare che i cinque file ci siano, con questi nomi esatti, e pubblicare la release, non come pre-release.
+
+I nomi contano: l'aggiornamento automatico cerca `SpecWeave-x86_64.exe` su Windows e `specweave-linux-x86_64.tar.gz` su Linux.
 
 ## Decisioni da approvare
 
