@@ -21,6 +21,9 @@ serde_json.workspace = true
 sha2.workspace = true
 smol.workspace = true
 sqlez.workspace = true
+tree-sitter.workspace = true
+tree-sitter-c.workspace = true
+tree-sitter-rust.workspace = true
 util.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 

@@ -1,6 +1,6 @@
 # Passo 6 — Codice di riferimento e plugin
 
-Stato: **approvato** il 2026-12-29 (decisioni D-6.1–D-6.10). Sostituisce la prima stesura dello stesso giorno, che mescolava SpecWeave con un progetto che lo usa. Cinque lotti: 6a–6e; 6a realizzato, da provare su Windows con una biblioteca vera.
+Stato: **approvato** il 2026-12-29 (decisioni D-6.1–D-6.10). Sostituisce la prima stesura dello stesso giorno, che mescolava SpecWeave con un progetto che lo usa. Cinque lotti: 6a–6e; 6a realizzato; 6b diviso in 6b-1 (motore, realizzato) e 6b-2 (più biblioteche, interfaccia, strumenti per gli agenti e rimandi). Le prove su Windows con una biblioteca vera si fanno alla fine del passo.
 
 ## Obiettivo
 
@@ -49,6 +49,17 @@ Una biblioteca di codice è un repository con un `catalog.json`, come le bibliot
 - **Codice sorgente** come nuovo tipo di documento, accanto a PDF e Markdown: C, header, Rust e assembly. Il codice si divide per funzione, struttura e macro con tree-sitter, che Zed ha già. FTS5 indicizza gli identificatori (spezzati su `_` e sulle maiuscole) e il testo; gli embedding del passo 3c restano facoltativi per il codice.
 - **Strumenti** per l'agente e per il server MCP: `refs_search` (per testo o identificatore) e `refs_read` (un intervallo di righe con il contesto della funzione). Le citazioni hanno la forma `id@commit:percorso:righe`, con il commit di 40 cifre, così restano valide quando la biblioteca si aggiorna.
 - **Rimandi**: da un identificatore nel codice aperto, alle sezioni dei documenti e alle funzioni delle biblioteche di codice che il ruolo può leggere.
+
+**6b-1 come realizzato** (il motore, senza interfaccia):
+
+- `CodeIndex` è l'indice di una biblioteca di codice, in un file SQLite suo (dominio di migrazione `specweave_refs`), separato da quello dei documenti. Tabelle: voci, file (con il testo intero, così la lettura non dipende dalla copia scaricata), pezzi e FTS5 sui pezzi con tre colonne: nome, parole degli identificatori e testo.
+- I pezzi (`refs/chunks.rs`): per C (`.c`, `.h`) funzioni, `struct`, `union`, `enum`, `typedef`, macro e dichiarazioni, anche dentro `#ifdef` ed `extern "C"`; per Rust funzioni, tipi, `trait`, `const`, `static` e `macro_rules!`, con i metodi chiamati `Tipo::metodo` e gli elementi dei moduli `modulo::nome`. I commenti e gli attributi subito prima di un elemento ne fanno parte. Il resto del file, e i file di altri linguaggi, vanno in pezzi di al massimo 60 righe senza righe vuote ai bordi: ogni riga con del testo sta in un solo pezzo.
+- Le parole degli identificatori in camel case si indicizzano anche spezzate (`XhcCreateUsbHc` si trova con `create usb`); quelli con `_` li spezza già il tokenizer.
+- Aggiornamento voce per voce: una voce non scaricata, a un altro commit o senza un suo percorso esce dall'indice con il motivo, così nessuna citazione nomina un commit da cui il codice non viene; le voci scartate dal catalogo compaiono fra i problemi; una voce invariata (commit, licenza, classe, percorsi e versione dell'indicizzatore) non si rilegge. Restano fuori i file binari, quelli non UTF-8 e quelli sopra 1 MiB.
+- **Classe per file:** un file prende la classe della sua voce, oppure copyleft se nell'intestazione dichiara una licenza copyleft o sconosciuta. Il filtro del lotto 6c lavorerà quindi file per file: un file GPL dentro una voce BSD non lo vede chi è limitato al codice permissivo.
+- Ricerca (`CodeIndex::search`): prima il pezzo con il nome identico alla domanda, poi bm25 con peso 10 sul nome, 2 sulle parole, 1 sul testo; filtro per voce e per classe. Lettura (`CodeIndex::read`): righe chieste, oppure con la sola riga iniziale il pezzo che la contiene; al massimo 400 righe.
+- Strumenti in `tools.rs`, condivisi da agente integrato e server MCP come gli altri: `refs_search` e `refs_read`, con citazioni `id@commit:percorso:righe`. Un file che il lettore non può vedere ha la stessa risposta di un file che non esiste, e una ricerca non lo nomina. La registrazione per gli agenti è nel 6b-2.
+- Test: divisione in pezzi di C, Rust e altri file, ogni riga in un solo pezzo, parole dei nomi (`refs/chunks/tests.rs`); indicizzazione, ricerca per nome, parole e testo, voce invariata, classe per file e filtro, lettura di un pezzo e limite di lunghezza, voce a un altro commit, voci tolte, file esclusi, aggiornamento interrotto (`refs/index/tests.rs`).
 
 ## Lotto 6c — biblioteche consentite per ruolo
 

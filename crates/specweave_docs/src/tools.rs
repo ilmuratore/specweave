@@ -7,12 +7,32 @@ use anyhow::{Result, anyhow};
 
 use crate::{
     ExtractQuery, HIGHLIGHT_END, HIGHLIGHT_START, Helpers, Index, Meaning, SearchQuery, SourceKind,
-    citation, llm::Rerank,
+    citation,
+    llm::Rerank,
+    refs::{CodeIndex, CodeQuery, LicenseClass, MAX_READ_LINES},
 };
 
 pub const SEARCH_TOOL_NAME: &str = "docs_search";
 pub const READ_PAGE_TOOL_NAME: &str = "docs_read_page";
 pub const EXTRACT_TOOL_NAME: &str = "docs_extract";
+pub const REFS_SEARCH_TOOL_NAME: &str = "refs_search";
+pub const REFS_READ_TOOL_NAME: &str = "refs_read";
+
+pub const REFS_SEARCH_TOOL_DESCRIPTION: &str = "Searches the code reference library: source code \
+of other projects, each pinned to a commit, split into functions, types, macros and runs of lines. \
+Search by the name of a function, type, macro, register or constant (`xhci_ring_alloc`, \
+`XhcCreateUsbHc`), by words of such names (`create usb`) or by words of the code and its comments. \
+Words are all required; use \"double quotes\" for exact phrases and a trailing `*` for prefixes. \
+The results are short snippets: read the code you use with `refs_read`, and quote its citation, \
+such as `edk2-xhci@<commit>:MdeModulePkg/Bus/Pci/XhciDxe/Xhci.c:120-180`.";
+
+pub const REFS_READ_TOOL_DESCRIPTION: &str = "Reads lines of a file of the code reference \
+library, as found by `refs_search`, with line numbers and the citation. With only a start line it \
+returns the whole function, type or macro that the line is in. At most 400 lines at a time; \
+when the code continues, read again from the line given.";
+
+pub const DEFAULT_REFS_RESULTS: u32 = 10;
+pub const MAX_REFS_RESULTS: u32 = 30;
 
 pub const EXTRACT_TOOL_DESCRIPTION: &str = "Answers a technical question about hardware or \
 specifications with the paragraphs of the project's documentation library that match it best, \
@@ -203,6 +223,93 @@ pub fn read_page(index: &Index, id: &str, page: u32) -> Result<String> {
         text.push_str("\n[page cut]");
     }
     Ok(format!("{citation}\n{}\n\n{text}", document.title))
+}
+
+/// Runs `refs_search`: the pieces of code that match, one numbered entry each. Code the reader
+/// may not see, by `max_class`, is neither returned nor named.
+pub fn refs_search(
+    index: &CodeIndex,
+    query: &str,
+    entry: Option<String>,
+    max_class: LicenseClass,
+    limit: Option<u32>,
+) -> Result<String> {
+    let limit = limit
+        .unwrap_or(DEFAULT_REFS_RESULTS)
+        .clamp(1, MAX_REFS_RESULTS);
+    let hits = index.search(&CodeQuery {
+        text: query.to_string(),
+        entry,
+        max_class,
+        limit: usize::try_from(limit).unwrap_or(usize::MAX),
+    })?;
+    if hits.is_empty() {
+        return Ok(format!("No code for “{query}”."));
+    }
+    let mut output = String::new();
+    for (number, hit) in (1..).zip(&hits) {
+        let piece = match &hit.name {
+            Some(name) => format!("{} `{name}`", hit.kind),
+            None => format!("lines {}–{}", hit.start_line, hit.end_line),
+        };
+        writeln!(
+            output,
+            "{number}. `{}`\n   {piece} — {}, entry `{}`, {} code\n   {}",
+            hit.citation(),
+            hit.project,
+            hit.entry,
+            hit.class.as_str(),
+            plain_snippet(&hit.snippet)
+        )?;
+    }
+    Ok(output)
+}
+
+/// Runs `refs_read`: the citation, where the lines are and the code with line numbers. A file
+/// the reader may not see, by `max_class`, is reported like one that is not in the library.
+pub fn refs_read(
+    index: &CodeIndex,
+    entry: &str,
+    path: &str,
+    start: u32,
+    end: Option<u32>,
+    max_class: LicenseClass,
+) -> Result<String> {
+    let excerpt = index
+        .read(entry, path, start, end, max_class)?
+        .ok_or_else(|| anyhow!("`{path}` of `{entry}` is not in the code library"))?;
+    if excerpt.lines == 0 {
+        return Ok(format!("`{path}` of `{entry}` is empty."));
+    }
+    let mut output = format!(
+        "`{}`\n{}, {} code; lines {}–{} of {}",
+        excerpt.citation(),
+        excerpt.project,
+        excerpt.class.as_str(),
+        excerpt.start_line,
+        excerpt.end_line,
+        excerpt.lines
+    );
+    if let Some((kind, name, first, last)) = &excerpt.enclosing {
+        let name = name
+            .as_deref()
+            .map_or_else(String::new, |name| format!(" `{name}`"));
+        write!(output, ", in {kind}{name} (lines {first}–{last})")?;
+    }
+    output.push_str("\n\n");
+    let width = excerpt.end_line.to_string().len();
+    for (number, line) in (excerpt.start_line..).zip(excerpt.text.lines()) {
+        writeln!(output, "{number:>width$} | {line}")?;
+    }
+    if excerpt.end_line < excerpt.lines {
+        let more = (excerpt.lines - excerpt.end_line).min(MAX_READ_LINES);
+        write!(
+            output,
+            "\n[continues: read from line {} for up to {more} more lines]\n",
+            excerpt.end_line + 1
+        )?;
+    }
+    Ok(output)
 }
 
 /// The languages a page of the library can be translated into.

@@ -1,7 +1,10 @@
 //! Code reference libraries: source code of other projects, pinned to a commit, with the class of
 //! its license. The catalog says what each entry is; `script/sync-refs` downloads the entries into
-//! `sources/<id>`, and [`CodeLibrary::check`] verifies what was downloaded.
+//! `sources/<id>`, [`CodeLibrary::check`] verifies what was downloaded and [`CodeIndex`] makes it
+//! searchable.
 
+mod chunks;
+mod index;
 mod licenses;
 
 use std::{
@@ -14,6 +17,10 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 
+pub use index::{
+    CodeExcerpt, CodeHit, CodeIndex, CodeIndexStatus, CodeQuery, CodeUpdateProgress,
+    CodeUpdateReport, MAX_READ_LINES, code_citation,
+};
 pub use licenses::{LicenseClass, license_class};
 
 use crate::library::library_path;
@@ -206,31 +213,42 @@ impl CodeLibrary {
             });
         }
         for path in &entry.paths {
-            let full = library_path(&directory, path)?;
-            if !full.exists() {
+            if !library_path(&directory, path)?.exists() {
                 check.problems.push(EntryProblem::PathMissing(path.clone()));
-                continue;
             }
-            let mut files = Vec::new();
-            collect_files(&full, &mut files)?;
-            files.sort();
-            for file in files {
-                check.files += 1;
-                let Some(license) = file_license(&file)? else {
-                    continue;
-                };
-                check.tagged += 1;
-                if entry.class == LicenseClass::Permissive
-                    && license_class(&license) != Some(LicenseClass::Permissive)
-                {
-                    check.problems.push(EntryProblem::FileLicense {
-                        path: display_path(&directory, &file),
-                        license,
-                    });
-                }
+        }
+        for file in self.entry_files(entry)? {
+            check.files += 1;
+            let Some(license) = file_license(&file)? else {
+                continue;
+            };
+            check.tagged += 1;
+            if entry.class == LicenseClass::Permissive
+                && license_class(&license) != Some(LicenseClass::Permissive)
+            {
+                check.problems.push(EntryProblem::FileLicense {
+                    path: display_path(&directory, &file),
+                    license,
+                });
             }
         }
         Ok(check)
+    }
+
+    /// The files under the paths of `entry` in its copy, sorted and each once, without the git
+    /// internals of the copy. Paths that are missing contribute nothing.
+    fn entry_files(&self, entry: &CodeEntry) -> Result<Vec<PathBuf>> {
+        let directory = self.entry_dir(entry);
+        let mut files = Vec::new();
+        for path in &entry.paths {
+            let full = library_path(&directory, path)?;
+            if full.exists() {
+                collect_files(&full, &mut files)?;
+            }
+        }
+        files.sort();
+        files.dedup();
+        Ok(files)
     }
 }
 

@@ -17788,6 +17788,9 @@ dependencies = [
  "smol",
  "sqlez",
  "tempfile",
+ "tree-sitter",
+ "tree-sitter-c",
+ "tree-sitter-rust",
  "util",
  "uuid",
 ]
