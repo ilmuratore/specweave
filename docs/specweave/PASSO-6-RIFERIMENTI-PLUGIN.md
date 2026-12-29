@@ -1,0 +1,120 @@
+# Passo 6 — Codice di riferimento e plugin
+
+Stato: **proposta**, da approvare (decisioni D-6.1–D-6.10). Sostituisce la prima stesura del 2026-12-29, che mescolava SpecWeave con un progetto che lo usa. Cinque lotti: 6a–6e; nessuno avviato.
+
+## Obiettivo
+
+SpecWeave resta uno strumento generico. Questo passo gli dà quattro capacità che ogni progetto può usare:
+
+1. **biblioteche di codice di riferimento**, accanto a quelle di documenti: codice sorgente di altri progetti, cercato e citato come oggi si citano i manuali;
+2. **classi di licenza** per ogni voce di una biblioteca;
+3. **biblioteche consentite per ruolo**: il file di progetto dice cosa può leggere ciascun ruolo, e SpecWeave lo applica;
+4. un **flusso clean room** generico: chi legge codice con licenza copyleft ne scrive una specifica, chi implementa lavora solo da quella.
+
+Il resto, cioè quello che serve a un progetto o a un tipo di lavoro particolare (per esempio lo sviluppo di driver), arriva come **plugin** (lotto 6e). Un progetto può così avere la sua versione di SpecWeave: lo stesso programma, con i plugin del progetto installati. Nel repository di SpecWeave restano solo il programma e il meccanismo dei plugin; i plugin di un progetto stanno con il progetto.
+
+## Lotto 6a — biblioteche di codice di riferimento
+
+Una biblioteca di codice è un repository con un `catalog.json`, come le biblioteche di documenti, e i sorgenti fissati a un commit. Ogni voce dichiara:
+
+```json
+{
+  "id": "edk2-xhci",
+  "project": "EDK2",
+  "url": "https://github.com/tianocore/edk2",
+  "commit": "<40 cifre>",
+  "paths": ["MdeModulePkg/Bus/Pci/XhciDxe"],
+  "license": "BSD-2-Clause-Patent",
+  "class": "permissive"
+}
+```
+
+- `class` vale `permissive` o `copyleft` ed è il dato che usano i ruoli (6c). Una voce senza `class`, o con una licenza che SpecWeave non riconosce, non si indicizza. La licenza si verifica per file, non solo per progetto.
+- Si scaricano solo i percorsi elencati in `paths` (sparse checkout), per non indicizzare interi progetti.
+- Uno script aggiorna la copia al commit del catalogo e rifiuta modifiche locali. Ogni voce porta il suo `LICENSE`.
+- Il contenuto di una biblioteca lo decide il progetto che la usa, non SpecWeave.
+
+## Lotto 6b — indice e ricerca del codice
+
+- **Più biblioteche** (emenda D-2.4): le impostazioni elencano più biblioteche per nome; il file di progetto dice quali usa il progetto. Ogni biblioteca ha il suo indice.
+- **Codice sorgente** come nuovo tipo di documento, accanto a PDF e Markdown: C, header, Rust e assembly. Il codice si divide per funzione, struttura e macro con tree-sitter, che Zed ha già. FTS5 indicizza gli identificatori (spezzati su `_` e sulle maiuscole) e il testo; gli embedding del passo 3c restano facoltativi per il codice.
+- **Strumenti** per l'agente e per il server MCP: `refs_search` (per testo o identificatore) e `refs_read` (un intervallo di righe con il contesto della funzione). Le citazioni hanno la forma `id@commit:percorso:righe`, con il commit di 40 cifre, così restano valide quando la biblioteca si aggiorna.
+- **Rimandi**: da un identificatore nel codice aperto, alle sezioni dei documenti e alle funzioni delle biblioteche di codice che il ruolo può leggere.
+
+## Lotto 6c — biblioteche consentite per ruolo
+
+Il file di progetto dice cosa può leggere ogni ruolo:
+
+```yaml
+libraries: [docs, refs]
+roles:
+  analyst:
+    agent: claude-acp
+    libraries: [docs, refs]
+  implementer:
+    agent: codex-acp
+    libraries: [docs, refs:permissive]
+```
+
+- `refs:permissive` limita la biblioteca alle voci con `class: permissive`. Un ruolo senza `libraries` vede solo la biblioteca principale, come oggi: nessun ruolo riceve codice copyleft senza una scelta esplicita.
+- SpecWeave applica il limite dentro il motore: il server MCP avviato per un ruolo apre solo gli indici consentiti, e `refs_search` non restituisce né nomina le voci escluse. Non basta un'istruzione nel prompt, perché un agente può ignorarla.
+- La conversazione di un ruolo non si inoltra con «Invia a…» a un ruolo con meno biblioteche: passa solo un documento rivisto (6d).
+- Limite: SpecWeave non impedisce a un agente di leggere file fuori dalla biblioteca con i suoi strumenti di sistema. Il clone di una biblioteca copyleft va tenuto fuori dalle cartelle che apre chi implementa, e il progetto deve scriverlo nelle sue regole.
+
+## Lotto 6d — flusso clean room
+
+1. **Analista**: legge documenti e codice di riferimento, anche copyleft, e scrive una **specifica funzionale** nella biblioteca dei documenti: comportamento, sequenze, stati, errori, casi particolari. Cita i documenti dove possibile; dove un comportamento viene solo dal codice di riferimento, lo descrive senza codice, nomi interni, commenti o struttura delle funzioni.
+2. **Revisione della specifica**, da un ruolo diverso dall'analista: nessun frammento di codice e nessuna espressione copiata dal codice copyleft.
+3. **Implementer**: scrive il codice dalla specifica, dai documenti e dal solo codice permissivo.
+4. **Controllo di contaminazione**: un confronto fra il codice scritto e le voci copyleft lette dall'analista (sequenze di token normalizzate, identificatori rari, commenti), con un rapporto per chi rivede. Un risultato pulito non prova l'assenza di copia; un risultato sospetto si guarda a mano.
+5. **Provenienza**: la specifica e il rapporto riportano gli id e i commit delle voci lette.
+
+Il clean room riduce il rischio, non lo elimina, e non è un parere legale. Le regole sul riuso del codice di terzi le decide ogni progetto.
+
+## Lotto 6e — plugin
+
+Un plugin aggiunge a SpecWeave quello che serve a un progetto o a un tipo di lavoro, senza toccare il codice di SpecWeave. È una cartella con un manifesto, `plugin.json`, che può portare:
+
+- **skills** per i ruoli, nel formato già usato dal passo 4b;
+- **server MCP** con strumenti propri, come processi separati: è il modo in cui un plugin aggiunge funzioni (lettura di log, controlli, generatori), senza codice dentro SpecWeave;
+- **task** di Zed (per esempio avvio di un emulatore con una certa configurazione) e modelli di file;
+- **cataloghi** da aggiungere alle biblioteche e **regole di rimando** (6b) per il proprio dominio.
+
+```json
+{
+  "name": "esempio-driver",
+  "version": "0.1.0",
+  "skills": ["skills/"],
+  "mcp_servers": [{ "name": "esempio-tools", "command": "bin/esempio-tools" }],
+  "tasks": "tasks.json",
+  "catalogs": ["catalogs/refs.json"]
+}
+```
+
+- I plugin si dichiarano nel file di progetto (`plugins:`) con il percorso, e stanno dove li tiene il progetto, anche in un repository privato. SpecWeave li installa come le skills: copia segnata, aggiornamento per impronta, rimozione solo di ciò che ha installato lui.
+- Un plugin non vede più biblioteche di quelle del ruolo che lo usa (6c).
+- Le estensioni di Zed restano disponibili (SW-D19) e sono un'altra cosa: servono all'editor (linguaggi, temi), non ai ruoli e alle biblioteche.
+
+## Test
+
+- 6a: catalogo valido e invalido (licenza mancante o sconosciuta, commit non di 40 cifre, percorso fuori dalla voce); aggiornamento a un nuovo commit.
+- 6b: divisione per funzione su fixture C e Rust piccole nel repository; ricerca di identificatori spezzati; citazione con commit e righe.
+- 6c: un ruolo con `refs:permissive` non trova, non legge e non vede nominata una voce copyleft, né con `refs_search` né con `refs_read` né dal server MCP; un ruolo senza `libraries` vede solo la biblioteca principale.
+- 6d: il controllo di contaminazione segnala una copia diretta e una copia con nomi cambiati di una fixture, e non segnala un'implementazione indipendente della stessa fixture.
+- 6e: un plugin di prova con una skill, un server MCP e un task si installa, si aggiorna e si toglie; un manifesto invalido si segnala; un plugin non apre biblioteche negate al ruolo.
+- Prova su Windows e Linux con una biblioteca di codice di prova.
+
+## Decisioni
+
+| ID | Questione | Proposta |
+|---|---|---|
+| D-6.1 | Biblioteche di codice | Repository con catalogo e sorgenti fissati al commit, come le biblioteche di documenti; il contenuto lo decide il progetto |
+| D-6.2 | Classi di licenza | Due classi, `permissive` e `copyleft`, per voce; licenza verificata per file; voce senza classe non indicizzata |
+| D-6.3 | Più biblioteche | Emenda D-2.4: più biblioteche per nome nelle impostazioni, il file di progetto elenca quelle del progetto |
+| D-6.4 | Codice nell'indice | Nuovo tipo di documento, diviso per funzione con tree-sitter; embedding facoltativi |
+| D-6.5 | Strumenti | `refs_search` e `refs_read`; citazione `id@commit:percorso:righe` |
+| D-6.6 | Accesso per ruolo | Campo `libraries` per ruolo nel file di progetto (schema 2, lo schema 1 resta valido); limite applicato dal motore e dal server MCP, non dal prompt |
+| D-6.7 | Clean room | Ruolo `analyst` distinto da chi implementa; specifica rivista da un terzo ruolo; controllo di contaminazione come rapporto, mai come via libera automatico |
+| D-6.8 | Plugin | Cartella con `plugin.json`: skills, server MCP, task, cataloghi e rimandi; nessun codice caricato dentro SpecWeave |
+| D-6.9 | Sede dei plugin | Con il progetto che li usa, anche privati; dichiarati nel file di progetto; nel repository di SpecWeave solo il meccanismo e un plugin di prova |
+| D-6.10 | Ordine dei lotti | 6a, 6b e 6c insieme, poi 6d, poi 6e; 6e si può anticipare se un progetto ne ha bisogno prima |
