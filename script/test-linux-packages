@@ -38,13 +38,15 @@ run() {
 
 # Debian 11 is not tested: its support ended in August 2026 and its security
 # repository moved to archive.debian.org, so apt-get no longer installs there.
+# Fedora and openSUSE Leap are tested on their latest release, because their
+# old releases leave support within a year and their repositories go away.
 run debian:12 "apt-get update -qq && apt-get install -y -qq /packages/$(basename "$deb") >/dev/null"
 run ubuntu:20.04 "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /packages/$(basename "$deb") >/dev/null"
 run ubuntu:22.04 "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /packages/$(basename "$deb") >/dev/null"
 run ubuntu:24.04 "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /packages/$(basename "$deb") >/dev/null"
-run fedora:41 "dnf install -y -q /packages/$(basename "$rpm")"
+run fedora:latest "dnf install -y -q /packages/$(basename "$rpm")"
 run rockylinux:9 "dnf install -y -q /packages/$(basename "$rpm")"
-run opensuse/leap:15.6 "zypper --non-interactive install --allow-unsigned-rpm /packages/$(basename "$rpm") >/dev/null"
+run opensuse/leap:latest "zypper --non-interactive install --allow-unsigned-rpm /packages/$(basename "$rpm") >/dev/null"
 
 # The archive, on a distribution without .deb or .rpm, installed in a home folder.
 echo "=== archlinux (.tar.gz)"

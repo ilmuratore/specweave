@@ -71,6 +71,8 @@ Con `.deb` e `.rpm`:
 - il comando `specweave` è disponibile nel terminale;
 - la voce compare nel menu delle applicazioni.
 
+Il `.rpm` non è firmato: `dnf` lo installa e mostra solo un avviso sui controlli OpenPGP, mentre sulle Fedora recenti `rpm -i` usato da solo lo rifiuta («no signature»). Usa quindi `dnf` o `zypper`, come nella tabella.
+
 Per disinstallare: `sudo apt remove specweave` oppure `sudo dnf remove specweave` (`sudo zypper remove specweave` su openSUSE).
 
 **Con il `.tar.gz`** SpecWeave si installa nella tua cartella personale, senza permessi di amministratore. Basta lo script di installazione del repository:
