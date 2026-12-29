@@ -1,6 +1,6 @@
 # Passo 6 — Driver e `torven-refs`
 
-Stato: **proposta**, da approvare (decisioni D-6.1–D-6.12). Cinque lotti: 6a–6e.
+Stato: **proposta**, da approvare (decisioni D-6.1–D-6.13). Cinque lotti: 6a–6e.
 
 ## Obiettivo
 
@@ -8,47 +8,47 @@ SpecWeave diventa l'ambiente in cui si studiano, si specificano e si scrivono i 
 
 SpecWeave resta generico: biblioteche, classi di licenza e ruoli si descrivono nel catalogo e nel file di progetto; nel codice di SpecWeave non c'è niente di Torven.
 
-Il framework dei driver Ring 3 di Torven arriva dopo K5-MP, la revisione di consolidamento e S3 IOMMU ([ADR-9101](https://github.com/ilmuratore/torven/blob/main/docs/adr/ADR-9101-sequenza-milestone.md#decisione)). Questo passo prepara SpecWeave prima: 6a–6c servono già per studiare S3 (codice IOMMU di riferimento), 6d si prova sul pilota virtio-blk, 6e arriva con il framework.
+Il passo prepara SpecWeave prima che Torven inizi i driver: 6a–6c servono già per studiare IOMMU e PCIe, 6d si prova sul primo driver, 6e arriva quando Torven ha il framework dei driver.
 
-## Quali dispositivi, in che ordine
+## Cosa serve in SpecWeave, per famiglia di dispositivi
 
-L'ordine dei driver lo decide Torven, non SpecWeave: la sequenza è in ADR-9101 e ADR-9102 e questo passo non la cambia. Serve qui per scegliere quali progetti entrano per primi in `torven-refs`.
+Questa sezione è un inventario: per ogni famiglia di dispositivi elenca le specifiche da avere in `torven-docs`, il codice di riferimento da mettere in `torven-refs` e gli strumenti che SpecWeave deve offrire. Non fissa l'ordine in cui Torven scrive i driver: quello sta nelle ADR di Torven, oggi in revisione, e può cambiare senza toccare questo elenco. La colonna «Serve per» dice soltanto a quale lavoro di Torven il materiale è utile, così si sa cosa caricare prima.
 
-### I bus vengono prima, ma non sono tutti driver Ring 3
+### Bus e piattaforma
 
-- **PCI Express** in Torven non è un driver: config space (ECAM), BAR, MSI/MSI-X, gruppi IOMMU e revoca sono del kernel ([ADR-6101](https://github.com/ilmuratore/torven/blob/main/docs/adr/ADR-6101-dispositivi-iommu-interrupt-remapping.md#decisione), [ADR-6201](https://github.com/ilmuratore/torven/blob/main/docs/adr/ADR-6201-driver-ring3-revoca-recupero.md#decisione) punto 3). L'enumerazione ECAM esiste già; S3 aggiunge IOMMU (VT-d, AMD-Vi), interrupt remapping e gruppi. Quindi sì, PCIe ha la priorità assoluta, perché ogni driver Ring 3 di un dispositivo PCIe (xHCI, NVMe, rete, audio) passa da lì; ma il lavoro è nel kernel, e per SpecWeave significa riferimenti su enumerazione, ACS, alias dei requester e quirk.
-- **USB** è il primo grande driver Ring 3 per hardware reale (ADR-9102 punto 2, in K5.3): controller xHCI e classe HID. È davvero il più grosso, perché sono tre strati distinti:
-  1. **controller xHCI**: anelli di comandi, eventi e trasferimenti, contesti di slot ed endpoint, porte, MSI-X, DMA;
-  2. **USB core**: enumerazione, descrittori, indirizzamento, configurazioni, **hub** (anche quelli interni ai portatili), alimentazione delle porte;
-  3. **driver di classe**: ognuno è un driver a sé. La «marea di dispositivi» c'è, ma arriva una classe alla volta, sopra 1 e 2.
+I bus sono la base di tutto il resto, quindi il loro materiale serve per primo:
 
-### Proposta di priorità
+- **PCI Express**: in Torven la gestione del bus (config space ECAM, BAR, MSI/MSI-X, gruppi IOMMU, revoca) è del kernel, non di un driver Ring 3. Serve comunque il materiale completo, perché ogni driver di un dispositivo PCIe (xHCI, NVMe, rete, audio) ci si appoggia.
+- **USB**: è il driver più grande e si studia in tre strati distinti, ognuno con il suo materiale:
+  1. **controller xHCI**: anelli di comandi, eventi e trasferimenti, contesti, porte, MSI-X, DMA;
+  2. **USB core**: enumerazione, descrittori, configurazioni, **hub** (anche quelli interni ai portatili), alimentazione delle porte;
+  3. **driver di classe**: HID, mass storage, rete, audio e le altre; ognuno è un driver a sé, sopra 1 e 2. Da qui viene la «marea di dispositivi»: ogni classe in più ne apre a decine.
 
-| Livello | Dispositivo | Perché | In Torven | Prima in QEMU con |
+### Inventario
+
+Licenze indicate per progetto: vanno verificate per file. «Permissivo» e «copyleft» sono le classi del lotto 6a.
+
+| Famiglia | Specifiche (`torven-docs`) | Codice permissivo | Codice copyleft (solo analista) | Serve per |
 |---|---|---|---|---|
-| 0 | PCIe, IOMMU, MSI/MSI-X (kernel) | Base di tutti i driver PCIe | S3 | `intel-iommu`, `amd-iommu` |
-| 1 | virtio-blk (pilota) | Prova del framework: DMA, revoca, recupero | Framework Ring 3 | `virtio-blk-pci` |
-| 2 | xHCI + USB core + hub + **HID boot protocol** (tastiera, mouse) | Requisito dell'alpha: senza tastiera niente shell | K5.3 | `qemu-xhci`, `usb-kbd`, `usb-mouse`, `usb-hub` |
-| 2 | virtio-input | Input in QEMU, stesso contratto TTY/input | K5.3 | `virtio-keyboard-pci` |
-| 3 | HID con report descriptor completo | Tastiere e mouse reali che non usano il boot protocol, tasti multimediali | Dopo K5.3 | `usb-tablet` |
-| 3 | NVMe | Disco di avvio reale (ADR-6201 punto 15) | K5.2 | `nvme` |
-| 4 | USB mass storage (BOT, poi UAS) | Chiavette e dischi USB: serve lo storage di K5.2 | Dopo il framework completo (ADR-9102 punto 3) | `usb-storage`, `usb-uas` |
-| 4 | virtio-net, poi schede reali (Realtek, Intel) | Rete | K5.4; schede reali senza collocazione (ADR-9102 punto 8) | `virtio-net-pci`, `e1000e` |
-| 5 | Tastiera e touchpad interni del portatile | Spesso non sono USB: i8042 (PS/2) per la tastiera, I2C-HID per il touchpad, che richiede controller I2C, GPIO e ACPI (OD-026) | Da collocare | — |
-| 5 | AHCI (SATA), audio HDA, USB audio e CDC rete | Utili, non bloccanti | Da collocare | `ahci`, `intel-hda` |
-| — | Wi-Fi, GPU oltre il framebuffer GOP | Firmware proprietari e codice enorme | Dopo l'alpha | — |
+| ACPI, PCIe, IOMMU, MSI | ACPI (UEFI Forum), VT-d (Intel), AMD IOMMU, PCI Firmware e PCIe Base (PCI-SIG, riservate ai membri: da verificare) | FreeBSD (`sys/dev/pci`, `sys/x86/iommu`, `sys/amd64/vmm/amd`), EDK2 (`PciBusDxe`), Redox (`pcid`), ACPICA (licenza doppia, da verificare) | Linux (`drivers/pci`, `drivers/iommu`, `drivers/acpi`), QEMU (`hw/i386/intel_iommu.c`, `amd_iommu.c`) | Device manager, IOMMU e interrupt remapping |
+| virtio (blk, net, input, rng) | Virtio 1.x (OASIS) | `virtio-drivers` di rcore-os (MIT, Rust), FreeBSD, EDK2 (`VirtioBlkDxe`), Redox | Linux (`drivers/virtio`, `virtio_blk`, `virtio_net`), QEMU (`hw/virtio`) | Pilota del framework e dispositivi in QEMU |
+| USB: xHCI | xHCI (Intel), USB 2.0 e 3.2 (USB-IF) | EDK2 (`XhciDxe`), Haiku (MIT), Redox (`xhcid`), FreeBSD (`dev/usb/controller/xhci.c`), OpenBSD, crate `xhci` (Rust, da valutare) | Linux (`drivers/usb/host/xhci*`), U-Boot, SeaBIOS, QEMU (`hw/usb/hcd-xhci.c`) | Primo driver su hardware reale |
+| USB: core e hub | USB 2.0 e 3.2 (capitoli 9 e 10/11) | EDK2 (`UsbBusDxe`), Haiku, Redox, FreeBSD, OpenBSD | Linux (`drivers/usb/core`) | Ogni dispositivo USB |
+| USB: HID | HID 1.11 e HID Usage Tables (USB-IF) | EDK2 (`UsbKbDxe`, `UsbMouseDxe`), Redox (`usbhidd`), FreeBSD (`ukbd`, `ums`, `hid`), OpenBSD | Linux (`drivers/hid`) | Tastiera e mouse; prima il boot protocol, poi il report descriptor completo |
+| USB: mass storage | USB Mass Storage BOT e UAS (USB-IF), comandi SCSI (bozze T10) | EDK2 (`UsbMassStorageDxe`), FreeBSD (`umass`), Haiku | Linux (`drivers/usb/storage`) | Chiavette e dischi USB |
+| USB: altre classi | CDC ECM/NCM, Audio (USB-IF) | FreeBSD, OpenBSD | Linux | Rete e audio via USB |
+| Storage | NVMe Base e PCIe Transport (NVM Express), AHCI (Intel), ATA/ACS (bozze T13), GPT (UEFI), FAT (Microsoft) | EDK2 (`NvmExpressDxe`, `AtaAtapiPassThru`, `FatPkg`), FreeBSD (`nvme`, `ahci`), Redox (`nvmed`, `ahcid`) | Linux (`drivers/nvme`, `drivers/ata`, `fs/fat`) | Disco di avvio e storage |
+| Input interni dei portatili | i8042 (nessuna specifica moderna, solo documentazione IBM e dei chipset), HID over I2C (Microsoft), controller I2C e GPIO di AMD e Intel | FreeBSD (`atkbdc`, `iichid`), OpenBSD (`pckbc`, `ihidev`) | Linux (`drivers/input/serio`, `drivers/hid/i2c-hid`, `drivers/i2c/busses`, `drivers/pinctrl`) | Tastiera interna (spesso PS/2 tramite l'embedded controller) e touchpad (spesso I2C-HID, che richiede anche ACPI) |
+| Rete cablata | Datasheet Intel (82574, I210, I219), Realtek (datasheet in genere non pubblici) | FreeBSD (`em`, `igc`, `re`), OpenBSD | Linux (`e1000e`, `igc`, `r8169`) | Schede di rete reali |
+| Audio | HDA (Intel) | FreeBSD (`snd_hda`), OpenBSD (`azalia`) | Linux (`sound/pci/hda`) | Audio |
+| Grafica | UEFI GOP | EDK2 | — | Framebuffer; le GPU vere sono un lavoro a parte, dopo |
+| Wi-Fi | — | FreeBSD e OpenBSD (`iwm`, `iwx`) | Linux | Molto più avanti: firmware proprietari e codice enorme |
 
-Va verificato sul banco HP 15-fc1009nlx (Ryzen 5 7520U) prima di fissare il livello 5. Su molti portatili la tastiera interna è PS/2 tramite l'embedded controller e il touchpad è I2C-HID, quindi una tastiera USB esterna funzionerebbe con il livello 2 e quella interna no. L'inventario si fa da una chiavetta Linux live, senza toccare il disco: `lspci -nnk`, `lsusb -t`, `cat /proc/bus/input/devices`.
+Due dati di riferimento servono a tutte le famiglie: gli elenchi degli ID dei vendor e dei dispositivi (`pci.ids` e `usb.ids`, licenza doppia da verificare), per dare un nome agli ID letti dall'hardware, e i modelli dei dispositivi di QEMU, per sapere cosa si aspetta l'emulatore in cui si prova ogni driver.
 
-### Come trovano posto in `torven-refs`
+### Inventario dell'hardware vero
 
-Per ogni dispositivo servono tre tipi di fonte:
-
-- **specifica** in `torven-docs` (come oggi): virtio (OASIS), xHCI (Intel), USB 2.0 e 3.2, HID e HID Usage Tables, USB Mass Storage BOT, NVMe, AHCI, HDA, VT-d (Intel), AMD IOMMU. Le specifiche PCI Express di PCI-SIG sono riservate ai membri: va verificato cosa si può tenere in biblioteca;
-- **codice permissivo** in `torven-refs`, leggibile anche da chi implementa: EDK2 (BSD-2-Clause-Patent: `XhciDxe`, `UsbBusDxe`, `UsbKbDxe`, `UsbMassStorageDxe`, `NvmExpressDxe`), FreeBSD (BSD), OpenBSD (ISC e BSD), Haiku (MIT), Redox (MIT: `xhcid`, `usbhidd`, `nvmed`), Fuchsia (BSD e MIT);
-- **codice copyleft** in `torven-refs`, leggibile solo dall'analista: Linux (GPL-2.0), U-Boot (GPL-2.0), SeaBIOS (LGPL-3.0), QEMU (GPL-2.0, utile per sapere cosa si aspetta l'emulatore).
-
-Le licenze si verificano per file, non solo per progetto: FreeBSD e Linux contengono file con licenze diverse da quella principale.
+Il materiale da caricare dipende dai dispositivi che ci sono davvero sui banchi. SpecWeave dovrebbe quindi importare l'inventario di una macchina, preso da una chiavetta Linux live senza toccare il disco (`lspci -nnk`, `lsusb -tv`, `cat /proc/bus/input/devices`), e collegare ogni ID alle specifiche e al codice di riferimento in biblioteca. Così si vede subito cosa manca: per il banco HP 15-fc1009nlx (Ryzen 5 7520U), per esempio, se tastiera e touchpad interni sono PS/2 e I2C-HID invece che USB.
 
 ## Lotto 6a — biblioteca `torven-refs`
 
@@ -141,12 +141,13 @@ In parte coincide con il passo 5 (strumenti di Torven), che resta in attesa: si 
 | D-6.7 | Nuovo ruolo | `analyst` per la stanza sporca, distinto da chi implementa; chi rivede la specifica non è l'analista |
 | D-6.8 | Specifiche funzionali | In `torven-docs/specifiche/`, con citazioni e provenienza; passano di ruolo solo dopo la revisione |
 | D-6.9 | Controllo di contaminazione | Rapporto per il revisore, mai un via libera automatico |
-| D-6.10 | Primi progetti in `torven-refs` | Per S3: codice IOMMU di FreeBSD, Redox e Linux; per il pilota: virtio-blk di EDK2, FreeBSD, Redox e Linux; per K5.3: xHCI, hub e HID di EDK2, Haiku, Redox, FreeBSD e Linux |
-| D-6.11 | Ordine dei lotti | 6a, 6b e 6c insieme (servono già per S3), poi 6d provato sul pilota virtio-blk, 6e con il framework Ring 3 |
+| D-6.10 | Contenuto di `torven-refs` | L'inventario per famiglia di questo documento; si carica prima il materiale di bus e piattaforma (ACPI, PCIe, IOMMU), virtio e USB, poi le altre famiglie quando servono. L'elenco non dipende dall'ordine dei driver deciso in Torven |
+| D-6.11 | Ordine dei lotti | 6a, 6b e 6c insieme, poi 6d provato sul primo driver, 6e quando Torven ha il framework dei driver |
 | D-6.12 | Regole in Torven | Clean room e divieto di aprire `torven-refs` fuori da SpecWeave per chi implementa: proposta da portare al revisore di Torven insieme a OD-024, dopo K5-MP come le altre modifiche a Torven (SW-D24) |
+| D-6.13 | Inventario dell'hardware | SpecWeave importa `lspci`, `lsusb` e i dispositivi di input di una macchina e collega gli ID a specifiche e codice di riferimento, segnalando cosa manca |
 
 ## Domande per il maintainer
 
-- La priorità dei dispositivi qui sopra va bene come ordine di ingresso in `torven-refs`? I livelli 0–2 ricalcano ADR-9101 e ADR-9102; dal 3 in poi è una proposta.
-- Tastiera e touchpad interni del banco HP: si fa l'inventario da Linux live prima di decidere il livello 5?
-- Le specifiche PCI-SIG: sono disponibili per la biblioteca, oppure ci si affida a specifiche pubbliche e codice di riferimento?
+- L'inventario per famiglia è completo per quello che serve, o manca qualche famiglia (per esempio seriale e debug USB, sensori, Thunderbolt)?
+- Le specifiche PCI-SIG (PCIe Base, PCI Firmware): sono disponibili per la biblioteca, oppure ci si affida a specifiche pubbliche e codice di riferimento?
+- L'inventario del banco HP da Linux live si fa subito, così il materiale degli input interni entra in `torven-refs` solo se serve?
