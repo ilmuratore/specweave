@@ -211,28 +211,26 @@ fn readers_limited_to_permissive_code_never_see_copyleft_files() {
     );
     // The tools say the same for a hidden file as for one that does not exist.
     let hidden = tools::refs_read(
-        &[&index],
+        &[(&index, permissive)],
         "gpl-xhci",
         "drivers/usb/core.c",
         1,
         None,
-        permissive,
     )
     .expect_err("hidden");
     let missing = tools::refs_read(
-        &[&index],
+        &[(&index, permissive)],
         "gpl-xhci",
         "drivers/usb/none.c",
         1,
         None,
-        permissive,
     )
     .expect_err("missing");
     assert_eq!(
         hidden.to_string().replace("core.c", "X"),
         missing.to_string().replace("none.c", "X")
     );
-    let listing = tools::refs_search(&[&index], "xhci_ring_alloc_gpl", None, permissive, None)
+    let listing = tools::refs_search(&[(&index, permissive)], "xhci_ring_alloc_gpl", None, None)
         .expect("searching");
     assert_eq!(listing, "No code for “xhci_ring_alloc_gpl”.");
 }
@@ -281,12 +279,11 @@ fn reading_returns_the_piece_of_a_line_or_the_lines_asked() {
     assert_eq!(asked.enclosing, None);
 
     let text = tools::refs_read(
-        &[&index],
+        &[(&index, LicenseClass::Permissive)],
         "bsd-xhci",
         "usb/xhci.c",
         4,
         None,
-        LicenseClass::Permissive,
     )
     .expect("reading");
     assert!(
@@ -442,16 +439,13 @@ fn the_tools_search_and_read_several_libraries_together() {
     update(&first_index, &first.load());
     let second_index = CodeIndex::open_in_memory().expect("index");
     update(&second_index, &second.load());
-    let indexes = [&first_index, &second_index];
+    let indexes = [
+        (&first_index, LicenseClass::Permissive),
+        (&second_index, LicenseClass::Permissive),
+    ];
 
-    let listing = tools::refs_search(
-        &indexes,
-        "xhci_ring_alloc",
-        None,
-        LicenseClass::Permissive,
-        Some(3),
-    )
-    .expect("searching");
+    let listing =
+        tools::refs_search(&indexes, "xhci_ring_alloc", None, Some(3)).expect("searching");
     let entries: Vec<&str> = listing
         .lines()
         .filter_map(|line| line.split_once("entry `"))
@@ -471,17 +465,39 @@ fn the_tools_search_and_read_several_libraries_together() {
         "{listing}"
     );
 
-    let read = tools::refs_read(
-        &indexes,
-        "redox-xhci",
-        "xhcid/ring.rs",
-        2,
-        None,
-        LicenseClass::Permissive,
-    )
-    .expect("reading");
+    let read = tools::refs_read(&indexes, "redox-xhci", "xhcid/ring.rs", 2, None).expect("reading");
     assert!(
         read.starts_with(&format!("`redox-xhci@{COMMIT}:xhcid/ring.rs:1-2`")),
         "{read}"
+    );
+}
+
+#[test]
+fn each_library_has_its_own_limit_for_the_same_reader() {
+    let first = mixed_library();
+    let first_index = CodeIndex::open_in_memory().expect("index");
+    update(&first_index, &first.load());
+    let second = TestLibrary::new(vec![entry(
+        "other-gpl",
+        "GPL-2.0-only",
+        "copyleft",
+        &["src"],
+    )]);
+    second.download("other-gpl", COMMIT, &[("src/core.c", GPL_C)]);
+    let second_index = CodeIndex::open_in_memory().expect("index");
+    update(&second_index, &second.load());
+
+    // All of the first library, only the permissive code of the second.
+    let indexes = [
+        (&first_index, LicenseClass::Copyleft),
+        (&second_index, LicenseClass::Permissive),
+    ];
+    let listing =
+        tools::refs_search(&indexes, "xhci_ring_alloc_gpl", None, None).expect("searching");
+    assert!(listing.contains("entry `gpl-xhci`"), "{listing}");
+    assert!(!listing.contains("other-gpl"), "{listing}");
+    assert!(
+        tools::refs_read(&indexes, "other-gpl", "src/core.c", 1, None).is_err(),
+        "the copyleft code of the second library is hidden"
     );
 }

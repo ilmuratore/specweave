@@ -859,7 +859,7 @@ impl AcpConnection {
 
     fn mcp_servers_for_project(&self, project: &Entity<Project>, cx: &App) -> Vec<acp::McpServer> {
         let capabilities = &self.agent_capabilities.mcp_capabilities;
-        mcp_configurations_for_project(project, cx)
+        mcp_configurations_for_project(&self.id, project, cx)
             .into_iter()
             .filter_map(|(name, configuration)| mcp_server(name, &configuration, capabilities))
             .collect()

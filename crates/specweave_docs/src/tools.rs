@@ -225,29 +225,31 @@ pub fn read_page(index: &Index, id: &str, page: u32) -> Result<String> {
     Ok(format!("{citation}\n{}\n\n{text}", document.title))
 }
 
+/// The indexes of the code libraries a reader may use, each with the least strict class of code
+/// the reader may see in it.
+pub type CodeIndexes<'a> = [(&'a CodeIndex, LicenseClass)];
+
 /// Runs `refs_search` on the indexes of the code libraries: the pieces of code that match, one
-/// numbered entry each, the best of all the libraries first. Code the reader may not see, by
-/// `max_class`, is neither returned nor named.
+/// numbered entry each, the best of all the libraries first. Code the reader may not see is
+/// neither returned nor named.
 pub fn refs_search(
-    indexes: &[&CodeIndex],
+    indexes: &CodeIndexes<'_>,
     query: &str,
     entry: Option<String>,
-    max_class: LicenseClass,
     limit: Option<u32>,
 ) -> Result<String> {
     let limit = limit
         .unwrap_or(DEFAULT_REFS_RESULTS)
         .clamp(1, MAX_REFS_RESULTS);
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    let code_query = CodeQuery {
-        text: query.to_string(),
-        entry,
-        max_class,
-        limit,
-    };
     let mut hits = Vec::new();
-    for index in indexes {
-        hits.extend(index.search(&code_query)?);
+    for (index, max_class) in indexes {
+        hits.extend(index.search(&CodeQuery {
+            text: query.to_string(),
+            entry: entry.clone(),
+            max_class: *max_class,
+            limit,
+        })?);
     }
     // Each index ranks its own hits; the exact names and then the bm25 ranks order them all.
     hits.sort_by(|a, b| b.exact.cmp(&a.exact).then(a.rank.total_cmp(&b.rank)));
@@ -275,19 +277,18 @@ pub fn refs_search(
 }
 
 /// Runs `refs_read` on the indexes of the code libraries: the citation, where the lines are and
-/// the code with line numbers. A file the reader may not see, by `max_class`, is reported like
-/// one that is not in the library.
+/// the code with line numbers. A file the reader may not see is reported like one that is not in
+/// the library.
 pub fn refs_read(
-    indexes: &[&CodeIndex],
+    indexes: &CodeIndexes<'_>,
     entry: &str,
     path: &str,
     start: u32,
     end: Option<u32>,
-    max_class: LicenseClass,
 ) -> Result<String> {
     let mut excerpt = None;
-    for index in indexes {
-        excerpt = index.read(entry, path, start, end, max_class)?;
+    for (index, max_class) in indexes {
+        excerpt = index.read(entry, path, start, end, *max_class)?;
         if excerpt.is_some() {
             break;
         }

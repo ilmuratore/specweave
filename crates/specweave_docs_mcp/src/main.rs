@@ -1,6 +1,8 @@
-//! `specweave-docs-mcp --index <path> [--refs <path>]...`: serves the documentation index of
-//! SpecWeave, and the indexes of its code libraries, over MCP, one JSON-RPC message per line on
-//! stdin and stdout. Diagnostics go to stderr, since stdout belongs to the protocol.
+//! `specweave-docs-mcp --index <path> [--refs <path> | --refs-all <path>]...`: serves the
+//! documentation index of SpecWeave, and the indexes of its code libraries, over MCP, one
+//! JSON-RPC message per line on stdin and stdout. Of a library given with `--refs` only the
+//! permissive code is served, of one given with `--refs-all` all of it: SpecWeave chooses by the
+//! role of the agent that starts the server. Diagnostics go to stderr, since stdout belongs to the protocol.
 //! `docs_extract` uses the local models from the `models` folder next to the index, when
 //! SpecWeave has downloaded it.
 
@@ -10,7 +12,11 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
-use specweave_docs::{Index, llm::models_directory, refs::CodeIndex};
+use specweave_docs::{
+    Index,
+    llm::models_directory,
+    refs::{CodeIndex, LicenseClass},
+};
 use specweave_docs_mcp::Server;
 
 fn main() -> Result<()> {
@@ -19,8 +25,9 @@ fn main() -> Result<()> {
         .with_context(|| format!("opening the documentation index {}", index_path.display()))?;
     let refs = refs_paths
         .iter()
-        .map(|path| {
+        .map(|(path, class)| {
             CodeIndex::open(path)
+                .map(|index| (index, *class))
                 .with_context(|| format!("opening the code index {}", path.display()))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -42,10 +49,13 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-const USAGE: &str = "usage: specweave-docs-mcp --index <path of the SpecWeave documentation index> [--refs <path of a code index>]...";
+const USAGE: &str = "usage: specweave-docs-mcp --index <path of the SpecWeave documentation index> [--refs <path of a code index, permissive code only> | --refs-all <path of a code index, all its code>]...";
+
+/// The code indexes of the command line, each with the class of code it may serve.
+type CodeIndexPaths = Vec<(PathBuf, LicenseClass)>;
 
 /// The documentation index and the code indexes named on the command line.
-fn arguments(mut arguments: impl Iterator<Item = String>) -> Result<(PathBuf, Vec<PathBuf>)> {
+fn arguments(mut arguments: impl Iterator<Item = String>) -> Result<(PathBuf, CodeIndexPaths)> {
     let index = match (arguments.next().as_deref(), arguments.next()) {
         (Some("--index"), Some(path)) => PathBuf::from(path),
         _ => bail!(USAGE),
@@ -53,7 +63,8 @@ fn arguments(mut arguments: impl Iterator<Item = String>) -> Result<(PathBuf, Ve
     let mut refs = Vec::new();
     while let Some(flag) = arguments.next() {
         match (flag.as_str(), arguments.next()) {
-            ("--refs", Some(path)) => refs.push(PathBuf::from(path)),
+            ("--refs", Some(path)) => refs.push((PathBuf::from(path), LicenseClass::Permissive)),
+            ("--refs-all", Some(path)) => refs.push((PathBuf::from(path), LicenseClass::Copyleft)),
             _ => bail!(USAGE),
         }
     }
@@ -65,7 +76,7 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
-    fn parse(line: &str) -> Result<(PathBuf, Vec<PathBuf>)> {
+    fn parse(line: &str) -> Result<(PathBuf, CodeIndexPaths)> {
         arguments(line.split_whitespace().map(str::to_string))
     }
 
@@ -76,10 +87,13 @@ mod tests {
             (PathBuf::from("docs.db"), vec![])
         );
         assert_eq!(
-            parse("--index docs.db --refs a.db --refs b.db").expect("arguments"),
+            parse("--index docs.db --refs a.db --refs-all b.db").expect("arguments"),
             (
                 PathBuf::from("docs.db"),
-                vec![PathBuf::from("a.db"), PathBuf::from("b.db")]
+                vec![
+                    (PathBuf::from("a.db"), LicenseClass::Permissive),
+                    (PathBuf::from("b.db"), LicenseClass::Copyleft),
+                ]
             )
         );
         for wrong in [
@@ -87,6 +101,7 @@ mod tests {
             "--refs a.db",
             "--index",
             "--index docs.db --refs",
+            "--index docs.db --refs-all",
             "--index docs.db x y",
         ] {
             assert!(parse(wrong).is_err(), "{wrong:?}");

@@ -8539,25 +8539,31 @@ impl ThreadView {
             );
 
         // SpecWeave: sends the response to another agent, chosen in a list.
-        let send_response_button = Self::agent_message_copy_index(
-            thread.read(cx).entries(),
-            entry_ix,
-            cx,
-        )
-        .map(|response_index| {
-            let thread = thread.clone();
-            IconButton::new(("send_agent_response", entry_ix), IconName::ReplyArrowRight)
-                .icon_size(IconSize::Small)
-                .icon_color(Color::Muted)
-                .tooltip(Tooltip::text("Send This Response to Another Agent"))
-                .on_click(move |_, window, cx| {
-                    let entries = thread.read(cx).entries();
-                    if let Some(text) = Self::get_agent_message_content(entries, response_index, cx)
-                    {
-                        window.dispatch_action(Box::new(crate::SendResponseToAgent { text }), cx);
-                    }
-                })
-        });
+        let send_response_button =
+            Self::agent_message_copy_index(thread.read(cx).entries(), entry_ix, cx).map(
+                |response_index| {
+                    let thread = thread.clone();
+                    let from_agent = self.agent_id.0.to_string();
+                    IconButton::new(("send_agent_response", entry_ix), IconName::ReplyArrowRight)
+                        .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
+                        .tooltip(Tooltip::text("Send This Response to Another Agent"))
+                        .on_click(move |_, window, cx| {
+                            let entries = thread.read(cx).entries();
+                            if let Some(text) =
+                                Self::get_agent_message_content(entries, response_index, cx)
+                            {
+                                window.dispatch_action(
+                                    Box::new(crate::SendResponseToAgent {
+                                        text,
+                                        from_agent: Some(from_agent.clone()),
+                                    }),
+                                    cx,
+                                );
+                            }
+                        })
+                },
+            );
 
         let scroll_to_recent_user_prompt = IconButton::new(
             ("scroll_to_recent_user_prompt", entry_ix),

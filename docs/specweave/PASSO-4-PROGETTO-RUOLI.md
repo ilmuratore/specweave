@@ -37,6 +37,8 @@ Due parti:
 
    Il percorso della biblioteca su ogni computer resta nelle impostazioni di SpecWeave (`specweave.docs.library`): nel repository va solo il nome, e SpecWeave avvisa se la biblioteca aperta ha un nome diverso.
 
+   Lo schema 2 aggiunge le biblioteche del progetto e quelle che ogni ruolo legge (`libraries`): vedi il [passo 6](PASSO-6-RIFERIMENTI-PLUGIN.md#lotto-6c--biblioteche-consentite-per-ruolo).
+
 2. **Testo**, consegnato agli agenti: che cos'è il progetto e **dove** stanno regole, stato e lavoro in corso, senza ripeterli. Per Torven, fino a K7:
 
    - regole: `docs/governance/GOVERNANCE.md` e, per chi implementa, il documento delle regole operative (vedi sotto);

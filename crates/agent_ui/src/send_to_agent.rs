@@ -25,6 +25,10 @@ pub struct SendResponseToAgent {
     /// The text of the response.
     #[serde(default)]
     pub text: String,
+    /// The id of the agent that wrote the response, so that SpecWeave can refuse to pass code it
+    /// read to an agent that may not read it.
+    #[serde(default)]
+    pub from_agent: Option<String>,
 }
 
 /// What a conversation started by [`AgentPanel::send_text_to_agent`] begins with.

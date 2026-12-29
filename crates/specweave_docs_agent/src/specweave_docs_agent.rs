@@ -1,11 +1,11 @@
 //! The documentation tools for agents: native tools for the built-in agent, and the
 //! `specweave-docs` MCP server for external agents (Claude Agent, Codex). Both take their text
-//! from `specweave_docs::tools`.
+//! from `specweave_docs::tools`. Of the code libraries, each agent gets only what its role in the
+//! project file allows (`access`).
 
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+mod access;
+
+use std::{path::Path, sync::Arc};
 
 use agent::{AgentTool, ToolCallEventStream, ToolInput};
 use agent_client_protocol::v2::schema as acp;
@@ -21,24 +21,44 @@ use serde::{Deserialize, Serialize};
 use specweave_docs::{refs::LicenseClass, tools};
 use specweave_docs_ui::{DocsStore, RefsStore};
 
+use crate::access::{code_libraries_for, with_code_arguments};
+
 /// The id of the MCP server, also the key of its entry in `context_servers` of the default
 /// settings: external agents only receive servers that the settings list.
 const MCP_SERVER_ID: &str = "specweave-docs";
 const MCP_SERVER_EXECUTABLE: &str = "specweave-docs-mcp";
-/// The code the agents may read in the code libraries. Until the roles say which libraries each
-/// agent may read (lot 6c), every agent sees permissive code only, so that copyleft code never
-/// reaches the agent that implements.
-pub const REFS_MAX_CLASS: LicenseClass = LicenseClass::Permissive;
+/// The code libraries an agent may read, by name, each with the least strict class of code it
+/// may see in it.
+type CodeLibraryAccess = Arc<[(String, LicenseClass)]>;
 
 pub fn init(cx: &mut App) {
     agent::register_additional_tools(cx, |thread, cx| {
         thread.add_tool(DocsExtractTool);
         thread.add_tool(DocsSearchTool);
         thread.add_tool(DocsReadPageTool);
-        if RefsStore::is_configured(cx) {
-            thread.add_tool(RefsSearchTool);
-            thread.add_tool(RefsReadTool);
+        // Fixed for the conversation, from the role of the built-in agent when it starts.
+        let project = thread.project().clone();
+        let access: CodeLibraryAccess = code_libraries_for(&agent::ZED_AGENT_ID.0, &project, cx)
+            .into_iter()
+            .map(|(name, _, class)| (name, class))
+            .collect();
+        if !access.is_empty() {
+            thread.add_tool(RefsSearchTool {
+                access: access.clone(),
+            });
+            thread.add_tool(RefsReadTool { access });
         }
+    });
+    // Each external agent receives the server with the code indexes its role allows, and
+    // nothing of the libraries it may not read.
+    agent_servers::register_mcp_command_adjuster(cx, |agent, project, name, command, cx| {
+        if name != MCP_SERVER_ID {
+            return None;
+        }
+        let libraries = code_libraries_for(&agent.0, project, cx);
+        let mut command = command.clone();
+        command.args = with_code_arguments(&command.args, &libraries);
+        Some(command)
     });
     register_mcp_server(cx);
 }
@@ -71,19 +91,6 @@ fn mcp_server_command(directory: &Path, index: &Path) -> Option<ContextServerCom
     })
 }
 
-/// `command` with the indexes of the code libraries, which the server serves as permissive code
-/// only, like the built-in agent ([`REFS_MAX_CLASS`]).
-fn with_code_indexes(
-    mut command: ContextServerCommand,
-    indexes: &[PathBuf],
-) -> ContextServerCommand {
-    for index in indexes {
-        command.args.push("--refs".to_string());
-        command.args.push(index.to_string_lossy().into_owned());
-    }
-    command
-}
-
 fn register_mcp_server_command(command: ContextServerCommand, cx: &mut App) {
     ContextServerDescriptorRegistry::default_global(cx).update(cx, |registry, cx| {
         registry.register_context_server_descriptor(
@@ -99,19 +106,14 @@ struct DocsMcpServer {
 }
 
 impl ContextServerDescriptor for DocsMcpServer {
-    /// The command as the settings are when an agent starts the server, so that it serves the
-    /// code libraries configured then.
+    /// The command without code libraries: an external agent receives them from the adjuster
+    /// registered in [`init`], by its role.
     fn command(
         &self,
         _worktree_store: Entity<WorktreeStore>,
-        cx: &AsyncApp,
+        _cx: &AsyncApp,
     ) -> Task<Result<ContextServerCommand>> {
-        let indexes = cx.update(|cx| {
-            RefsStore::try_global(cx)
-                .map(|store| store.read(cx).index_paths())
-                .unwrap_or_default()
-        });
-        Task::ready(Ok(with_code_indexes(self.command.clone(), &indexes)))
+        Task::ready(Ok(self.command.clone()))
     }
 
     fn configuration(
@@ -319,7 +321,9 @@ pub struct RefsSearchToolInput {
     pub limit: Option<u32>,
 }
 
-pub struct RefsSearchTool;
+pub struct RefsSearchTool {
+    access: CodeLibraryAccess,
+}
 
 impl AgentTool for RefsSearchTool {
     type Input = RefsSearchToolInput;
@@ -353,18 +357,13 @@ impl AgentTool for RefsSearchTool {
         cx: &mut App,
     ) -> Task<Result<Self::Output, Self::Output>> {
         let store = RefsStore::global(cx);
+        let access = self.access.clone();
         cx.spawn(async move |cx| {
             let input = input.recv().await.map_err(|error| error.to_string())?;
             store
                 .read_with(cx, |store, cx| {
-                    store.read_indexes(cx, move |indexes| {
-                        tools::refs_search(
-                            indexes,
-                            &input.query,
-                            input.entry,
-                            REFS_MAX_CLASS,
-                            input.limit,
-                        )
+                    store.read_indexes(&access, cx, move |indexes| {
+                        tools::refs_search(indexes, &input.query, input.entry, input.limit)
                     })
                 })
                 .await
@@ -386,7 +385,9 @@ pub struct RefsReadToolInput {
     pub end: Option<u32>,
 }
 
-pub struct RefsReadTool;
+pub struct RefsReadTool {
+    access: CodeLibraryAccess,
+}
 
 impl AgentTool for RefsReadTool {
     type Input = RefsReadToolInput;
@@ -420,19 +421,13 @@ impl AgentTool for RefsReadTool {
         cx: &mut App,
     ) -> Task<Result<Self::Output, Self::Output>> {
         let store = RefsStore::global(cx);
+        let access = self.access.clone();
         cx.spawn(async move |cx| {
             let input = input.recv().await.map_err(|error| error.to_string())?;
             store
                 .read_with(cx, |store, cx| {
-                    store.read_indexes(cx, move |indexes| {
-                        tools::refs_read(
-                            indexes,
-                            &input.entry,
-                            &input.path,
-                            input.start,
-                            input.end,
-                            REFS_MAX_CLASS,
-                        )
+                    store.read_indexes(&access, cx, move |indexes| {
+                        tools::refs_read(indexes, &input.entry, &input.path, input.start, input.end)
                     })
                 })
                 .await
@@ -489,21 +484,6 @@ mod tests {
         assert_eq!(
             command.args,
             vec!["--index".to_string(), "index.db".to_string()]
-        );
-        let with_refs = with_code_indexes(
-            command,
-            &[PathBuf::from("refs/a.db"), PathBuf::from("refs/b.db")],
-        );
-        assert_eq!(
-            with_refs.args,
-            [
-                "--index",
-                "index.db",
-                "--refs",
-                "refs/a.db",
-                "--refs",
-                "refs/b.db"
-            ]
         );
     }
 

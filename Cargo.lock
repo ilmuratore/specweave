@@ -386,6 +386,7 @@ dependencies = [
  "chrono",
  "client",
  "collections",
+ "context_server",
  "env_logger 0.11.8",
  "feature_flags",
  "fs",
@@ -17801,6 +17802,7 @@ version = "0.1.0"
 dependencies = [
  "agent",
  "agent-client-protocol",
+ "agent_servers",
  "agent_settings",
  "anyhow",
  "context_server",
@@ -17815,6 +17817,7 @@ dependencies = [
  "settings",
  "specweave_docs",
  "specweave_docs_ui",
+ "specweave_project",
  "tempfile",
  "util",
  "workspace",

@@ -72,12 +72,12 @@ async fn indexes_the_configured_code_libraries_and_reads_them_together(cx: &mut 
     wait_until_idle(&store, cx).await;
 
     store.read_with(cx, |store, _| {
-        // The library that cannot be searched is not given to the MCP server, and has no index.
+        // The library that cannot be searched is given to no agent, and has no index.
         assert_eq!(
-            store.index_paths(),
+            store.searchable(),
             vec![
-                code_index_file(&index_dir, &first),
-                code_index_file(&index_dir, &second),
+                ("first".to_string(), code_index_file(&index_dir, &first)),
+                ("second".to_string(), code_index_file(&index_dir, &second)),
             ]
         );
         assert!(!code_index_file(&index_dir, &clash).exists());
@@ -90,31 +90,55 @@ async fn indexes_the_configured_code_libraries_and_reads_them_together(cx: &mut 
             Some("entry `alpha` is also in the code library `first`: ids must be unique across the libraries")
         );
     });
-    assert!(cx.update(|cx| RefsStore::is_configured(cx)));
 
+    let both = vec![
+        ("first".to_string(), LicenseClass::Permissive),
+        ("second".to_string(), LicenseClass::Copyleft),
+        ("clash".to_string(), LicenseClass::Copyleft),
+    ];
     let search = store.read_with(cx, |store, cx| {
-        store.read_indexes(cx, |indexes| {
-            tools::refs_search(indexes, "ring init", None, LicenseClass::Permissive, None)
+        store.read_indexes(&both, cx, |indexes| {
+            assert_eq!(
+                indexes.iter().map(|(_, class)| *class).collect::<Vec<_>>(),
+                vec![LicenseClass::Permissive, LicenseClass::Copyleft]
+            );
+            tools::refs_search(indexes, "ring init", None, None)
         })
     });
     let listing = search.await.expect("search");
     assert!(listing.contains("function `alpha_ring_init`"), "{listing}");
     assert!(listing.contains("function `beta_ring_init`"), "{listing}");
     assert!(!listing.contains("clash_ring_init"), "{listing}");
+
+    // Only the libraries the reader may use are searched.
+    let only_second = vec![("second".to_string(), LicenseClass::Permissive)];
+    let search = store.read_with(cx, |store, cx| {
+        store.read_indexes(&only_second, cx, |indexes| {
+            tools::refs_search(indexes, "ring init", None, None)
+        })
+    });
+    let listing = search.await.expect("search");
+    assert!(!listing.contains("alpha_ring_init"), "{listing}");
+    let none = store.read_with(cx, |store, cx| store.read_indexes(&[], cx, |_| Ok(())));
+    let error = none.await.expect_err("no library open");
+    assert!(
+        error.to_string().contains("no code library is open to you"),
+        "{error}"
+    );
 }
 
 #[gpui::test]
-async fn without_code_libraries_the_agents_get_no_refs_tools(cx: &mut TestAppContext) {
+async fn without_code_libraries_there_is_nothing_to_read(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().expect("temporary directory");
     cx.update(|cx| {
         let settings = SettingsStore::test(cx);
         cx.set_global(settings);
-        assert!(!RefsStore::is_configured(cx));
+        assert!(RefsStore::try_global(cx).is_none());
         init(directory.path().to_path_buf(), cx);
-        assert!(!RefsStore::is_configured(cx));
+        assert!(RefsStore::global(cx).read(cx).searchable().is_empty());
     });
     let store = cx.update(|cx| RefsStore::global(cx));
-    let read = store.read_with(cx, |store, cx| store.read_indexes(cx, |_| Ok(())));
+    let read = store.read_with(cx, |store, cx| store.read_indexes(&[], cx, |_| Ok(())));
     let error = read.await.expect_err("no library");
     assert!(
         error.to_string().contains("no code library is configured"),

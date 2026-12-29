@@ -1,6 +1,6 @@
 # Passo 6 — Codice di riferimento e plugin
 
-Stato: **approvato** il 2026-12-29 (decisioni D-6.1–D-6.10). Sostituisce la prima stesura dello stesso giorno, che mescolava SpecWeave con un progetto che lo usa. Cinque lotti: 6a–6e; 6a realizzato; 6b diviso in 6b-1 (motore), 6b-2 (più biblioteche, interfaccia e strumenti per gli agenti), entrambi realizzati, e 6b-3 (rimandi dall'editor), da fare. Le prove su Windows con una biblioteca vera si fanno alla fine del passo.
+Stato: **approvato** il 2026-12-29 (decisioni D-6.1–D-6.10). Sostituisce la prima stesura dello stesso giorno, che mescolava SpecWeave con un progetto che lo usa. Cinque lotti: 6a–6e; 6a e 6c realizzati; 6b diviso in 6b-1 (motore), 6b-2 (più biblioteche, interfaccia e strumenti per gli agenti), entrambi realizzati, e 6b-3 (rimandi dall'editor), da fare. Le prove su Windows con una biblioteca vera si fanno alla fine del passo.
 
 ## Obiettivo
 
@@ -92,6 +92,15 @@ roles:
 - SpecWeave applica il limite dentro il motore: il server MCP avviato per un ruolo apre solo gli indici consentiti, e `refs_search` non restituisce né nomina le voci escluse. Non basta un'istruzione nel prompt, perché un agente può ignorarla.
 - La conversazione di un ruolo non si inoltra con «Invia a…» a un ruolo con meno biblioteche: passa solo un documento rivisto (6d).
 - Limite: SpecWeave non impedisce a un agente di leggere file fuori dalla biblioteca con i suoi strumenti di sistema. Il clone di una biblioteca copyleft va tenuto fuori dalle cartelle che apre chi implementa, e il progetto deve scriverlo nelle sue regole.
+
+**6c come realizzato:**
+
+- File di progetto, schema 2 (lo schema 1 resta valido e non ha biblioteche): `libraries` in cima elenca le biblioteche del progetto per il nome del loro catalogo; `libraries` di un ruolo elenca quelle che il ruolo legge, ciascuna con `:permissive` se ne legge solo il codice permissivo. Sono errori: `libraries` con lo schema 1, nomi ripetuti, un suffisso diverso da `:permissive`, una biblioteca di un ruolo che `libraries` in cima non elenca.
+- La regola (`specweave_project::code_access`): un ruolo senza `libraries` non legge biblioteche di codice; una biblioteca che il progetto non elenca non la legge nessuno; senza file di progetto, o per un agente senza ruolo, solo il codice permissivo. Il codice copyleft richiede quindi sempre una scelta esplicita in un ruolo. Un file di progetto non valido non dà biblioteche di codice a nessuno, perché un errore di battitura non deve allargare l'accesso.
+- Ogni agente riceve solo le sue biblioteche, ciascuna con il suo limite: l'agente integrato (id `Zed Agent`) le riceve negli strumenti quando inizia la conversazione; un agente esterno riceve il server MCP con `--refs <indice>` (solo codice permissivo) o `--refs-all <indice>` (tutto) per le sole biblioteche che il ruolo legge. Per questo `agent_servers` ha un aggancio di poche righe, `register_mcp_command_adjuster`, con cui SpecWeave adatta il comando del proprio server all'agente che apre la sessione; il comando registrato non ha biblioteche di codice.
+- Il testo di progetto dato a un agente dice quali biblioteche di codice legge.
+- «Invia a…» dal pulsante sotto una risposta sa quale agente l'ha scritta: se quell'agente legge, in una biblioteca, più codice di quello scelto, la risposta non passa e SpecWeave chiede di passare una specifica rivista (6d). Il testo selezionato o copiato non ha un autore noto e passa come prima: è il limite di questo controllo.
+- Test: regola di accesso, errori del file, passaggio fra agenti e testo di progetto (`specweave_project`); argomenti del server per biblioteca e classe (`specweave_docs_agent/src/access.rs`); `--refs-all` e codice copyleft servito solo così (`specweave_docs_mcp`); limiti diversi per biblioteca con lo stesso lettore (`refs/index/tests.rs`); lettura solo delle biblioteche consentite (`refs_store/tests.rs`).
 
 ## Lotto 6d — flusso clean room
 

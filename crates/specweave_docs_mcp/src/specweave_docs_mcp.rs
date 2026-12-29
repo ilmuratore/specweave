@@ -25,9 +25,6 @@ says more.";
 const REFS_INSTRUCTIONS: &str = " The code reference library holds source code of other \
 projects, pinned to a commit: refs_search finds functions, types and macros by name or by words, \
 refs_read reads them with line numbers. Quote their citations too.";
-/// The code this server serves from the code libraries. Until the roles say which libraries each
-/// agent may read, every agent sees permissive code only, as in SpecWeave's built-in agent.
-const REFS_MAX_CLASS: LicenseClass = LicenseClass::Permissive;
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -38,8 +35,9 @@ pub struct Server {
     index: Index,
     /// Started on the first `docs_extract` and kept for the session.
     models: Mutex<LocalModels>,
-    /// The indexes of the code libraries; with none, the `refs_` tools are not offered.
-    refs: Vec<CodeIndex>,
+    /// The indexes of the code libraries, each with the least strict class of code the agent may
+    /// read in it; with none, the `refs_` tools are not offered.
+    refs: Vec<(CodeIndex, LicenseClass)>,
 }
 
 #[derive(Deserialize)]
@@ -115,14 +113,19 @@ impl Server {
         }
     }
 
-    /// Serves the code libraries of `refs` as well, with the `refs_` tools.
-    pub fn with_code_indexes(mut self, refs: Vec<CodeIndex>) -> Self {
+    /// Serves the code libraries of `refs` as well, with the `refs_` tools: of each index, the
+    /// code up to its class. SpecWeave chooses the indexes and classes by the role of the agent
+    /// that starts the server.
+    pub fn with_code_indexes(mut self, refs: Vec<(CodeIndex, LicenseClass)>) -> Self {
         self.refs = refs;
         self
     }
 
-    fn code_indexes(&self) -> Vec<&CodeIndex> {
-        self.refs.iter().collect()
+    fn code_indexes(&self) -> Vec<(&CodeIndex, LicenseClass)> {
+        self.refs
+            .iter()
+            .map(|(index, class)| (index, *class))
+            .collect()
     }
 
     /// Handles one JSON-RPC message and returns the response, or nothing for notifications.
@@ -230,7 +233,6 @@ impl Server {
                             &self.code_indexes(),
                             &arguments.query,
                             arguments.entry,
-                            REFS_MAX_CLASS,
                             arguments.limit,
                         )
                     })
@@ -245,7 +247,6 @@ impl Server {
                             &arguments.path,
                             arguments.start,
                             arguments.end,
-                            REFS_MAX_CLASS,
                         )
                     })
             }
@@ -692,7 +693,8 @@ mod tests {
     fn serves_the_permissive_code_of_the_code_libraries() {
         let (_directory, server) = server();
         let refs = tempfile::tempdir().expect("temporary directory");
-        let server = server.with_code_indexes(vec![code_index(refs.path())]);
+        let server =
+            server.with_code_indexes(vec![(code_index(refs.path()), LicenseClass::Permissive)]);
         let list = request(
             &server,
             json!({ "jsonrpc": "2.0", "id": 30, "method": "tools/list" }),
@@ -741,6 +743,18 @@ mod tests {
             tool_text(&read),
             ("`src/xhci.c` of `gpl` is not in the code library", true)
         );
+
+        // With all the code of the library, the copyleft entry is there too.
+        let refs_all = tempfile::tempdir().expect("temporary directory");
+        let (_documents, server) = self::server();
+        let server =
+            server.with_code_indexes(vec![(code_index(refs_all.path()), LicenseClass::Copyleft)]);
+        let search = request(
+            &server,
+            json!({ "jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": { "name": "refs_search", "arguments": { "query": "xhci" } } }),
+        );
+        let (text, _) = tool_text(&search);
+        assert!(text.contains("xhci_gpl_init"), "{text}");
     }
 
     #[test]

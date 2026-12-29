@@ -13,8 +13,8 @@ use gpui::{
 use picker::{Picker, PickerDelegate};
 use project::AgentId;
 use settings::Settings as _;
-use specweave_docs_ui::DocsSettings;
-use specweave_project::{Project, SkillsReport};
+use specweave_docs_ui::{DocsSettings, RefsStore};
+use specweave_project::{Project, SkillsReport, wider_code_access};
 use ui::{ListItem, ListItemSpacing, prelude::*};
 use workspace::{ModalView, Toast, Workspace, notifications::NotificationId};
 
@@ -44,7 +44,7 @@ pub fn init(cx: &mut App) {
                     );
                     return;
                 };
-                AgentChooser::open(workspace, Purpose::Send(text), window, cx);
+                AgentChooser::open(workspace, Purpose::Send { text, from: None }, window, cx);
             })
             .register_action(|workspace, _: &NewAgentConversation, window, cx| {
                 AgentChooser::open(workspace, Purpose::NewConversation, window, cx);
@@ -57,7 +57,15 @@ pub fn init(cx: &mut App) {
                 if action.text.trim().is_empty() {
                     return;
                 }
-                AgentChooser::open(workspace, Purpose::Send(action.text.clone()), window, cx);
+                AgentChooser::open(
+                    workspace,
+                    Purpose::Send {
+                        text: action.text.clone(),
+                        from: action.from_agent.clone(),
+                    },
+                    window,
+                    cx,
+                );
             });
     })
     .detach();
@@ -184,7 +192,11 @@ fn notify(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>)
 
 #[derive(Clone)]
 enum Purpose {
-    Send(String),
+    /// Sends `text`; `from` is the agent that wrote it, when it is the response of an agent.
+    Send {
+        text: String,
+        from: Option<String>,
+    },
     NewConversation,
 }
 
@@ -300,6 +312,31 @@ impl AgentChooserDelegate {
     }
 }
 
+impl AgentChooserDelegate {
+    /// The first code library of which `from` may read more than `to`, among those of the
+    /// project and those SpecWeave can search.
+    fn wider_access(&self, from: &str, to: &str, cx: &App) -> Option<String> {
+        let mut libraries: Vec<String> = RefsStore::try_global(cx)
+            .map(|store| {
+                store
+                    .read(cx)
+                    .searchable()
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(listed) = self
+            .project_file
+            .as_ref()
+            .and_then(|project| project.libraries.as_ref())
+        {
+            libraries.extend(listed.iter().cloned());
+        }
+        wider_code_access(self.project_file.as_ref(), from, to, &libraries).map(str::to_string)
+    }
+}
+
 impl PickerDelegate for AgentChooserDelegate {
     type ListItem = ListItem;
 
@@ -309,7 +346,7 @@ impl PickerDelegate for AgentChooserDelegate {
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
         match self.purpose {
-            Purpose::Send(_) => "Send to…".into(),
+            Purpose::Send { .. } => "Send to…".into(),
             Purpose::NewConversation => "New conversation with…".into(),
         }
     }
@@ -338,6 +375,21 @@ impl PickerDelegate for AgentChooserDelegate {
     fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
         if let Some(choice) = self.choices.get(self.selected_index) {
             let agent = choice.id.clone();
+            if let Purpose::Send {
+                from: Some(from), ..
+            } = &self.purpose
+                && let Some(library) = self.wider_access(from, &agent.0, cx)
+            {
+                let message = format!(
+                    "This response may hold code of `{library}` that {} may not read: pass it a reviewed specification instead.",
+                    choice.name
+                );
+                self.workspace
+                    .update(cx, |workspace, cx| notify(workspace, &message, cx))
+                    .ok();
+                self.dismissed(window, cx);
+                return;
+            }
             let new_conversation = self.new_conversation(&agent.0);
             let purpose = self.purpose.clone();
             let workspace = self.workspace.clone();
@@ -356,7 +408,7 @@ impl PickerDelegate for AgentChooserDelegate {
                     return;
                 };
                 panel.update(cx, |panel, cx| match purpose {
-                    Purpose::Send(text) => {
+                    Purpose::Send { text, .. } => {
                         panel.send_text_to_agent(agent, text, new_conversation, window, cx)
                     }
                     Purpose::NewConversation => {

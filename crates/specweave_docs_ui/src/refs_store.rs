@@ -19,7 +19,9 @@ use futures::{
 use gpui::{App, AppContext as _, Context, Entity, Global, PathPromptOptions, Task, TaskExt as _};
 use settings::{Settings as _, SettingsStore};
 use sha2::{Digest as _, Sha256};
-use specweave_docs::refs::{CodeIndex, CodeIndexStatus, CodeLibrary, CodeUpdateProgress};
+use specweave_docs::refs::{
+    CodeIndex, CodeIndexStatus, CodeLibrary, CodeUpdateProgress, LicenseClass,
+};
 use util::ResultExt as _;
 
 use crate::DocsSettings;
@@ -32,7 +34,8 @@ pub struct RefsStore {
     roots: Vec<PathBuf>,
     index_dir: PathBuf,
     libraries: Vec<RefsLibrary>,
-    readers: Vec<Arc<Mutex<CodeIndex>>>,
+    /// The index of each searchable library, by the name in its catalog.
+    readers: Vec<(String, Arc<Mutex<CodeIndex>>)>,
     state: RefsState,
     cancel: Arc<AtomicBool>,
     indexing: Option<Task<()>>,
@@ -145,29 +148,22 @@ impl RefsStore {
             .map(|store| store.0.clone())
     }
 
-    /// Whether any code library is configured, so that the agents get the `refs_` tools.
-    pub fn is_configured(cx: &App) -> bool {
-        Self::try_global(cx).is_some_and(|store| !store.read(cx).roots.is_empty())
-    }
-
     /// The configured folders, in the order of the settings.
     pub fn roots(&self) -> &[PathBuf] {
         &self.roots
     }
 
-    /// The index files of the configured libraries, in the order of the settings, for the MCP
-    /// server. Once an update has run, only the libraries that are searchable: the index of one
-    /// that is not could hold code from before it stopped being searchable.
-    pub fn index_paths(&self) -> Vec<PathBuf> {
-        self.roots
+    /// The searchable libraries, by the name in their catalogs, with their index files, in the
+    /// order of the settings: what an agent may be given, by its role. A library that is not
+    /// searchable is left out, as its index could hold code from before it stopped being.
+    pub fn searchable(&self) -> Vec<(String, PathBuf)> {
+        self.libraries
             .iter()
-            .filter(|root| {
-                self.libraries
-                    .iter()
-                    .find(|library| &library.root == *root)
-                    .is_none_or(|library| library.error.is_none())
+            .filter(|library| library.error.is_none())
+            .filter_map(|library| {
+                let name = library.name.clone()?;
+                Some((name, code_index_file(&self.index_dir, &library.root)))
             })
-            .map(|root| code_index_file(&self.index_dir, root))
             .collect()
     }
 
@@ -206,9 +202,9 @@ impl RefsStore {
                 let index_path = code_index_file(&index_dir, &root);
                 match index_library(&root, &index_path, &mut ids, &cancel, &progress_tx) {
                     Ok((name, status, reader)) => {
+                        readers.push((name.clone(), Arc::new(Mutex::new(reader))));
                         library.name = Some(name);
                         library.status = status;
-                        readers.push(Arc::new(Mutex::new(reader)));
                     }
                     Err(error) => {
                         library.error = Some(format!("{error:#}"));
@@ -264,28 +260,49 @@ impl RefsStore {
         }));
     }
 
-    /// Runs `read` on the indexes of the searchable code libraries, in the background.
+    /// Runs `read`, in the background, on the indexes of the libraries named in `access`, each
+    /// with the least strict class of code the reader may see in it. A library the reader may not
+    /// use is not given to `read` at all.
     pub fn read_indexes<T: Send + 'static>(
         &self,
+        access: &[(String, LicenseClass)],
         cx: &App,
-        read: impl FnOnce(&[&CodeIndex]) -> Result<T> + Send + 'static,
+        read: impl FnOnce(&[(&CodeIndex, LicenseClass)]) -> Result<T> + Send + 'static,
     ) -> Task<Result<T>> {
         if self.roots.is_empty() {
             return Task::ready(Err(anyhow!(
                 "no code library is configured (specweave.docs.code_libraries)"
             )));
         }
-        let readers = self.readers.clone();
+        let readers: Vec<(Arc<Mutex<CodeIndex>>, LicenseClass)> = self
+            .readers
+            .iter()
+            .filter_map(|(name, reader)| {
+                access
+                    .iter()
+                    .find(|(allowed, _)| allowed == name)
+                    .map(|(_, class)| (reader.clone(), *class))
+            })
+            .collect();
+        if readers.is_empty() {
+            return Task::ready(Err(anyhow!(
+                "no code library is open to you in this project"
+            )));
+        }
         cx.background_spawn(async move {
             let guards = readers
                 .iter()
-                .map(|reader| {
+                .map(|(reader, class)| {
                     reader
                         .lock()
+                        .map(|guard| (guard, *class))
                         .map_err(|_| anyhow!("a code index is unavailable"))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let indexes: Vec<&CodeIndex> = guards.iter().map(|guard| &**guard).collect();
+            let indexes: Vec<(&CodeIndex, LicenseClass)> = guards
+                .iter()
+                .map(|(guard, class)| (&**guard, *class))
+                .collect();
             read(&indexes)
         })
     }
