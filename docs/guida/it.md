@@ -83,7 +83,7 @@ SPECWEAVE_BUNDLE_PATH=./specweave-linux-x86_64.tar.gz sh install.sh
 Lo script estrae SpecWeave in `~/.local/specweave.app`, crea il comando `~/.local/bin/specweave` e aggiunge la voce nel menu. Se mancano librerie di sistema, le elenca. Per disinstallare: `rm -rf ~/.local/specweave.app ~/.local/bin/specweave ~/.local/share/applications/io.github.ilmuratore.SpecWeave.desktop`.
 
 **Requisiti:**
-- una distribuzione con glibc 2.31 o successiva: Debian 11+, Ubuntu 20.04+, Fedora 32+, RHEL/Rocky/Alma 9, openSUSE Leap 15, Arch;
+- una distribuzione con glibc 2.31 o successiva: Debian 11+ (Debian 11 è fuori supporto dal 2026), Ubuntu 20.04+, Fedora 32+, RHEL/Rocky/Alma 9, openSUSE Leap 15, Arch;
 - una scheda video con driver **Vulkan**: l'interfaccia di SpecWeave la usa per disegnare. Su Debian e Ubuntu il pacchetto `mesa-vulkan-drivers` copre le schede AMD e Intel; per NVIDIA serve il driver proprietario;
 - per i **modelli locali** (sezione 6) serve Ubuntu 22.04, Debian 12 o una distribuzione più recente: llama.cpp per Linux non funziona sulle versioni più vecchie. Il resto di SpecWeave sì.
 
