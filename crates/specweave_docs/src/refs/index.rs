@@ -101,7 +101,7 @@ pub struct CodeQuery {
 }
 
 /// One piece of code that matches a search.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CodeHit {
     pub entry: String,
     pub project: String,
@@ -113,6 +113,11 @@ pub struct CodeHit {
     pub end_line: u32,
     pub class: LicenseClass,
     pub snippet: String,
+    /// Whether the piece is named exactly as the query.
+    pub exact: bool,
+    /// The bm25 rank of the match, lower is better: it orders the hits of several indexes
+    /// together.
+    pub rank: f64,
 }
 
 impl CodeHit {
@@ -459,20 +464,14 @@ impl CodeIndex {
         let rows = self
             .connection
             .select_bound::<(&str, Option<&str>, bool, u32, &str), (
-                String,
-                String,
-                String,
-                String,
-                String,
-                Option<String>,
-                u32,
-                u32,
-                String,
-                String,
+                (String, String, String, String, String, Option<String>),
+                (u32, u32, String, String, bool, f64),
             )>(&format!(
                 "SELECT e.id, e.project, e.commit_id, f.path, c.kind, c.name, c.start_line,
                     c.end_line, f.class,
-                    snippet(chunks_fts, 2, char({start}), char({end}), '…', {SNIPPET_TOKENS})
+                    snippet(chunks_fts, 2, char({start}), char({end}), '…', {SNIPPET_TOKENS}),
+                    coalesce(c.name = ?5 COLLATE NOCASE, 0),
+                    bm25(chunks_fts, 10.0, 2.0, 1.0)
              FROM chunks_fts
              JOIN chunks c ON c.id = chunks_fts.rowid
              JOIN files f ON f.id = c.file
@@ -480,7 +479,7 @@ impl CodeIndex {
              WHERE chunks_fts MATCH ?1
                AND (?2 IS NULL OR e.id = ?2)
                AND (?3 OR f.class = 'permissive')
-             ORDER BY c.name = ?5 COLLATE NOCASE DESC, bm25(chunks_fts, 10.0, 2.0, 1.0)
+             ORDER BY 11 DESC, 12
              LIMIT ?4",
                 start = HIGHLIGHT_START as u32,
                 end = HIGHLIGHT_END as u32,
@@ -494,16 +493,8 @@ impl CodeIndex {
         rows.into_iter()
             .map(
                 |(
-                    entry,
-                    project,
-                    commit,
-                    path,
-                    kind,
-                    name,
-                    start_line,
-                    end_line,
-                    class,
-                    snippet,
+                    (entry, project, commit, path, kind, name),
+                    (start_line, end_line, class, snippet, exact, rank),
                 )| {
                     Ok(CodeHit {
                         class: parse_class(&class)?,
@@ -516,14 +507,16 @@ impl CodeIndex {
                         start_line,
                         end_line,
                         snippet,
+                        exact,
+                        rank,
                     })
                 },
             )
             .collect()
     }
 
-    /// Lines `start`..=`end` of a file, at most [`MAX_READ_LINES`]; with no `end`, the piece that
-    /// `start` is in. A file the reader may not see is reported as not indexed.
+    /// Lines `start`..=`end` of a file, at most [`MAX_READ_LINES`]; with no `end`, the whole piece
+    /// that `start` is in. A file the reader may not see is reported as not indexed.
     pub fn read(
         &self,
         entry: &str,
@@ -568,14 +561,13 @@ impl CodeIndex {
                  WHERE file = ? AND start_line <= ?2 AND end_line >= ?2
                  ORDER BY start_line DESC LIMIT 1",
             )?((file, start))?;
-        let end = match end {
-            Some(end) => end.max(start),
-            None => enclosing
-                .as_ref()
-                .map_or(start, |(_, _, _, piece_end)| *piece_end),
-        }
-        .min(lines)
-        .min(start + MAX_READ_LINES - 1);
+        // With no end, the whole piece that the line is in.
+        let (start, end) = match (end, &enclosing) {
+            (Some(end), _) => (start, end.max(start)),
+            (None, Some((_, _, piece_start, piece_end))) => (*piece_start, *piece_end),
+            (None, None) => (start, start),
+        };
+        let end = end.min(lines).min(start + MAX_READ_LINES - 1);
         let text = content
             .lines()
             .skip(start as usize - 1)

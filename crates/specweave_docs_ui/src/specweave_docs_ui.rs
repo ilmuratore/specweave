@@ -3,6 +3,7 @@
 mod models;
 mod panel;
 mod reader;
+mod refs_store;
 mod store;
 
 use std::path::PathBuf;
@@ -13,6 +14,7 @@ use workspace::{Workspace, dock::DockPosition};
 
 pub use panel::DocsPanel;
 pub use reader::{DocsReader, SEND_TO_AGENT_ACTION};
+pub use refs_store::{RefsLibrary, RefsState, RefsStore, code_index_file};
 pub use store::{DocsStore, IndexingState};
 
 actions!(
@@ -20,12 +22,14 @@ actions!(
     [
         /// Toggles focus on the documentation panel.
         ToggleFocus,
-        /// Updates the index of the documentation library.
+        /// Updates the indexes of the documentation library and of the code libraries.
         Reindex,
-        /// Stops the update of the documentation index.
+        /// Stops the update of the indexes.
         CancelIndexing,
         /// Chooses the folder of the documentation library.
         SetLibrary,
+        /// Adds the folder of a code reference library.
+        AddCodeLibrary,
         /// Copies the citation of the page shown in the PDF reader.
         CopyCitation,
         /// Copies the instructions on using the documentation library, to give to an agent.
@@ -46,6 +50,7 @@ actions!(
 #[derive(Clone, Debug, RegisterSetting)]
 pub struct DocsSettings {
     pub library: Option<PathBuf>,
+    pub code_libraries: Vec<PathBuf>,
     pub button: bool,
     pub dock: DockPosition,
     pub default_width: Pixels,
@@ -65,6 +70,14 @@ impl Settings for DocsSettings {
                 .map(str::trim)
                 .filter(|library| !library.is_empty())
                 .map(PathBuf::from),
+            code_libraries: docs
+                .code_libraries
+                .iter()
+                .flatten()
+                .map(|library| library.trim())
+                .filter(|library| !library.is_empty())
+                .map(PathBuf::from)
+                .collect(),
             button: docs
                 .button
                 .expect("default settings define specweave.docs.button"),
@@ -82,6 +95,7 @@ impl Settings for DocsSettings {
 
 pub fn init(cx: &mut App) {
     store::init(cx);
+    refs_store::init(paths::data_dir().join("docs"), cx);
     reader::init(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace
@@ -90,12 +104,17 @@ pub fn init(cx: &mut App) {
             })
             .register_action(|_, _: &Reindex, _, cx| {
                 DocsStore::global(cx).update(cx, |store, cx| store.reindex(cx));
+                RefsStore::global(cx).update(cx, |store, cx| store.reindex(cx));
             })
             .register_action(|_, _: &CancelIndexing, _, cx| {
                 DocsStore::global(cx).update(cx, |store, _| store.cancel());
+                RefsStore::global(cx).update(cx, |store, _| store.cancel());
             })
             .register_action(|workspace, _: &SetLibrary, _, cx| {
                 store::choose_library(workspace.app_state().fs.clone(), cx);
+            })
+            .register_action(|workspace, _: &AddCodeLibrary, _, cx| {
+                refs_store::add_code_library(workspace.app_state().fs.clone(), cx);
             })
             .register_action(|workspace, _: &DownloadModels, _, cx| {
                 models::download_models(workspace, cx);

@@ -19,8 +19,8 @@ use workspace::{
 };
 
 use crate::{
-    CancelIndexing, DocsSettings, DocsStore, IndexingState, Reindex, SetLibrary, ToggleFocus,
-    reader,
+    AddCodeLibrary, CancelIndexing, DocsSettings, DocsStore, IndexingState, RefsState, RefsStore,
+    Reindex, SetLibrary, ToggleFocus, reader,
 };
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -32,10 +32,12 @@ pub struct DocsPanel {
     focus_handle: FocusHandle,
     query_editor: Entity<Editor>,
     store: Entity<DocsStore>,
+    refs: Entity<RefsStore>,
     filters: Filters,
     results: Vec<SearchHit>,
     search_error: Option<SharedString>,
     show_problems: bool,
+    show_refs_problems: bool,
     search: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -115,7 +117,9 @@ impl DocsPanel {
             editor
         });
         let store = DocsStore::global(cx);
+        let refs = RefsStore::global(cx);
         let subscriptions = vec![
+            cx.observe(&refs, |_, _, cx| cx.notify()),
             cx.subscribe_in(&query_editor, window, |panel, _, event, _, cx| {
                 if let EditorEvent::BufferEdited = event {
                     panel.schedule_search(cx);
@@ -132,10 +136,12 @@ impl DocsPanel {
             focus_handle: cx.focus_handle(),
             query_editor,
             store,
+            refs,
             filters: Filters::default(),
             results: Vec::new(),
             search_error: None,
             show_problems: false,
+            show_refs_problems: false,
             search: Task::ready(()),
             _subscriptions: subscriptions,
         }
@@ -344,6 +350,81 @@ impl DocsPanel {
         )
     }
 
+    /// One line per code library: what its index holds, or why it is not searchable, with the
+    /// entries that are not indexed on request.
+    fn render_refs_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let refs = self.refs.read(cx);
+        let mut lines = v_flex().gap_1();
+        if refs.roots().is_empty() {
+            return lines.child(
+                Button::new("add-code-library", "Add a code library…")
+                    .label_size(LabelSize::Small)
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(AddCodeLibrary.boxed_clone(), cx)
+                    }),
+            );
+        }
+        let mut problems = Vec::new();
+        for library in refs.libraries() {
+            let name = library
+                .name
+                .clone()
+                .unwrap_or_else(|| library.root.to_string_lossy().into_owned());
+            let (text, color) = match &library.error {
+                Some(error) => (format!("Code · {name}: {error}"), Color::Error),
+                None => (
+                    format!(
+                        "Code · {name}: {} entries, {} files",
+                        library.status.entries, library.status.files
+                    ),
+                    Color::Muted,
+                ),
+            };
+            lines = lines.child(Label::new(text).size(LabelSize::Small).color(color));
+            problems.extend(
+                library
+                    .status
+                    .problems
+                    .iter()
+                    .map(|(entry, problem)| format!("{name} · {entry}: {problem}")),
+            );
+        }
+        if let RefsState::Indexing { library, progress } = refs.state() {
+            lines = lines.child(
+                Label::new(format!(
+                    "Indexing code {library} {}/{} · {}",
+                    progress.done + 1,
+                    progress.total,
+                    progress.current
+                ))
+                .size(LabelSize::Small)
+                .truncate(),
+            );
+        }
+        if !problems.is_empty() {
+            lines = lines.child(
+                Button::new(
+                    "toggle-refs-problems",
+                    format!("{} code entries not indexed", problems.len()),
+                )
+                .label_size(LabelSize::Small)
+                .color(Color::Warning)
+                .on_click(cx.listener(|panel, _, _, cx| {
+                    panel.show_refs_problems = !panel.show_refs_problems;
+                    cx.notify();
+                })),
+            );
+            if self.show_refs_problems {
+                lines = lines.children(problems.into_iter().map(|problem| {
+                    Label::new(problem)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                }));
+            }
+        }
+        lines
+    }
+
     fn render_filters(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let facets = self.store.read(cx).facets().clone();
         let panel = cx.weak_entity();
@@ -513,6 +594,7 @@ impl Render for DocsPanel {
             .p_2()
             .gap_2()
             .child(self.render_status(cx))
+            .child(self.render_refs_status(cx))
             .child(
                 div()
                     .px_1()

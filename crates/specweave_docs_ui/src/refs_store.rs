@@ -1,0 +1,328 @@
+//! The code reference libraries shared by every window: each configured folder has its own
+//! index, updated in the background, and the agents read all of them together.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use anyhow::{Context as _, Result, anyhow};
+use fs::Fs;
+use futures::{
+    FutureExt as _, StreamExt as _,
+    channel::{mpsc, oneshot},
+};
+use gpui::{App, AppContext as _, Context, Entity, Global, PathPromptOptions, Task, TaskExt as _};
+use settings::{Settings as _, SettingsStore};
+use sha2::{Digest as _, Sha256};
+use specweave_docs::refs::{CodeIndex, CodeIndexStatus, CodeLibrary, CodeUpdateProgress};
+use util::ResultExt as _;
+
+use crate::DocsSettings;
+
+/// The folder, next to the documentation index, with one index per code library.
+const REFS_DIR: &str = "refs";
+
+/// The code libraries, their indexes and the state of their update.
+pub struct RefsStore {
+    roots: Vec<PathBuf>,
+    index_dir: PathBuf,
+    libraries: Vec<RefsLibrary>,
+    readers: Vec<Arc<Mutex<CodeIndex>>>,
+    state: RefsState,
+    cancel: Arc<AtomicBool>,
+    indexing: Option<Task<()>>,
+}
+
+/// One configured code library, as the last update left it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RefsLibrary {
+    pub root: PathBuf,
+    /// The name in its catalog, once the catalog has been read.
+    pub name: Option<String>,
+    pub status: CodeIndexStatus,
+    /// Why the library is not searchable, if it is not.
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefsState {
+    Idle,
+    Indexing {
+        library: String,
+        progress: CodeUpdateProgress,
+    },
+}
+
+struct GlobalRefsStore(Entity<RefsStore>);
+
+impl Global for GlobalRefsStore {}
+
+/// The index of the code library at `root`: its name comes from the folder, so that it is
+/// known from the settings alone, before the catalog is read.
+pub fn code_index_file(index_dir: &Path, root: &Path) -> PathBuf {
+    let digest = Sha256::digest(root.to_string_lossy().as_bytes());
+    let name: String = digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    index_dir.join(REFS_DIR).join(format!("{name}.db"))
+}
+
+pub(crate) fn init(index_dir: PathBuf, cx: &mut App) {
+    let store = cx.new(|cx| {
+        let mut store = RefsStore {
+            roots: DocsSettings::get_global(cx).code_libraries.clone(),
+            index_dir,
+            libraries: Vec::new(),
+            readers: Vec::new(),
+            state: RefsState::Idle,
+            cancel: Arc::new(AtomicBool::new(false)),
+            indexing: None,
+        };
+        cx.observe_global::<SettingsStore>(|store: &mut RefsStore, cx| {
+            let roots = DocsSettings::get_global(cx).code_libraries.clone();
+            if roots != store.roots {
+                store.roots = roots;
+                store.reindex(cx);
+            }
+        })
+        .detach();
+        store.reindex(cx);
+        store
+    });
+    cx.set_global(GlobalRefsStore(store));
+}
+
+/// Asks for the folder of a code library and adds it to the user settings.
+pub(crate) fn add_code_library(fs: Arc<dyn Fs>, cx: &mut App) {
+    let paths = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some("Choose the folder of a code library".into()),
+    });
+    cx.spawn(async move |cx| {
+        let Some(path) = paths
+            .await
+            .context("choosing the code library")??
+            .and_then(|paths| paths.into_iter().next())
+        else {
+            return anyhow::Ok(());
+        };
+        let library = path.to_string_lossy().into_owned();
+        cx.update(|cx| {
+            settings::update_settings_file(fs, cx, move |settings, _| {
+                let libraries = settings
+                    .specweave
+                    .get_or_insert_default()
+                    .docs
+                    .get_or_insert_default()
+                    .code_libraries
+                    .get_or_insert_default();
+                if !libraries.contains(&library) {
+                    libraries.push(library);
+                }
+            });
+        });
+        Ok(())
+    })
+    .detach_and_log_err(cx);
+}
+
+impl RefsStore {
+    pub fn global(cx: &App) -> Entity<Self> {
+        cx.global::<GlobalRefsStore>().0.clone()
+    }
+
+    /// The store, if SpecWeave has started it.
+    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalRefsStore>()
+            .map(|store| store.0.clone())
+    }
+
+    /// Whether any code library is configured, so that the agents get the `refs_` tools.
+    pub fn is_configured(cx: &App) -> bool {
+        Self::try_global(cx).is_some_and(|store| !store.read(cx).roots.is_empty())
+    }
+
+    /// The configured folders, in the order of the settings.
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
+    }
+
+    /// The index files of the configured libraries, in the order of the settings, for the MCP
+    /// server. Once an update has run, only the libraries that are searchable: the index of one
+    /// that is not could hold code from before it stopped being searchable.
+    pub fn index_paths(&self) -> Vec<PathBuf> {
+        self.roots
+            .iter()
+            .filter(|root| {
+                self.libraries
+                    .iter()
+                    .find(|library| &library.root == *root)
+                    .is_none_or(|library| library.error.is_none())
+            })
+            .map(|root| code_index_file(&self.index_dir, root))
+            .collect()
+    }
+
+    pub fn libraries(&self) -> &[RefsLibrary] {
+        &self.libraries
+    }
+
+    pub fn state(&self) -> &RefsState {
+        &self.state
+    }
+
+    pub fn cancel(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Brings the index of every configured library in line with it, in the background. Entry
+    /// ids must be unique across the libraries, since citations name entries by id: a library
+    /// that repeats an id of an earlier one is not searchable.
+    pub fn reindex(&mut self, cx: &mut Context<Self>) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel = Arc::new(AtomicBool::new(false));
+        let roots = self.roots.clone();
+        let index_dir = self.index_dir.clone();
+        let cancel = self.cancel.clone();
+        let (progress_tx, mut progress_rx) = mpsc::unbounded();
+        let (done_tx, done_rx) = oneshot::channel();
+        let run = move || {
+            let mut libraries = Vec::new();
+            let mut readers = Vec::new();
+            let mut ids: HashMap<String, String> = HashMap::new();
+            for root in roots {
+                let mut library = RefsLibrary {
+                    root: root.clone(),
+                    ..Default::default()
+                };
+                let index_path = code_index_file(&index_dir, &root);
+                match index_library(&root, &index_path, &mut ids, &cancel, &progress_tx) {
+                    Ok((name, status, reader)) => {
+                        library.name = Some(name);
+                        library.status = status;
+                        readers.push(Arc::new(Mutex::new(reader)));
+                    }
+                    Err(error) => {
+                        library.error = Some(format!("{error:#}"));
+                        // An index left from before would serve code that is no longer valid;
+                        // the next update that succeeds builds it again.
+                        if index_path.exists() {
+                            std::fs::remove_file(&index_path)
+                                .with_context(|| {
+                                    format!("removing the code index {}", index_path.display())
+                                })
+                                .log_err();
+                        }
+                    }
+                }
+                libraries.push(library);
+            }
+            (libraries, readers)
+        };
+        let spawned = std::thread::Builder::new()
+            .name("refs-indexer".into())
+            .spawn(move || {
+                done_tx.send(run()).ok();
+            });
+        if spawned.log_err().is_none() {
+            return;
+        }
+
+        self.indexing = Some(cx.spawn(async move |this, cx| {
+            let mut done_rx = done_rx.fuse();
+            let outcome = loop {
+                futures::select_biased! {
+                    outcome = done_rx => break outcome.ok(),
+                    progress = progress_rx.next() => {
+                        if let Some((library, progress)) = progress {
+                            this.update(cx, |store, cx| {
+                                store.state = RefsState::Indexing { library, progress };
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    }
+                }
+            };
+            this.update(cx, |store, cx| {
+                store.state = RefsState::Idle;
+                if let Some((libraries, readers)) = outcome {
+                    store.libraries = libraries;
+                    store.readers = readers;
+                }
+                cx.notify();
+            })
+            .log_err();
+        }));
+    }
+
+    /// Runs `read` on the indexes of the searchable code libraries, in the background.
+    pub fn read_indexes<T: Send + 'static>(
+        &self,
+        cx: &App,
+        read: impl FnOnce(&[&CodeIndex]) -> Result<T> + Send + 'static,
+    ) -> Task<Result<T>> {
+        if self.roots.is_empty() {
+            return Task::ready(Err(anyhow!(
+                "no code library is configured (specweave.docs.code_libraries)"
+            )));
+        }
+        let readers = self.readers.clone();
+        cx.background_spawn(async move {
+            let guards = readers
+                .iter()
+                .map(|reader| {
+                    reader
+                        .lock()
+                        .map_err(|_| anyhow!("a code index is unavailable"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let indexes: Vec<&CodeIndex> = guards.iter().map(|guard| &**guard).collect();
+            read(&indexes)
+        })
+    }
+}
+
+/// Reads the catalog at `root`, updates its index at `index_path` and opens it for reading.
+fn index_library(
+    root: &Path,
+    index_path: &Path,
+    ids: &mut HashMap<String, String>,
+    cancel: &AtomicBool,
+    progress: &mpsc::UnboundedSender<(String, CodeUpdateProgress)>,
+) -> Result<(String, CodeIndexStatus, CodeIndex)> {
+    let library = CodeLibrary::load(root)?;
+    let name = library.name().to_string();
+    for entry in library.entries() {
+        if let Some(other) = ids.get(&entry.id) {
+            return Err(anyhow!(
+                "entry `{}` is also in the code library `{other}`: ids must be unique across the libraries",
+                entry.id
+            ));
+        }
+    }
+    for entry in library.entries() {
+        ids.insert(entry.id.clone(), name.clone());
+    }
+    let writer = CodeIndex::open(index_path)?;
+    writer.update(
+        &library,
+        &|| cancel.load(Ordering::Relaxed),
+        &mut |update| {
+            progress.unbounded_send((name.clone(), update)).ok();
+        },
+    )?;
+    let status = writer.status()?;
+    Ok((name, status, CodeIndex::open(index_path)?))
+}
+
+#[cfg(test)]
+mod tests;

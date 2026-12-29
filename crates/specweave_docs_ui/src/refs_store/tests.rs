@@ -1,0 +1,123 @@
+use super::*;
+use gpui::TestAppContext;
+use specweave_docs::{refs::LicenseClass, tools};
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// A code library at `root` named `name`, with one downloaded entry `id`.
+fn code_library(root: &Path, name: &str, id: &str, function: &str) {
+    let catalog = serde_json::json!({
+        "schema": 1, "kind": "code", "name": name,
+        "entries": [{
+            "id": id, "project": id, "url": "https://example.org/x.git", "commit": COMMIT,
+            "paths": ["src"], "license": "MIT", "class": "permissive",
+        }],
+    });
+    let copy = root.join("sources").join(id);
+    std::fs::create_dir_all(copy.join(".git")).expect("copy");
+    std::fs::create_dir_all(copy.join("src")).expect("copy");
+    std::fs::write(root.join("catalog.json"), catalog.to_string()).expect("catalog");
+    std::fs::write(copy.join(".git/HEAD"), COMMIT).expect("head");
+    std::fs::write(
+        copy.join("src/ring.c"),
+        format!("int {function}(void)\n{{\n    return 0;\n}}\n"),
+    )
+    .expect("file");
+}
+
+async fn wait_until_idle(store: &Entity<RefsStore>, cx: &mut TestAppContext) {
+    // Indexing runs on a thread of its own, which wakes the test from outside.
+    cx.executor().allow_parking();
+    for _ in 0..500 {
+        cx.run_until_parked();
+        let done = store.read_with(cx, |store, _| {
+            store.state() == &RefsState::Idle && store.libraries().len() == store.roots().len()
+        });
+        if done {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the code libraries were not indexed in time");
+}
+
+#[gpui::test]
+async fn indexes_the_configured_code_libraries_and_reads_them_together(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let first = directory.path().join("first");
+    let second = directory.path().join("second");
+    let clash = directory.path().join("clash");
+    code_library(&first, "first", "alpha", "alpha_ring_init");
+    code_library(&second, "second", "beta", "beta_ring_init");
+    // An entry id already used by the first library makes this one unsearchable.
+    code_library(&clash, "clash", "alpha", "clash_ring_init");
+    let roots: Vec<String> = [&first, &second, &clash]
+        .iter()
+        .map(|root| root.to_string_lossy().into_owned())
+        .collect();
+    let index_dir = directory.path().join("data");
+    cx.update(|cx| {
+        let mut settings = SettingsStore::test(cx);
+        settings
+            .set_user_settings(
+                &serde_json::json!({ "specweave": { "docs": { "code_libraries": roots } } })
+                    .to_string(),
+                cx,
+            )
+            .expect("user settings");
+        cx.set_global(settings);
+        init(index_dir.clone(), cx);
+    });
+    let store = cx.update(|cx| RefsStore::global(cx));
+    wait_until_idle(&store, cx).await;
+
+    store.read_with(cx, |store, _| {
+        // The library that cannot be searched is not given to the MCP server, and has no index.
+        assert_eq!(
+            store.index_paths(),
+            vec![
+                code_index_file(&index_dir, &first),
+                code_index_file(&index_dir, &second),
+            ]
+        );
+        assert!(!code_index_file(&index_dir, &clash).exists());
+        let libraries = store.libraries();
+        assert_eq!(libraries[0].name.as_deref(), Some("first"));
+        assert_eq!((libraries[0].status.entries, libraries[0].error.as_deref()), (1, None));
+        assert_eq!((libraries[1].status.entries, libraries[1].error.as_deref()), (1, None));
+        assert_eq!(
+            libraries[2].error.as_deref(),
+            Some("entry `alpha` is also in the code library `first`: ids must be unique across the libraries")
+        );
+    });
+    assert!(cx.update(|cx| RefsStore::is_configured(cx)));
+
+    let search = store.read_with(cx, |store, cx| {
+        store.read_indexes(cx, |indexes| {
+            tools::refs_search(indexes, "ring init", None, LicenseClass::Permissive, None)
+        })
+    });
+    let listing = search.await.expect("search");
+    assert!(listing.contains("function `alpha_ring_init`"), "{listing}");
+    assert!(listing.contains("function `beta_ring_init`"), "{listing}");
+    assert!(!listing.contains("clash_ring_init"), "{listing}");
+}
+
+#[gpui::test]
+async fn without_code_libraries_the_agents_get_no_refs_tools(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    cx.update(|cx| {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        assert!(!RefsStore::is_configured(cx));
+        init(directory.path().to_path_buf(), cx);
+        assert!(!RefsStore::is_configured(cx));
+    });
+    let store = cx.update(|cx| RefsStore::global(cx));
+    let read = store.read_with(cx, |store, cx| store.read_indexes(cx, |_| Ok(())));
+    let error = read.await.expect_err("no library");
+    assert!(
+        error.to_string().contains("no code library is configured"),
+        "{error}"
+    );
+}

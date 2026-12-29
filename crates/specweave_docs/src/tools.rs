@@ -225,10 +225,11 @@ pub fn read_page(index: &Index, id: &str, page: u32) -> Result<String> {
     Ok(format!("{citation}\n{}\n\n{text}", document.title))
 }
 
-/// Runs `refs_search`: the pieces of code that match, one numbered entry each. Code the reader
-/// may not see, by `max_class`, is neither returned nor named.
+/// Runs `refs_search` on the indexes of the code libraries: the pieces of code that match, one
+/// numbered entry each, the best of all the libraries first. Code the reader may not see, by
+/// `max_class`, is neither returned nor named.
 pub fn refs_search(
-    index: &CodeIndex,
+    indexes: &[&CodeIndex],
     query: &str,
     entry: Option<String>,
     max_class: LicenseClass,
@@ -237,12 +238,20 @@ pub fn refs_search(
     let limit = limit
         .unwrap_or(DEFAULT_REFS_RESULTS)
         .clamp(1, MAX_REFS_RESULTS);
-    let hits = index.search(&CodeQuery {
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let code_query = CodeQuery {
         text: query.to_string(),
         entry,
         max_class,
-        limit: usize::try_from(limit).unwrap_or(usize::MAX),
-    })?;
+        limit,
+    };
+    let mut hits = Vec::new();
+    for index in indexes {
+        hits.extend(index.search(&code_query)?);
+    }
+    // Each index ranks its own hits; the exact names and then the bm25 ranks order them all.
+    hits.sort_by(|a, b| b.exact.cmp(&a.exact).then(a.rank.total_cmp(&b.rank)));
+    hits.truncate(limit);
     if hits.is_empty() {
         return Ok(format!("No code for “{query}”."));
     }
@@ -265,19 +274,26 @@ pub fn refs_search(
     Ok(output)
 }
 
-/// Runs `refs_read`: the citation, where the lines are and the code with line numbers. A file
-/// the reader may not see, by `max_class`, is reported like one that is not in the library.
+/// Runs `refs_read` on the indexes of the code libraries: the citation, where the lines are and
+/// the code with line numbers. A file the reader may not see, by `max_class`, is reported like
+/// one that is not in the library.
 pub fn refs_read(
-    index: &CodeIndex,
+    indexes: &[&CodeIndex],
     entry: &str,
     path: &str,
     start: u32,
     end: Option<u32>,
     max_class: LicenseClass,
 ) -> Result<String> {
-    let excerpt = index
-        .read(entry, path, start, end, max_class)?
-        .ok_or_else(|| anyhow!("`{path}` of `{entry}` is not in the code library"))?;
+    let mut excerpt = None;
+    for index in indexes {
+        excerpt = index.read(entry, path, start, end, max_class)?;
+        if excerpt.is_some() {
+            break;
+        }
+    }
+    let excerpt =
+        excerpt.ok_or_else(|| anyhow!("`{path}` of `{entry}` is not in the code library"))?;
     if excerpt.lines == 0 {
         return Ok(format!("`{path}` of `{entry}` is empty."));
     }

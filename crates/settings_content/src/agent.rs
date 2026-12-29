@@ -649,6 +649,8 @@ fn agent_profile_tools_schema(_: &mut schemars::SchemaGenerator) -> schemars::Sc
         "list_directory",
         "move_path",
         "read_file",
+        "refs_read",
+        "refs_search",
         "rename_symbol",
         "search_web",
         "skill",

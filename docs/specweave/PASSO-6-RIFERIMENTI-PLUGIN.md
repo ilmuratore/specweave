@@ -1,6 +1,6 @@
 # Passo 6 — Codice di riferimento e plugin
 
-Stato: **approvato** il 2026-12-29 (decisioni D-6.1–D-6.10). Sostituisce la prima stesura dello stesso giorno, che mescolava SpecWeave con un progetto che lo usa. Cinque lotti: 6a–6e; 6a realizzato; 6b diviso in 6b-1 (motore, realizzato) e 6b-2 (più biblioteche, interfaccia, strumenti per gli agenti e rimandi). Le prove su Windows con una biblioteca vera si fanno alla fine del passo.
+Stato: **approvato** il 2026-12-29 (decisioni D-6.1–D-6.10). Sostituisce la prima stesura dello stesso giorno, che mescolava SpecWeave con un progetto che lo usa. Cinque lotti: 6a–6e; 6a realizzato; 6b diviso in 6b-1 (motore), 6b-2 (più biblioteche, interfaccia e strumenti per gli agenti), entrambi realizzati, e 6b-3 (rimandi dall'editor), da fare. Le prove su Windows con una biblioteca vera si fanno alla fine del passo.
 
 ## Obiettivo
 
@@ -60,6 +60,18 @@ Una biblioteca di codice è un repository con un `catalog.json`, come le bibliot
 - Ricerca (`CodeIndex::search`): prima il pezzo con il nome identico alla domanda, poi bm25 con peso 10 sul nome, 2 sulle parole, 1 sul testo; filtro per voce e per classe. Lettura (`CodeIndex::read`): righe chieste, oppure con la sola riga iniziale il pezzo che la contiene; al massimo 400 righe.
 - Strumenti in `tools.rs`, condivisi da agente integrato e server MCP come gli altri: `refs_search` e `refs_read`, con citazioni `id@commit:percorso:righe`. Un file che il lettore non può vedere ha la stessa risposta di un file che non esiste, e una ricerca non lo nomina. La registrazione per gli agenti è nel 6b-2.
 - Test: divisione in pezzi di C, Rust e altri file, ogni riga in un solo pezzo, parole dei nomi (`refs/chunks/tests.rs`); indicizzazione, ricerca per nome, parole e testo, voce invariata, classe per file e filtro, lettura di un pezzo e limite di lunghezza, voce a un altro commit, voci tolte, file esclusi, aggiornamento interrotto (`refs/index/tests.rs`).
+
+**6b-2 come realizzato:**
+
+- Impostazione `specweave.docs.code_libraries`: l'elenco delle cartelle delle biblioteche di codice, accanto a `library` (la biblioteca di documenti, che resta una). Il comando `docs: add code library` aggiunge una cartella; `docs: reindex` e l'interruzione valgono per i documenti e per il codice.
+- `RefsStore` (`specweave_docs_ui`): un indice per biblioteca in `docs/refs/` nella cartella dei dati di SpecWeave, con il nome ricavato dal percorso della cartella, così si conosce dalle sole impostazioni. Aggiorna gli indici in un thread suo quando cambiano le impostazioni o con `docs: reindex`. Gli id delle voci sono unici fra tutte le biblioteche, perché le citazioni nominano le voci per id: una biblioteca che ripete un id di una precedente resta non consultabile, con il motivo.
+- Il pannello della documentazione ha una riga per biblioteca di codice (voci e file indicizzati, oppure il motivo per cui non è consultabile), l'avanzamento e, a richiesta, le voci non indicizzate; senza biblioteche, il pulsante per aggiungerne una.
+- Agente integrato: `refs_search` e `refs_read` ci sono quando è configurata almeno una biblioteca di codice. Server MCP `specweave-docs`: SpecWeave lo avvia con `--refs <indice>` per ogni biblioteca, letti al momento dell'avvio; senza biblioteche gli strumenti `refs_` non sono offerti. I profili predefiniti dell'agente integrato accendono gli strumenti nativi e spengono le copie MCP, come per `docs_`. `refs_search` cerca in tutte le biblioteche insieme: prima i nomi identici alla domanda, poi l'ordine di bm25; `refs_read` legge dalla biblioteca che ha la voce.
+- **Finché non c'è il lotto 6c, tutti gli agenti vedono solo il codice permissivo**, sia l'agente integrato sia quelli esterni: il codice copyleft arriva solo con le biblioteche per ruolo, così non può raggiungere per errore chi implementa.
+- Le istruzioni per gli agenti (prompt `library` e istruzioni del server MCP) spiegano gli strumenti `refs_` e la citazione del codice; il codice mostra come hanno fatto altri, l'autorità sull'hardware resta nei manuali.
+- Test: argomenti del server MCP, strumenti `refs_` elencati e serviti solo con biblioteche, codice copyleft nascosto (`specweave_docs_mcp`); due biblioteche indicizzate e lette insieme, id ripetuto, nessuna biblioteca (`refs_store/tests.rs`); comando del server con gli indici e profili predefiniti (`specweave_docs_agent`); ricerca e lettura su più indici (`refs/index/tests.rs`).
+
+**6b-3, da fare:** i rimandi dall'editor, da un identificatore del codice aperto alle sezioni dei documenti e alle funzioni delle biblioteche di codice.
 
 ## Lotto 6c — biblioteche consentite per ruolo
 

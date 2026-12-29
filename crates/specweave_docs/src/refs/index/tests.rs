@@ -211,7 +211,7 @@ fn readers_limited_to_permissive_code_never_see_copyleft_files() {
     );
     // The tools say the same for a hidden file as for one that does not exist.
     let hidden = tools::refs_read(
-        &index,
+        &[&index],
         "gpl-xhci",
         "drivers/usb/core.c",
         1,
@@ -220,7 +220,7 @@ fn readers_limited_to_permissive_code_never_see_copyleft_files() {
     )
     .expect_err("hidden");
     let missing = tools::refs_read(
-        &index,
+        &[&index],
         "gpl-xhci",
         "drivers/usb/none.c",
         1,
@@ -232,7 +232,7 @@ fn readers_limited_to_permissive_code_never_see_copyleft_files() {
         hidden.to_string().replace("core.c", "X"),
         missing.to_string().replace("none.c", "X")
     );
-    let listing = tools::refs_search(&index, "xhci_ring_alloc_gpl", None, permissive, None)
+    let listing = tools::refs_search(&[&index], "xhci_ring_alloc_gpl", None, permissive, None)
         .expect("searching");
     assert_eq!(listing, "No code for “xhci_ring_alloc_gpl”.");
 }
@@ -247,7 +247,8 @@ fn reading_returns_the_piece_of_a_line_or_the_lines_asked() {
         .read("bsd-xhci", "usb/xhci.c", 8, None, LicenseClass::Permissive)
         .expect("reading")
         .expect("indexed");
-    assert_eq!((piece.start_line, piece.end_line, piece.lines), (8, 10, 16));
+    // A line inside a function gives the whole function, with the comment before it.
+    assert_eq!((piece.start_line, piece.end_line, piece.lines), (4, 10, 16));
     assert_eq!(
         piece.enclosing,
         Some((
@@ -257,7 +258,14 @@ fn reading_returns_the_piece_of_a_line_or_the_lines_asked() {
             10
         ))
     );
-    assert_eq!(piece.text, "    ring->cycle = 1;\n    return 0;\n}");
+    assert!(
+        piece
+            .text
+            .starts_with("/* Allocates the command ring of the controller. */\nint\n"),
+        "{}",
+        piece.text
+    );
+    assert!(piece.text.ends_with("    return 0;\n}"), "{}", piece.text);
 
     let asked = index
         .read(
@@ -273,7 +281,7 @@ fn reading_returns_the_piece_of_a_line_or_the_lines_asked() {
     assert_eq!(asked.enclosing, None);
 
     let text = tools::refs_read(
-        &index,
+        &[&index],
         "bsd-xhci",
         "usb/xhci.c",
         4,
@@ -416,4 +424,64 @@ fn a_cancelled_update_keeps_the_entries_already_indexed() {
     assert_eq!(index.status().expect("status").entries, report.indexed);
     let report = update(&index, &library.load());
     assert_eq!(report.indexed + report.unchanged, 2);
+}
+
+#[test]
+fn the_tools_search_and_read_several_libraries_together() {
+    let first = mixed_library();
+    let second = TestLibrary::new(vec![entry("redox-xhci", "MIT", "permissive", &["xhcid"])]);
+    second.download(
+        "redox-xhci",
+        COMMIT,
+        &[(
+            "xhcid/ring.rs",
+            "/// Allocates a ring.\npub fn xhci_ring_alloc() {}\n\npub fn other() { xhci_ring_alloc(); }\n",
+        )],
+    );
+    let first_index = CodeIndex::open_in_memory().expect("index");
+    update(&first_index, &first.load());
+    let second_index = CodeIndex::open_in_memory().expect("index");
+    update(&second_index, &second.load());
+    let indexes = [&first_index, &second_index];
+
+    let listing = tools::refs_search(
+        &indexes,
+        "xhci_ring_alloc",
+        None,
+        LicenseClass::Permissive,
+        Some(3),
+    )
+    .expect("searching");
+    let entries: Vec<&str> = listing
+        .lines()
+        .filter_map(|line| line.split_once("entry `"))
+        .map(|(_, rest)| rest.split('`').next().unwrap_or_default())
+        .collect();
+    // The two functions named exactly as the query come first, from both libraries.
+    assert_eq!(entries.len(), 3, "{listing}");
+    assert!(
+        listing
+            .lines()
+            .nth(1)
+            .is_some_and(|line| line.contains("function `xhci_ring_alloc`")),
+        "{listing}"
+    );
+    assert!(
+        entries[..2].contains(&"bsd-xhci") && entries[..2].contains(&"redox-xhci"),
+        "{listing}"
+    );
+
+    let read = tools::refs_read(
+        &indexes,
+        "redox-xhci",
+        "xhcid/ring.rs",
+        2,
+        None,
+        LicenseClass::Permissive,
+    )
+    .expect("reading");
+    assert!(
+        read.starts_with(&format!("`redox-xhci@{COMMIT}:xhcid/ring.rs:1-2`")),
+        "{read}"
+    );
 }

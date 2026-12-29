@@ -2,7 +2,10 @@
 //! `specweave-docs` MCP server for external agents (Claude Agent, Codex). Both take their text
 //! from `specweave_docs::tools`.
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use agent::{AgentTool, ToolCallEventStream, ToolInput};
 use agent_client_protocol::v2::schema as acp;
@@ -15,19 +18,27 @@ use project::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use specweave_docs::tools;
-use specweave_docs_ui::DocsStore;
+use specweave_docs::{refs::LicenseClass, tools};
+use specweave_docs_ui::{DocsStore, RefsStore};
 
 /// The id of the MCP server, also the key of its entry in `context_servers` of the default
 /// settings: external agents only receive servers that the settings list.
 const MCP_SERVER_ID: &str = "specweave-docs";
 const MCP_SERVER_EXECUTABLE: &str = "specweave-docs-mcp";
+/// The code the agents may read in the code libraries. Until the roles say which libraries each
+/// agent may read (lot 6c), every agent sees permissive code only, so that copyleft code never
+/// reaches the agent that implements.
+pub const REFS_MAX_CLASS: LicenseClass = LicenseClass::Permissive;
 
 pub fn init(cx: &mut App) {
-    agent::register_additional_tools(cx, |thread, _| {
+    agent::register_additional_tools(cx, |thread, cx| {
         thread.add_tool(DocsExtractTool);
         thread.add_tool(DocsSearchTool);
         thread.add_tool(DocsReadPageTool);
+        if RefsStore::is_configured(cx) {
+            thread.add_tool(RefsSearchTool);
+            thread.add_tool(RefsReadTool);
+        }
     });
     register_mcp_server(cx);
 }
@@ -60,6 +71,19 @@ fn mcp_server_command(directory: &Path, index: &Path) -> Option<ContextServerCom
     })
 }
 
+/// `command` with the indexes of the code libraries, which the server serves as permissive code
+/// only, like the built-in agent ([`REFS_MAX_CLASS`]).
+fn with_code_indexes(
+    mut command: ContextServerCommand,
+    indexes: &[PathBuf],
+) -> ContextServerCommand {
+    for index in indexes {
+        command.args.push("--refs".to_string());
+        command.args.push(index.to_string_lossy().into_owned());
+    }
+    command
+}
+
 fn register_mcp_server_command(command: ContextServerCommand, cx: &mut App) {
     ContextServerDescriptorRegistry::default_global(cx).update(cx, |registry, cx| {
         registry.register_context_server_descriptor(
@@ -75,12 +99,19 @@ struct DocsMcpServer {
 }
 
 impl ContextServerDescriptor for DocsMcpServer {
+    /// The command as the settings are when an agent starts the server, so that it serves the
+    /// code libraries configured then.
     fn command(
         &self,
         _worktree_store: Entity<WorktreeStore>,
-        _cx: &AsyncApp,
+        cx: &AsyncApp,
     ) -> Task<Result<ContextServerCommand>> {
-        Task::ready(Ok(self.command.clone()))
+        let indexes = cx.update(|cx| {
+            RefsStore::try_global(cx)
+                .map(|store| store.read(cx).index_paths())
+                .unwrap_or_default()
+        });
+        Task::ready(Ok(with_code_indexes(self.command.clone(), &indexes)))
     }
 
     fn configuration(
@@ -275,6 +306,141 @@ impl AgentTool for DocsReadPageTool {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RefsSearchToolInput {
+    /// A name of a function, type, macro, register or constant (`xhci_ring_alloc`,
+    /// `XhcCreateUsbHc`), words of such names (`create usb`) or words of the code and comments.
+    pub query: String,
+    /// Only this entry of the code libraries, by its id.
+    #[serde(default)]
+    pub entry: Option<String>,
+    /// How many results to return (default 10, at most 30).
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+pub struct RefsSearchTool;
+
+impl AgentTool for RefsSearchTool {
+    type Input = RefsSearchToolInput;
+    type Output = String;
+
+    const NAME: &'static str = tools::REFS_SEARCH_TOOL_NAME;
+
+    fn description() -> SharedString {
+        tools::REFS_SEARCH_TOOL_DESCRIPTION.into()
+    }
+
+    fn kind() -> acp::ToolKind {
+        acp::ToolKind::Search
+    }
+
+    fn initial_title(
+        &self,
+        input: Result<Self::Input, serde_json::Value>,
+        _cx: &mut App,
+    ) -> SharedString {
+        match input {
+            Ok(input) => format!("Search reference code for “{}”", input.query).into(),
+            Err(_) => "Search reference code".into(),
+        }
+    }
+
+    fn run(
+        self: Arc<Self>,
+        input: ToolInput<Self::Input>,
+        _event_stream: ToolCallEventStream,
+        cx: &mut App,
+    ) -> Task<Result<Self::Output, Self::Output>> {
+        let store = RefsStore::global(cx);
+        cx.spawn(async move |cx| {
+            let input = input.recv().await.map_err(|error| error.to_string())?;
+            store
+                .read_with(cx, |store, cx| {
+                    store.read_indexes(cx, move |indexes| {
+                        tools::refs_search(
+                            indexes,
+                            &input.query,
+                            input.entry,
+                            REFS_MAX_CLASS,
+                            input.limit,
+                        )
+                    })
+                })
+                .await
+                .map_err(|error| format!("{error:#}"))
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RefsReadToolInput {
+    /// The entry id from `refs_search`, such as `edk2-xhci`.
+    pub entry: String,
+    /// The path of the file within the entry, as `refs_search` gives it.
+    pub path: String,
+    /// The first line to read, starting at 1.
+    pub start: u32,
+    /// The last line to read; without it, the whole function, type or macro that `start` is in.
+    #[serde(default)]
+    pub end: Option<u32>,
+}
+
+pub struct RefsReadTool;
+
+impl AgentTool for RefsReadTool {
+    type Input = RefsReadToolInput;
+    type Output = String;
+
+    const NAME: &'static str = tools::REFS_READ_TOOL_NAME;
+
+    fn description() -> SharedString {
+        tools::REFS_READ_TOOL_DESCRIPTION.into()
+    }
+
+    fn kind() -> acp::ToolKind {
+        acp::ToolKind::Read
+    }
+
+    fn initial_title(
+        &self,
+        input: Result<Self::Input, serde_json::Value>,
+        _cx: &mut App,
+    ) -> SharedString {
+        match input {
+            Ok(input) => format!("Read {} {} line {}", input.entry, input.path, input.start).into(),
+            Err(_) => "Read reference code".into(),
+        }
+    }
+
+    fn run(
+        self: Arc<Self>,
+        input: ToolInput<Self::Input>,
+        _event_stream: ToolCallEventStream,
+        cx: &mut App,
+    ) -> Task<Result<Self::Output, Self::Output>> {
+        let store = RefsStore::global(cx);
+        cx.spawn(async move |cx| {
+            let input = input.recv().await.map_err(|error| error.to_string())?;
+            store
+                .read_with(cx, |store, cx| {
+                    store.read_indexes(cx, move |indexes| {
+                        tools::refs_read(
+                            indexes,
+                            &input.entry,
+                            &input.path,
+                            input.start,
+                            input.end,
+                            REFS_MAX_CLASS,
+                        )
+                    })
+                })
+                .await
+                .map_err(|error| format!("{error:#}"))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,6 +464,8 @@ mod tests {
                 tools::EXTRACT_TOOL_NAME,
                 tools::SEARCH_TOOL_NAME,
                 tools::READ_PAGE_TOOL_NAME,
+                tools::REFS_SEARCH_TOOL_NAME,
+                tools::REFS_READ_TOOL_NAME,
             ] {
                 assert!(!profile.is_context_server_tool_enabled(MCP_SERVER_ID, tool));
                 assert!(profile.tools.get(tool).copied().unwrap_or(false));
@@ -321,6 +489,21 @@ mod tests {
         assert_eq!(
             command.args,
             vec!["--index".to_string(), "index.db".to_string()]
+        );
+        let with_refs = with_code_indexes(
+            command,
+            &[PathBuf::from("refs/a.db"), PathBuf::from("refs/b.db")],
+        );
+        assert_eq!(
+            with_refs.args,
+            [
+                "--index",
+                "index.db",
+                "--refs",
+                "refs/a.db",
+                "--refs",
+                "refs/b.db"
+            ]
         );
     }
 
