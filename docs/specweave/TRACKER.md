@@ -20,6 +20,7 @@
 | 3 | IA locale estrattiva ([progetto](PASSO-3-IA-LOCALE.md), approvato): 3a indice per paragrafo e `docs_extract`; 3b reranker con llama.cpp e Vulkan; 3c embedding | 3a fatto (PR #20), provato su Windows con Claude Agent e Codex; 3b fatto (PR #21), provato su Windows con Claude Agent e Codex; 3c fatto (PR #22), provato su Windows: elaborazione di tutta la biblioteca in circa 40 minuti, domanda in italiano con Claude Agent; 3d da approvare |
 | 4 | Progetto e ruoli ([progetto](PASSO-4-PROGETTO-RUOLI.md), approvato): file `.specweave/project.md`, ruoli con modello e livello, "Invia a…" sull'ultima conversazione, skills (4b) | 4a fatto (PR #23 e #24) e provato su Windows: "Invia a…" dal comando e dal pulsante sotto le risposte, conversazione nuova con `project.md`, modello e livello, agente integrato dopo gli esterni; file di progetto e regole operative uniti in Torven (PR #494, `c9f933bb`); 4b chiuso: skills da `torven-docs/skills` nelle cartelle degli agenti, provato su Windows |
 | 5 | Strumenti Torven: citazioni, tracciabilità, gate e log | Da fare |
+| 6 | Driver e `torven-refs` ([progetto](PASSO-6-DRIVER-REFS.md), proposta): 6a biblioteca del codice di riferimento con classi di licenza; 6b indice del codice e `refs_search`/`refs_read`; 6c biblioteche consentite per ruolo; 6d flusso clean room; 6e strumenti per i driver | Proposta, da approvare (D-6.1–D-6.12) |
 
 ## Pacchetti
 
@@ -167,5 +168,5 @@ Server MCP: `specweave-docs-mcp --index <indice>` accanto all'eseguibile di Spec
 | Aggiornamenti da Zed (8 commit al 2026-12-27, fra cui ACP 5.10) | Fatti nella 0.1.1 (SW-D33) | — |
 | Controllo che il repository non contenga informazioni riservate | Fatto (lotto A): nessun segreto | — |
 | Specchio dei documenti di Torven nella biblioteca (`sync_torven.py`); il codice dello specchio è già generico (lotto A) | Da riallineare quando cambiano i documenti | Da togliere dopo K7, quando i documenti passano in `torven-docs` |
-| `torven-refs` (codice di riferimento) e skill `torven-driver-cleanroom` | Da fare | Con i driver |
+| `torven-refs` (codice di riferimento) e skill `torven-driver-cleanroom` | Passo 6 proposto ([PASSO-6](PASSO-6-DRIVER-REFS.md)) | 6a–6c prima di S3 di Torven, 6d con il pilota virtio-blk, 6e con il framework Ring 3 |
 
