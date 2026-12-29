@@ -1,6 +1,6 @@
 # Passo 6 — Codice di riferimento e plugin
 
-Stato: **proposta**, da approvare (decisioni D-6.1–D-6.10). Sostituisce la prima stesura del 2026-12-29, che mescolava SpecWeave con un progetto che lo usa. Cinque lotti: 6a–6e; nessuno avviato.
+Stato: **approvato** il 2026-12-29 (decisioni D-6.1–D-6.10). Sostituisce la prima stesura dello stesso giorno, che mescolava SpecWeave con un progetto che lo usa. Cinque lotti: 6a–6e; 6a realizzato, da provare su Windows con una biblioteca vera.
 
 ## Obiettivo
 
@@ -33,6 +33,15 @@ Una biblioteca di codice è un repository con un `catalog.json`, come le bibliot
 - Si scaricano solo i percorsi elencati in `paths` (sparse checkout), per non indicizzare interi progetti.
 - Uno script aggiorna la copia al commit del catalogo e rifiuta modifiche locali. Ogni voce porta il suo `LICENSE`.
 - Il contenuto di una biblioteca lo decide il progetto che la usa, non SpecWeave.
+
+**6a come realizzato:**
+
+- Il catalogo ha `"schema": 1`, `"kind": "code"`, `"name"` (il nome con cui il file di progetto lo cita) e la lista `entries`. Il catalogo di una biblioteca di documenti resta com'è: ciascuno dei due motori rifiuta il catalogo dell'altro con un messaggio chiaro.
+- `specweave_docs::refs` legge il catalogo (`CodeLibrary::load`). Un catalogo malformato (schema, `kind`, nome, id doppi) è un errore. Una voce non valida non blocca le altre: resta fuori dall'indice con il motivo (`rejected`). Sono controllati id (minuscole, cifre, `-`, `_`, `.`), url (`https://`, oppure `file://` per le copie locali), commit di 40 cifre esadecimali minuscole, percorsi relativi, non vuoti, senza `..` e senza doppioni, licenza e classe.
+- La classe si ricava dall'espressione SPDX (`license_class`): `A OR B` è permissiva se lo è uno dei due lati, `A AND B` è copyleft se lo è uno dei due, `WITH` non cambia la classe. Le liste delle licenze sono chiuse: una licenza che non conoscono rende la voce non indicizzabile. Le licenze copyleft deboli (LGPL, MPL, EPL) contano come copyleft. Una voce può dichiararsi copyleft anche con una licenza permissiva (è più restrittivo), mai il contrario.
+- `script/sync-refs BIBLIOTECA` (su Windows `python script\sync-refs BIBLIOTECA`) scarica ogni voce valida in `sources/<id>` con un clone parziale: solo i percorsi della voce e i file di licenza alla radice del progetto (`LICENSE*`, `COPYING*`, `NOTICE*`, `LICENSES/`), staccato al commit del catalogo. Non tocca una copia con modifiche locali né una cartella che non ha creato lui (segno in `.git/specweave-refs.json`); toglie le copie delle voci uscite dal catalogo, solo se le ha create lui. Con `--check` non cambia niente e dice lo stato di ogni voce. Avvisa se `sources/` non è ignorata dal repository della biblioteca.
+- `CodeLibrary::check` verifica la copia di una voce: scaricata, al commit giusto, con tutti i percorsi; in una voce permissiva, ogni file che dichiara nell'intestazione (`SPDX-License-Identifier`) una licenza copyleft o sconosciuta è un problema. Un file senza dichiarazione prende la licenza della voce. I collegamenti simbolici non si seguono. È quello che userà l'indice del lotto 6b prima di indicizzare.
+- Test: classi delle espressioni, voci valide e scartate con il motivo, cataloghi malformati, controllo delle copie (`refs/tests.rs`); per lo script, nove casi con repository git locali come progetti (`script/test-sync-refs`): download parziale, nuova esecuzione, nuovo commit, modifiche locali, voci tolte, cartelle estranee, percorso mancante, voci non valide, catalogo malformato.
 
 ## Lotto 6b — indice e ricerca del codice
 

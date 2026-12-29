@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""Downloads the entries of a code reference library.
+
+Each valid entry of the library's catalog.json (kind "code") is fetched into
+sources/<id>, with only its paths and the license files at the root of the
+project (sparse checkout), and left detached at the commit of the catalog.
+
+A copy with local changes is never touched. A copy whose entry has left the
+catalog is removed, but only if this script made it. With --check nothing is
+changed: the state of every entry is reported and the exit code says whether
+all of them are up to date.
+
+The license of each entry is checked by SpecWeave when it indexes the library,
+not here.
+
+Usage: script/sync-refs LIBRARY [--check]
+On Windows: python script\\sync-refs LIBRARY [--check]
+"""
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path, PurePosixPath
+
+SCHEMA = 1
+KIND = "code"
+SOURCES = "sources"
+MARKER = "specweave-refs.json"
+ID = re.compile(r"[a-z0-9_-][a-z0-9._-]*")
+COMMIT = re.compile(r"[0-9a-f]{40}")
+LICENSE_PATTERNS = ["/LICENSE*", "/LICENCE*", "/COPYING*", "/NOTICE*", "/LICENSES/"]
+
+
+class SyncError(Exception):
+    pass
+
+
+def git(directory, *args, check=True):
+    result = subprocess.run(
+        ["git", "-C", str(directory), *args],
+        capture_output=True,
+        text=True,
+    )
+    if check and result.returncode != 0:
+        raise SyncError(f"git {' '.join(args)}: {result.stderr.strip()}")
+    return result
+
+
+def entry_problem(entry):
+    """Why the entry cannot be downloaded, or None."""
+    if not isinstance(entry.get("id"), str) or not ID.fullmatch(entry["id"]):
+        return f"id {entry.get('id')!r} is not valid"
+    url = entry.get("url")
+    if not isinstance(url, str) or not url.startswith(("https://", "file://")):
+        return f"url {url!r} must start with https:// or file://"
+    commit = entry.get("commit")
+    if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
+        return f"commit {commit!r} must be 40 lowercase hexadecimal digits"
+    paths = entry.get("paths")
+    if not isinstance(paths, list) or not paths:
+        return "no paths"
+    for path in paths:
+        if not isinstance(path, str) or "\\" in path:
+            return f"path {path!r} is not valid"
+        parts = PurePosixPath(path).parts
+        if not parts or path.startswith("/") or any(part in ("..", ".") for part in parts):
+            return f"path {path} must be relative and inside the project"
+    if len(set(paths)) != len(paths):
+        return "a path is listed twice"
+    return None
+
+
+def load_catalog(root):
+    path = root / "catalog.json"
+    try:
+        catalog = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SyncError(f"reading {path}: {error}")
+    if catalog.get("schema") != SCHEMA:
+        raise SyncError(f"{path} has schema {catalog.get('schema')}, expected {SCHEMA}")
+    if catalog.get("kind") != KIND:
+        raise SyncError(f'{path} is not a code library: its kind must be "{KIND}"')
+    entries = catalog.get("entries")
+    if not isinstance(entries, list):
+        raise SyncError(f"{path} has no list of entries")
+    ids = [entry.get("id") for entry in entries if isinstance(entry, dict)]
+    duplicates = sorted({id for id in ids if isinstance(id, str) and ids.count(id) > 1})
+    if duplicates:
+        raise SyncError(f"{path}: duplicate id {', '.join(duplicates)}")
+    return entries
+
+
+def marker_of(directory):
+    path = directory / ".git" / MARKER
+    if not path.is_file():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def is_dirty(directory):
+    status = git(directory, "status", "--porcelain", "--untracked-files=all")
+    return bool(status.stdout.strip())
+
+
+def head(directory):
+    result = git(directory, "rev-parse", "--verify", "--quiet", "HEAD", check=False)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def patterns_of(entry):
+    return [f"/{path.strip('/')}" for path in entry["paths"]] + LICENSE_PATTERNS
+
+
+def state(root, entry):
+    """'ok', or what differs between the copy and the catalog."""
+    directory = root / SOURCES / entry["id"]
+    if not directory.exists():
+        return "not downloaded"
+    marker = marker_of(directory)
+    if marker is None:
+        return "not made by sync-refs"
+    if is_dirty(directory):
+        return "local changes"
+    actual = head(directory)
+    if actual != entry["commit"]:
+        return f"at commit {actual}, the catalog says {entry['commit']}"
+    if marker.get("paths") != entry["paths"] or marker.get("url") != entry["url"]:
+        return "paths or url changed"
+    return "ok"
+
+
+def sync_entry(root, entry):
+    directory = root / SOURCES / entry["id"]
+    fresh = not directory.exists()
+    try:
+        return update_copy(directory, entry, fresh)
+    except SyncError:
+        # A first download that fails leaves nothing behind, so the next run starts again.
+        if fresh and directory.exists():
+            shutil.rmtree(directory)
+        raise
+
+
+def update_copy(directory, entry, fresh):
+    if not fresh:
+        if marker_of(directory) is None:
+            raise SyncError(f"{directory} was not made by sync-refs: left as it is")
+        if is_dirty(directory):
+            raise SyncError(f"{directory} has local changes: left as it is")
+    else:
+        directory.mkdir(parents=True)
+        git(directory, "init", "-q")
+        git(directory, "remote", "add", "origin", entry["url"])
+    git(directory, "remote", "set-url", "origin", entry["url"])
+    git(directory, "config", "core.sparseCheckout", "true")
+    git(directory, "config", "core.sparseCheckoutCone", "false")
+    info = directory / ".git" / "info"
+    info.mkdir(exist_ok=True)
+    (info / "sparse-checkout").write_text("\n".join(patterns_of(entry)) + "\n", encoding="utf-8")
+
+    if head(directory) != entry["commit"]:
+        fetch = ["fetch", "-q", "--depth", "1", "origin", entry["commit"]]
+        # A partial clone downloads only the files of the paths; not every server allows it.
+        if git(directory, *fetch[:1], "--filter=blob:none", *fetch[1:], check=False).returncode != 0:
+            git(directory, *fetch)
+        git(directory, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach", entry["commit"])
+    else:
+        git(directory, "sparse-checkout", "reapply")
+
+    if head(directory) != entry["commit"]:
+        raise SyncError(f"{directory} is not at {entry['commit']} after the checkout")
+    missing = [path for path in entry["paths"] if not (directory / path).exists()]
+    if missing:
+        raise SyncError(f"{entry['id']}: {', '.join(missing)} not in the project at {entry['commit']}")
+    marker = {key: entry[key] for key in ("id", "url", "commit", "paths")}
+    (directory / ".git" / MARKER).write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
+    return "downloaded" if fresh else "up to date"
+
+
+def remove_stale(root, ids):
+    """Removes the copies made by this script whose entries left the catalog."""
+    sources = root / SOURCES
+    messages, errors = [], []
+    if not sources.is_dir():
+        return messages, errors
+    for directory in sorted(path for path in sources.iterdir() if path.is_dir()):
+        if directory.name in ids:
+            continue
+        if marker_of(directory) is None:
+            messages.append(f"{directory.name}: not in the catalog and not made by sync-refs, left as it is")
+        elif is_dirty(directory):
+            errors.append(f"{directory.name}: not in the catalog, but it has local changes: left as it is")
+        else:
+            shutil.rmtree(directory)
+            messages.append(f"{directory.name}: not in the catalog, removed")
+    return messages, errors
+
+
+def warn_if_tracked(root):
+    """The copies must not end up in the library's own repository."""
+    if git(root, "rev-parse", "--is-inside-work-tree", check=False).returncode != 0:
+        return
+    if git(root, "check-ignore", "-q", f"{SOURCES}/", check=False).returncode != 0:
+        print(f"warning: {SOURCES}/ is not ignored by the library's repository: add it to .gitignore")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("library", type=Path)
+    parser.add_argument("--check", action="store_true", help="report the state only, change nothing")
+    args = parser.parse_args()
+    root = args.library.resolve()
+
+    try:
+        entries = load_catalog(root)
+    except SyncError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
+    failed = False
+    ids = set()
+    for entry in entries:
+        name = entry.get("id") if isinstance(entry, dict) else None
+        if isinstance(name, str):
+            ids.add(name)
+        problem = entry_problem(entry) if isinstance(entry, dict) else "not an object"
+        if problem:
+            print(f"{name}: skipped, {problem}")
+            failed = True
+            continue
+        if args.check:
+            result = state(root, entry)
+            print(f"{entry['id']}: {result}")
+            failed |= result != "ok"
+            continue
+        try:
+            print(f"{entry['id']}: {sync_entry(root, entry)}")
+        except SyncError as error:
+            print(f"{entry['id']}: error: {error}")
+            failed = True
+
+    if not args.check:
+        messages, errors = remove_stale(root, ids)
+        for message in messages:
+            print(message)
+        for error in errors:
+            print(f"error: {error}")
+        failed |= bool(errors)
+        warn_if_tracked(root)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

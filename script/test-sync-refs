@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Tests of script/sync-refs, with local git repositories as the projects.
+
+Usage: script/test-sync-refs
+"""
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent / "sync-refs"
+
+
+def git(directory, *args):
+    return subprocess.run(
+        ["git", "-C", str(directory), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+class SyncRefsTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        base = Path(self.temp.name)
+        self.project = base / "project"
+        self.library = base / "library"
+        self.library.mkdir()
+        self.project.mkdir()
+        git(self.project, "init", "-q", "-b", "main")
+        git(self.project, "config", "user.email", "test@example.org")
+        git(self.project, "config", "user.name", "Test")
+        # A server that lets a client fetch a commit by its id, as GitHub does.
+        git(self.project, "config", "uploadpack.allowAnySHA1InWant", "true")
+        git(self.project, "config", "uploadpack.allowFilter", "true")
+        self.write_project("LICENSE", "MIT License\n")
+        self.write_project("drivers/bus/core.c", "int core;\n")
+        self.write_project("drivers/net/eth.c", "int eth;\n")
+        self.write_project("README", "readme\n")
+        self.first = self.commit("first")
+        self.write_project("drivers/bus/core.c", "int core = 2;\n")
+        self.second = self.commit("second")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def write_project(self, relative, text):
+        path = self.project / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def commit(self, message):
+        git(self.project, "add", "-A")
+        git(self.project, "commit", "-q", "-m", message)
+        return git(self.project, "rev-parse", "HEAD")
+
+    def entry(self, id="bus", commit=None, paths=None):
+        return {
+            "id": id,
+            "project": "Example",
+            "url": self.project.as_uri(),
+            "commit": commit or self.first,
+            "paths": paths or ["drivers/bus"],
+            "license": "MIT",
+            "class": "permissive",
+        }
+
+    def catalog(self, *entries):
+        (self.library / "catalog.json").write_text(
+            json.dumps({"schema": 1, "kind": "code", "name": "refs", "entries": list(entries)})
+        )
+
+    def sync(self, *args):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), str(self.library), *args],
+            capture_output=True,
+            text=True,
+        )
+        return result.returncode, result.stdout + result.stderr
+
+    def copy(self, id="bus"):
+        return self.library / "sources" / id
+
+    def test_downloads_only_the_paths_and_the_license_at_the_commit(self):
+        self.catalog(self.entry())
+        code, output = self.sync()
+        self.assertEqual(code, 0, output)
+        self.assertIn("bus: downloaded", output)
+        copy = self.copy()
+        self.assertEqual(git(copy, "rev-parse", "HEAD"), self.first)
+        self.assertEqual((copy / "drivers/bus/core.c").read_text(), "int core;\n")
+        self.assertTrue((copy / "LICENSE").is_file())
+        self.assertFalse((copy / "drivers/net").exists())
+        self.assertFalse((copy / "README").exists())
+
+        code, output = self.sync("--check")
+        self.assertEqual(code, 0, output)
+        self.assertIn("bus: ok", output)
+
+    def test_a_second_run_changes_nothing_and_a_new_commit_updates_the_copy(self):
+        self.catalog(self.entry())
+        self.assertEqual(self.sync()[0], 0)
+        code, output = self.sync()
+        self.assertEqual(code, 0, output)
+        self.assertIn("bus: up to date", output)
+
+        self.catalog(self.entry(commit=self.second, paths=["drivers/bus", "drivers/net"]))
+        code, output = self.sync("--check")
+        self.assertEqual(code, 1, output)
+        self.assertIn(f"the catalog says {self.second}", output)
+        code, output = self.sync()
+        self.assertEqual(code, 0, output)
+        copy = self.copy()
+        self.assertEqual(git(copy, "rev-parse", "HEAD"), self.second)
+        self.assertEqual((copy / "drivers/bus/core.c").read_text(), "int core = 2;\n")
+        self.assertTrue((copy / "drivers/net/eth.c").is_file())
+
+    def test_a_copy_with_local_changes_is_left_alone(self):
+        self.catalog(self.entry())
+        self.assertEqual(self.sync()[0], 0)
+        (self.copy() / "drivers/bus/core.c").write_text("changed\n")
+        self.catalog(self.entry(commit=self.second))
+        code, output = self.sync()
+        self.assertEqual(code, 1, output)
+        self.assertIn("has local changes", output)
+        self.assertEqual(git(self.copy(), "rev-parse", "HEAD"), self.first)
+        self.assertEqual((self.copy() / "drivers/bus/core.c").read_text(), "changed\n")
+        code, output = self.sync("--check")
+        self.assertEqual(code, 1, output)
+        self.assertIn("bus: local changes", output)
+
+    def test_copies_that_left_the_catalog_are_removed_only_if_made_here(self):
+        self.catalog(self.entry(), self.entry(id="net", paths=["drivers/net"]))
+        self.assertEqual(self.sync()[0], 0)
+        foreign = self.library / "sources" / "mine"
+        foreign.mkdir()
+        (foreign / "notes.txt").write_text("my notes\n")
+
+        self.catalog(self.entry())
+        code, output = self.sync()
+        self.assertEqual(code, 0, output)
+        self.assertIn("net: not in the catalog, removed", output)
+        self.assertFalse(self.copy("net").exists())
+        self.assertIn("mine: not in the catalog and not made by sync-refs", output)
+        self.assertTrue((foreign / "notes.txt").is_file())
+
+    def test_a_folder_not_made_here_is_not_touched(self):
+        foreign = self.copy()
+        foreign.mkdir(parents=True)
+        (foreign / "notes.txt").write_text("my notes\n")
+        self.catalog(self.entry())
+        code, output = self.sync()
+        self.assertEqual(code, 1, output)
+        self.assertIn("was not made by sync-refs", output)
+        self.assertEqual(sorted(path.name for path in foreign.iterdir()), ["notes.txt"])
+
+    def test_a_missing_path_fails_and_leaves_nothing_behind(self):
+        self.catalog(self.entry(paths=["drivers/usb"]))
+        code, output = self.sync()
+        self.assertEqual(code, 1, output)
+        self.assertIn("drivers/usb not in the project", output)
+        self.assertFalse(self.copy().exists())
+
+    def test_invalid_entries_are_skipped_and_the_others_downloaded(self):
+        bad_commit = self.entry(id="short")
+        bad_commit["commit"] = self.first[:7]
+        outside = self.entry(id="outside", paths=["../etc"])
+        self.catalog(bad_commit, outside, self.entry())
+        code, output = self.sync()
+        self.assertEqual(code, 1, output)
+        self.assertIn("short: skipped, commit", output)
+        self.assertIn("outside: skipped, path ../etc must be relative", output)
+        self.assertTrue((self.copy() / "drivers/bus/core.c").is_file())
+
+    def test_a_malformed_catalog_stops_before_any_download(self):
+        self.catalog(self.entry(), self.entry())
+        code, output = self.sync()
+        self.assertEqual(code, 2, output)
+        self.assertIn("duplicate id bus", output)
+        (self.library / "catalog.json").write_text(json.dumps({"schema": 1, "documents": []}))
+        code, output = self.sync()
+        self.assertEqual(code, 2, output)
+        self.assertIn("not a code library", output)
+        self.assertFalse((self.library / "sources").exists())
+
+    def test_warns_when_the_copies_would_be_committed_to_the_library(self):
+        git(self.library, "init", "-q")
+        self.catalog(self.entry())
+        code, output = self.sync()
+        self.assertEqual(code, 0, output)
+        self.assertIn("sources/ is not ignored", output)
+        (self.library / ".gitignore").write_text("sources/\n")
+        code, output = self.sync()
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("not ignored", output)
+
+
+if __name__ == "__main__":
+    unittest.main()
