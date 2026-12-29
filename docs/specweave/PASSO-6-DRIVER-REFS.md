@@ -1,6 +1,6 @@
 # Passo 6 — Driver e `torven-refs`
 
-Stato: **proposta**, da approvare (decisioni D-6.1–D-6.13). Cinque lotti: 6a–6e.
+Stato: **approvato** il 2026-12-29 (decisioni D-6.1–D-6.13). Cinque lotti: 6a–6e; nessuno avviato. Le domande per il maintainer in fondo restano aperte e non bloccano 6a–6c.
 
 ## Obiettivo
 
