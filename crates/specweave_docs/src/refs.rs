@@ -4,6 +4,7 @@
 //! searchable.
 
 mod chunks;
+pub mod contamination;
 mod index;
 mod licenses;
 
@@ -19,7 +20,7 @@ use serde::Deserialize;
 
 pub use index::{
     CodeExcerpt, CodeHit, CodeIndex, CodeIndexStatus, CodeQuery, CodeUpdateProgress,
-    CodeUpdateReport, MAX_READ_LINES, code_citation,
+    CodeUpdateReport, IndexedCodeFile, MAX_READ_LINES, code_citation,
 };
 pub use licenses::{LicenseClass, license_class};
 

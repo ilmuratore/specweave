@@ -24,7 +24,8 @@ page when a table or section continues. Quote the citations of what you use. The
 says more.";
 const REFS_INSTRUCTIONS: &str = " The code reference library holds source code of other \
 projects, pinned to a commit: refs_search finds functions, types and macros by name or by words, \
-refs_read reads them with line numbers. Quote their citations too.";
+refs_read reads them with line numbers. Quote their citations too. refs_compare checks files of \
+the project against that code, for a clean room.";
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -92,6 +93,13 @@ struct RefsSearchArguments {
     entry: Option<String>,
     #[serde(default)]
     limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct RefsCompareArguments {
+    paths: Vec<String>,
+    #[serde(default)]
+    entries: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -250,6 +258,16 @@ impl Server {
                         )
                     })
             }
+            tools::REFS_COMPARE_TOOL_NAME if !self.refs.is_empty() => {
+                serde_json::from_value::<RefsCompareArguments>(arguments)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|arguments| {
+                        // Agents start the server in the project, so relative paths start there.
+                        let base = std::env::current_dir().ok();
+                        let files = tools::read_compared_files(&arguments.paths, base.as_deref())?;
+                        tools::refs_compare(&self.code_indexes(), &files, arguments.entries)
+                    })
+            }
             other => return Err((INVALID_PARAMS, format!("unknown tool: {other}"))),
         };
         // Tool failures are results the model can read, not protocol errors.
@@ -300,7 +318,7 @@ fn tool_definitions(has_refs: bool) -> Value {
     definitions
 }
 
-fn refs_tool_definitions() -> [Value; 2] {
+fn refs_tool_definitions() -> [Value; 3] {
     [
         json!({
             "name": tools::REFS_SEARCH_TOOL_NAME,
@@ -353,6 +371,28 @@ fn refs_tool_definitions() -> [Value; 2] {
                     }
                 },
                 "required": ["entry", "path", "start"]
+            },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        }),
+        json!({
+            "name": tools::REFS_COMPARE_TOOL_NAME,
+            "description": tools::REFS_COMPARE_TOOL_DESCRIPTION,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "maxItems": tools::MAX_COMPARED_FILES,
+                        "description": "The files of the project to check, relative to the project or absolute: new code, or a specification in Markdown."
+                    },
+                    "entries": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Only these entries of the code libraries, by id, such as those a specification lists in `sources`."
+                    }
+                },
+                "required": ["paths"]
             },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
         }),
@@ -712,7 +752,8 @@ mod tests {
                 "docs_search",
                 "docs_read_page",
                 "refs_search",
-                "refs_read"
+                "refs_read",
+                "refs_compare"
             ]
         );
         let initialize = request(
@@ -755,6 +796,28 @@ mod tests {
         );
         let (text, _) = tool_text(&search);
         assert!(text.contains("xhci_gpl_init"), "{text}");
+    }
+
+    #[test]
+    fn compares_files_of_the_project_with_the_code_it_may_read() {
+        let (_directory, server) = server();
+        let refs = tempfile::tempdir().expect("temporary directory");
+        let server =
+            server.with_code_indexes(vec![(code_index(refs.path()), LicenseClass::Copyleft)]);
+        let project = tempfile::tempdir().expect("temporary directory");
+        let mine = project.path().join("mine.c");
+        std::fs::write(&mine, "int mine(void) { return 1; }\n").expect("file");
+        let compare = request(
+            &server,
+            json!({ "jsonrpc": "2.0", "id": 36, "method": "tools/call", "params": { "name": "refs_compare", "arguments": { "paths": [mine.to_string_lossy()] } } }),
+        );
+        let (text, is_error) = tool_text(&compare);
+        assert!(!is_error, "{text}");
+        assert!(
+            text.starts_with("Contamination check of 1 files against 2 files of 2 entries"),
+            "{text}"
+        );
+        assert!(text.contains("- no shared text found"), "{text}");
     }
 
     #[test]

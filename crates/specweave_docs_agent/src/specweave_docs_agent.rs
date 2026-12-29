@@ -5,7 +5,10 @@
 
 mod access;
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use agent::{AgentTool, ToolCallEventStream, ToolInput};
 use agent_client_protocol::v2::schema as acp;
@@ -43,10 +46,18 @@ pub fn init(cx: &mut App) {
             .map(|(name, _, class)| (name, class))
             .collect();
         if !access.is_empty() {
+            let base = project
+                .read(cx)
+                .visible_worktrees(cx)
+                .next()
+                .map(|worktree| worktree.read(cx).abs_path().to_path_buf());
             thread.add_tool(RefsSearchTool {
                 access: access.clone(),
             });
-            thread.add_tool(RefsReadTool { access });
+            thread.add_tool(RefsReadTool {
+                access: access.clone(),
+            });
+            thread.add_tool(RefsCompareTool { access, base });
         }
     });
     // Each external agent receives the server with the code indexes its role allows, and
@@ -436,6 +447,72 @@ impl AgentTool for RefsReadTool {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RefsCompareToolInput {
+    /// The files of the project to check, relative to the project or absolute: new code, or a
+    /// specification in Markdown.
+    pub paths: Vec<String>,
+    /// Only these entries of the code libraries, by id, such as those a specification lists in
+    /// `sources`.
+    #[serde(default)]
+    pub entries: Option<Vec<String>>,
+}
+
+pub struct RefsCompareTool {
+    access: CodeLibraryAccess,
+    /// The folder relative paths start from: the first folder of the project.
+    base: Option<PathBuf>,
+}
+
+impl AgentTool for RefsCompareTool {
+    type Input = RefsCompareToolInput;
+    type Output = String;
+
+    const NAME: &'static str = tools::REFS_COMPARE_TOOL_NAME;
+
+    fn description() -> SharedString {
+        tools::REFS_COMPARE_TOOL_DESCRIPTION.into()
+    }
+
+    fn kind() -> acp::ToolKind {
+        acp::ToolKind::Search
+    }
+
+    fn initial_title(
+        &self,
+        input: Result<Self::Input, serde_json::Value>,
+        _cx: &mut App,
+    ) -> SharedString {
+        match input {
+            Ok(input) => format!("Check {} files against reference code", input.paths.len()).into(),
+            Err(_) => "Check against reference code".into(),
+        }
+    }
+
+    fn run(
+        self: Arc<Self>,
+        input: ToolInput<Self::Input>,
+        _event_stream: ToolCallEventStream,
+        cx: &mut App,
+    ) -> Task<Result<Self::Output, Self::Output>> {
+        let store = RefsStore::global(cx);
+        let access = self.access.clone();
+        let base = self.base.clone();
+        cx.spawn(async move |cx| {
+            let input = input.recv().await.map_err(|error| error.to_string())?;
+            store
+                .read_with(cx, |store, cx| {
+                    store.read_indexes(&access, cx, move |indexes| {
+                        let files = tools::read_compared_files(&input.paths, base.as_deref())?;
+                        tools::refs_compare(indexes, &files, input.entries)
+                    })
+                })
+                .await
+                .map_err(|error| format!("{error:#}"))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,6 +538,7 @@ mod tests {
                 tools::READ_PAGE_TOOL_NAME,
                 tools::REFS_SEARCH_TOOL_NAME,
                 tools::REFS_READ_TOOL_NAME,
+                tools::REFS_COMPARE_TOOL_NAME,
             ] {
                 assert!(!profile.is_context_server_tool_enabled(MCP_SERVER_ID, tool));
                 assert!(profile.tools.get(tool).copied().unwrap_or(false));

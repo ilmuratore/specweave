@@ -501,3 +501,77 @@ fn each_library_has_its_own_limit_for_the_same_reader() {
         "the copyleft code of the second library is hidden"
     );
 }
+
+#[test]
+fn the_contamination_check_cites_the_reference_without_its_text() {
+    let library = TestLibrary::new(vec![entry(
+        "gpl-ring",
+        "GPL-2.0-only",
+        "copyleft",
+        &["src"],
+    )]);
+    let reference = "\
+static int ring_expand(struct xhci_hcd *xhci, struct xhci_ring *ring, unsigned int slot)
+{
+    struct xhci_segment *segment = ring->last_seg;
+    int index;
+
+    for (index = 0; index < ring->num_segs; index++) {
+        if (segment->trbs[TRBS_PER_SEGMENT - 1].link.control & LINK_TOGGLE)
+            ring->cycle_state ^= 1;
+        segment = segment->next;
+    }
+    return 0;
+}
+";
+    library.download("gpl-ring", COMMIT, &[("src/ring.c", reference)]);
+    let index = CodeIndex::open_in_memory().expect("index");
+    update(&index, &library.load());
+
+    let specification = "---\nkind: specification\nsources: [gpl-ring@0123456]\nreview: pending\n---\n# Ring\n\n```c\nint x;\n```\n";
+    let candidates = vec![
+        ("new/ring.c".to_string(), format!("// mine\n{reference}")),
+        ("docs/ring.md".to_string(), specification.to_string()),
+    ];
+    let report = tools::refs_compare(&[(&index, LicenseClass::Copyleft)], &candidates, None)
+        .expect("comparing");
+    assert!(
+        report.contains(&format!(
+            "- verbatim, lines 2–11 ↔ `gpl-ring@{COMMIT}:src/ring.c:1-10`"
+        )),
+        "{report}"
+    );
+    assert!(
+        report.contains("## `docs/ring.md` (specification)"),
+        "{report}"
+    );
+    assert!(report.contains("`review` is `pending`"), "{report}");
+    assert!(report.contains("code blocks start at lines 8"), "{report}");
+    assert!(
+        report.contains("- `TRBS_PER_SEGMENT`: `gpl-ring@"),
+        "{report}"
+    );
+    // The report carries no line of the reference code.
+    assert!(!report.contains("cycle_state"), "{report}");
+
+    // A reader limited to permissive code has nothing to compare with here.
+    let permissive = tools::refs_compare(&[(&index, LicenseClass::Permissive)], &candidates, None)
+        .expect("comparing");
+    assert!(
+        permissive.starts_with("No reference code to compare with"),
+        "{permissive}"
+    );
+}
+
+#[test]
+fn compared_files_are_read_relative_to_the_project() {
+    let directory = TempDir::new().expect("temporary directory");
+    std::fs::write(directory.path().join("a.c"), "int a;\n").expect("file");
+    let files =
+        tools::read_compared_files(&["a.c".to_string()], Some(directory.path())).expect("reading");
+    assert_eq!(files, vec![("a.c".to_string(), "int a;\n".to_string())]);
+    assert!(tools::read_compared_files(&[], Some(directory.path())).is_err());
+    assert!(
+        tools::read_compared_files(&["missing.c".to_string()], Some(directory.path())).is_err()
+    );
+}

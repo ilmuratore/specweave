@@ -132,6 +132,16 @@ impl CodeHit {
     }
 }
 
+/// A whole file of the index, as the contamination check compares it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexedCodeFile {
+    pub entry: String,
+    pub commit: String,
+    pub path: String,
+    pub class: LicenseClass,
+    pub content: String,
+}
+
 /// Lines of one file, as read by `refs_read`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodeExcerpt {
@@ -513,6 +523,37 @@ impl CodeIndex {
                 },
             )
             .collect()
+    }
+
+    /// The files the reader may see, by `max_class`, of the entries named in `entries`, or of
+    /// every entry.
+    pub fn files(
+        &self,
+        entries: Option<&[String]>,
+        max_class: LicenseClass,
+    ) -> Result<Vec<IndexedCodeFile>> {
+        let rows = self
+            .connection
+            .select::<(String, String, String, String, String)>(
+                "SELECT f.entry, e.commit_id, f.path, f.class, f.content
+             FROM files f JOIN entries e ON e.id = f.entry
+             ORDER BY f.entry, f.path",
+            )?()?;
+        let mut files = Vec::new();
+        for (entry, commit, path, class, content) in rows {
+            let class = parse_class(&class)?;
+            if class > max_class || entries.is_some_and(|entries| !entries.contains(&entry)) {
+                continue;
+            }
+            files.push(IndexedCodeFile {
+                entry,
+                commit,
+                path,
+                class,
+                content,
+            });
+        }
+        Ok(files)
     }
 
     /// Lines `start`..=`end` of a file, at most [`MAX_READ_LINES`]; with no `end`, the whole piece

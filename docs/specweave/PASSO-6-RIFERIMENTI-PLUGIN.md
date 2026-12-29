@@ -1,6 +1,6 @@
 # Passo 6 — Codice di riferimento e plugin
 
-Stato: **approvato** il 2026-12-29 (decisioni D-6.1–D-6.10). Sostituisce la prima stesura dello stesso giorno, che mescolava SpecWeave con un progetto che lo usa. Cinque lotti: 6a–6e; 6a e 6c realizzati; 6b diviso in 6b-1 (motore), 6b-2 (più biblioteche, interfaccia e strumenti per gli agenti), entrambi realizzati, e 6b-3 (rimandi dall'editor), da fare. Le prove su Windows con una biblioteca vera si fanno alla fine del passo.
+Stato: **approvato** il 2026-12-29 (decisioni D-6.1–D-6.10). Sostituisce la prima stesura dello stesso giorno, che mescolava SpecWeave con un progetto che lo usa. Cinque lotti: 6a–6e; 6a, 6c e 6d realizzati; 6b diviso in 6b-1 (motore), 6b-2 (più biblioteche, interfaccia e strumenti per gli agenti), entrambi realizzati, e 6b-3 (rimandi dall'editor), da fare. Le prove su Windows con una biblioteca vera si fanno alla fine del passo.
 
 ## Obiettivo
 
@@ -111,6 +111,15 @@ roles:
 5. **Provenienza**: la specifica e il rapporto riportano gli id e i commit delle voci lette.
 
 Il clean room riduce il rischio, non lo elimina, e non è un parere legale. Le regole sul riuso del codice di terzi le decide ogni progetto.
+
+**6d come realizzato:**
+
+- **Controllo di contaminazione** (`specweave_docs::refs::contamination`): confronto per *winnowing* (Schleimer, Wilkerson e Aiken, 2003, il metodo di MOSS) di sequenze di 24 token per il codice e di 10 parole per commenti e testo, con un'impronta tenuta ogni 8 sequenze. Tre tipi di corrispondenza: `verbatim` (stessi token, nomi compresi), `renamed` (stessi token dopo aver sostituito nomi, numeri e stringhe, come in una copia con i nomi cambiati; non si ripete dove c'è già `verbatim`), `comment` (stesse parole in commenti o nel testo di un documento). In più i nomi lunghi più di 12 caratteri che compaiono in al massimo due file di riferimento. Le parole chiave di C e Rust restano nella forma del codice, perché ne sono la struttura.
+- **Strumento `refs_compare`**, per l'agente integrato e per il server MCP, con le biblioteche che il ruolo legge e i loro limiti: confronta file del progetto (codice, oppure una specifica in Markdown) con le voci indicate o con tutte. Il rapporto dà, per ogni file, le regioni con le righe e la citazione della fonte (`id@commit:percorso:righe`), mai il testo della fonte: non porta codice copyleft a chi lo legge. I percorsi relativi partono dalla prima cartella del progetto (agente integrato) o dalla cartella di lavoro del server (agenti esterni, che lo avviano nel progetto); al massimo 50 file, di al massimo 1 MiB.
+- **Specifiche:** un documento Markdown con `kind: specification` nell'intestazione YAML. `refs_compare` controlla che l'intestazione abbia `sources` non vuoto e `review: approved` (altrimenti lo dice), e segnala i blocchi di codice, che una specifica non deve avere.
+- **Modelli** in [`modelli/clean-room`](modelli/clean-room/SKILL.md): la skill `clean-room` (ruoli `analyst`, `reviewer`, `implementer`, in `metadata.roles`) e il modello di specifica. Un progetto li copia nella cartella `skills/` della sua biblioteca, e SpecWeave dà la skill agli agenti dei tre ruoli come le altre (passo 4b).
+- Limiti dichiarati: un rapporto pulito non prova che non ci sia copia; una corrispondenza la giudica una persona, perché anche nomi e strutture presi da un manuale corrispondono; lo strumento non legge file fuori da quelli indicati.
+- Test: copia diretta, copia con i nomi cambiati, implementazione indipendente (nessun risultato), specifica che ripete un commento e specifica con parole proprie, testo strano e file corti (`refs/contamination/tests.rs`); rapporto con citazione senza testo della fonte, controlli della specifica, lettore limitato al codice permissivo, lettura dei file (`refs/index/tests.rs`); strumento nel server MCP e nei profili predefiniti.
 
 ## Lotto 6e — plugin
 
