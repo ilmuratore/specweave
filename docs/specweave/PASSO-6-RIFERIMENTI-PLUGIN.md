@@ -161,6 +161,16 @@ Un plugin aggiunge a SpecWeave quello che serve a un progetto o a un tipo di lav
 - Limiti: i server MCP dei plugin non arrivano all'agente integrato, che è secondario (SW-D18); i task e le biblioteche di codice di un plugin tolto restano fino al riavvio di SpecWeave.
 - Test: lettura del manifesto, errori, plugin di un progetto con percorsi relativi e assoluti, nomi ripetuti, plugin di prova valido (`specweave_project/src/plugins/tests.rs`); skills da più fonti (`skills.rs`); argomenti dei server con e senza biblioteche (`specweave_docs_agent/src/plugins.rs`). La registrazione dei task e l'arrivo dei server a un agente vero sono da provare su Windows.
 
+## Dopo la prova su Windows (0.2.0)
+
+La prova su Windows con una biblioteca di 122 voci e una revisione vera con Claude Agent ha portato queste modifiche:
+
+- **`script/sync-refs`:** il checkout sparse non basta su Windows. Ora lo script scarica solo i file dei percorsi e le licenze, con l'indice descritto nel 6a, e converte le copie fatte con un checkout sparse svuotandole e ricostruendole dagli oggetti già scaricati, senza leggere il loro indice. `--check` riporta un errore su una voce senza fermarsi.
+- **Avvio:** `RefsStore` apre subito gli indici dell'ultimo aggiornamento, che servono agli agenti finché il nuovo non finisce. Prima, un agente avviato durante l'indicizzazione non riceveva gli strumenti `refs_`.
+- **`refs_search`:** se nessun pezzo ha tutte le parole, la ricerca riprova con una qualsiasi, i pezzi migliori prima, e lo dice. Lo stesso nel pannello.
+- **Assembly:** i file `.s`, `.S`, `.asm` e `asm_*` si dividono per etichette globali e macro (GNU, NASM, MASM), con commenti e dichiarazioni (`.globl`, `.type`, `align`) subito prima; le etichette locali restano dentro. La versione dell'indicizzatore sale a 2, così gli indici si ricostruiscono.
+- **`refs_compare`:** una sequenza con meno di 8 token diversi (5 parole nei commenti) non dà impronte, perché tabelle di costanti ed elenchi corrispondono a ogni altra tabella; una regione `renamed` vale con almeno 6 impronte. Per ogni file il rapporto elenca prima le voci con più impronte in comune (al massimo 5), poi le 12 regioni più forti, con quante ne restano.
+
 ## Test
 
 - 6a: catalogo valido e invalido (licenza mancante o sconosciuta, commit non di 40 cifre, percorso fuori dalla voce); aggiornamento a un nuovo commit.
