@@ -1,0 +1,7 @@
+[
+  {
+    "label": "esempio: show the project folder",
+    "command": "echo",
+    "args": ["The example plugin runs tasks in $ZED_WORKTREE_ROOT"]
+  }
+]

@@ -5,7 +5,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Mutex};
 
-use specweave_docs::{Index, llm::LocalModels, tools};
+use specweave_docs::{
+    Index,
+    llm::LocalModels,
+    refs::{CodeIndex, LicenseClass},
+    tools,
+};
 
 const SERVER_NAME: &str = "specweave-docs";
 /// Protocol versions this server speaks, newest first.
@@ -17,6 +22,10 @@ tables included. docs_search finds pages by words and returns snippets: before s
 offsets, bits or sequences from a snippet, read the whole page with docs_read_page, and the next \
 page when a table or section continues. Quote the citations of what you use. The prompt `library` \
 says more.";
+const REFS_INSTRUCTIONS: &str = " The code reference library holds source code of other \
+projects, pinned to a commit: refs_search finds functions, types and macros by name or by words, \
+refs_read reads them with line numbers. Quote their citations too. refs_compare checks files of \
+the project against that code, for a clean room.";
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -27,6 +36,9 @@ pub struct Server {
     index: Index,
     /// Started on the first `docs_extract` and kept for the session.
     models: Mutex<LocalModels>,
+    /// The indexes of the code libraries, each with the least strict class of code the agent may
+    /// read in it; with none, the `refs_` tools are not offered.
+    refs: Vec<(CodeIndex, LicenseClass)>,
 }
 
 #[derive(Deserialize)]
@@ -74,13 +86,54 @@ struct ReadPageArguments {
     page: u32,
 }
 
+#[derive(Deserialize)]
+struct RefsSearchArguments {
+    query: String,
+    #[serde(default)]
+    entry: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct RefsCompareArguments {
+    paths: Vec<String>,
+    #[serde(default)]
+    entries: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct RefsReadArguments {
+    entry: String,
+    path: String,
+    start: u32,
+    #[serde(default)]
+    end: Option<u32>,
+}
+
 impl Server {
     /// `models` is the folder that `docs: download models` fills in SpecWeave.
     pub fn new(index: Index, models: PathBuf) -> Self {
         Self {
             index,
             models: Mutex::new(LocalModels::new(models)),
+            refs: Vec::new(),
         }
+    }
+
+    /// Serves the code libraries of `refs` as well, with the `refs_` tools: of each index, the
+    /// code up to its class. SpecWeave chooses the indexes and classes by the role of the agent
+    /// that starts the server.
+    pub fn with_code_indexes(mut self, refs: Vec<(CodeIndex, LicenseClass)>) -> Self {
+        self.refs = refs;
+        self
+    }
+
+    fn code_indexes(&self) -> Vec<(&CodeIndex, LicenseClass)> {
+        self.refs
+            .iter()
+            .map(|(index, class)| (index, *class))
+            .collect()
     }
 
     /// Handles one JSON-RPC message and returns the response, or nothing for notifications.
@@ -113,9 +166,9 @@ impl Server {
 
     fn call(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
         match method {
-            "initialize" => Ok(initialize_result(&params)),
+            "initialize" => Ok(initialize_result(&params, !self.refs.is_empty())),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tool_definitions() })),
+            "tools/list" => Ok(json!({ "tools": tool_definitions(!self.refs.is_empty()) })),
             "prompts/list" => Ok(json!({ "prompts": [{
                 "name": tools::AGENT_PROMPT_NAME,
                 "description": tools::AGENT_PROMPT_DESCRIPTION,
@@ -180,6 +233,41 @@ impl Server {
                     self.require_documents()?;
                     tools::read_page(&self.index, &arguments.id, arguments.page)
                 }),
+            tools::REFS_SEARCH_TOOL_NAME if !self.refs.is_empty() => {
+                serde_json::from_value::<RefsSearchArguments>(arguments)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|arguments| {
+                        tools::refs_search(
+                            &self.code_indexes(),
+                            &arguments.query,
+                            arguments.entry,
+                            arguments.limit,
+                        )
+                    })
+            }
+            tools::REFS_READ_TOOL_NAME if !self.refs.is_empty() => {
+                serde_json::from_value::<RefsReadArguments>(arguments)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|arguments| {
+                        tools::refs_read(
+                            &self.code_indexes(),
+                            &arguments.entry,
+                            &arguments.path,
+                            arguments.start,
+                            arguments.end,
+                        )
+                    })
+            }
+            tools::REFS_COMPARE_TOOL_NAME if !self.refs.is_empty() => {
+                serde_json::from_value::<RefsCompareArguments>(arguments)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|arguments| {
+                        // Agents start the server in the project, so relative paths start there.
+                        let base = std::env::current_dir().ok();
+                        let files = tools::read_compared_files(&arguments.paths, base.as_deref())?;
+                        tools::refs_compare(&self.code_indexes(), &files, arguments.entries)
+                    })
+            }
             other => return Err((INVALID_PARAMS, format!("unknown tool: {other}"))),
         };
         // Tool failures are results the model can read, not protocol errors.
@@ -202,7 +290,7 @@ impl Server {
     }
 }
 
-fn initialize_result(params: &Value) -> Value {
+fn initialize_result(params: &Value, has_refs: bool) -> Value {
     let requested = params.get("protocolVersion").and_then(Value::as_str);
     let version = requested
         .filter(|requested| PROTOCOL_VERSIONS.contains(requested))
@@ -214,11 +302,104 @@ fn initialize_result(params: &Value) -> Value {
             "prompts": { "listChanged": false },
         },
         "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
-        "instructions": INSTRUCTIONS,
+        "instructions": if has_refs {
+            format!("{INSTRUCTIONS}{REFS_INSTRUCTIONS}")
+        } else {
+            INSTRUCTIONS.to_string()
+        },
     })
 }
 
-fn tool_definitions() -> Value {
+fn tool_definitions(has_refs: bool) -> Value {
+    let mut definitions = docs_tool_definitions();
+    if has_refs && let Value::Array(definitions) = &mut definitions {
+        definitions.extend(refs_tool_definitions());
+    }
+    definitions
+}
+
+fn refs_tool_definitions() -> [Value; 3] {
+    [
+        json!({
+            "name": tools::REFS_SEARCH_TOOL_NAME,
+            "description": tools::REFS_SEARCH_TOOL_DESCRIPTION,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "A name of a function, type, macro, register or constant (`xhci_ring_alloc`, `XhcCreateUsbHc`), words of such names (`create usb`) or words of the code and comments."
+                    },
+                    "entry": {
+                        "type": "string",
+                        "description": "Only this entry of the code libraries, by its id."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": tools::MAX_REFS_RESULTS,
+                        "description": "How many results to return (default 10, at most 30)."
+                    }
+                },
+                "required": ["query"]
+            },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        }),
+        json!({
+            "name": tools::REFS_READ_TOOL_NAME,
+            "description": tools::REFS_READ_TOOL_DESCRIPTION,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "entry": {
+                        "type": "string",
+                        "description": "The entry id from `refs_search`, such as `edk2-xhci`."
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "The path of the file within the entry, as `refs_search` gives it."
+                    },
+                    "start": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "The first line to read, starting at 1."
+                    },
+                    "end": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "The last line to read; without it, the whole function, type or macro that `start` is in."
+                    }
+                },
+                "required": ["entry", "path", "start"]
+            },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        }),
+        json!({
+            "name": tools::REFS_COMPARE_TOOL_NAME,
+            "description": tools::REFS_COMPARE_TOOL_DESCRIPTION,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "maxItems": tools::MAX_COMPARED_FILES,
+                        "description": "The files of the project to check, relative to the project or absolute: new code, or a specification in Markdown."
+                    },
+                    "entries": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Only these entries of the code libraries, by id, such as those a specification lists in `sources`."
+                    }
+                },
+                "required": ["paths"]
+            },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false }
+        }),
+    ]
+}
+
+fn docs_tool_definitions() -> Value {
     json!([
         {
             "name": tools::EXTRACT_TOOL_NAME,
@@ -509,6 +690,144 @@ mod tests {
         let (text, is_error) = tool_text(&response);
         assert!(is_error);
         assert!(text.contains("docs: set library"));
+    }
+
+    /// A code library with a permissive entry and a copyleft one, indexed.
+    fn code_index(directory: &std::path::Path) -> CodeIndex {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let entries: Vec<Value> = [
+            ("bsd", "BSD-2-Clause", "permissive"),
+            ("gpl", "GPL-2.0-only", "copyleft"),
+        ]
+        .into_iter()
+        .map(|(id, license, class)| {
+            json!({"id": id, "project": id, "url": "https://example.org/x.git", "commit": commit,
+                       "paths": ["src"], "license": license, "class": class})
+        })
+        .collect();
+        std::fs::write(
+            directory.join("catalog.json"),
+            json!({"schema": 1, "kind": "code", "name": "refs", "entries": entries}).to_string(),
+        )
+        .expect("catalog");
+        for (id, function) in [("bsd", "xhci_bsd_init"), ("gpl", "xhci_gpl_init")] {
+            let copy = directory.join("sources").join(id);
+            std::fs::create_dir_all(copy.join(".git")).expect("copy");
+            std::fs::create_dir_all(copy.join("src")).expect("copy");
+            std::fs::write(copy.join(".git/HEAD"), commit).expect("head");
+            std::fs::write(
+                copy.join("src/xhci.c"),
+                format!("int {function}(void)\n{{\n    return 0;\n}}\n"),
+            )
+            .expect("file");
+        }
+        let library = specweave_docs::refs::CodeLibrary::load(directory).expect("library");
+        let index = CodeIndex::open_in_memory().expect("index");
+        index
+            .update(&library, &|| false, &mut |_| {})
+            .expect("update");
+        index
+    }
+
+    #[test]
+    fn serves_the_permissive_code_of_the_code_libraries() {
+        let (_directory, server) = server();
+        let refs = tempfile::tempdir().expect("temporary directory");
+        let server =
+            server.with_code_indexes(vec![(code_index(refs.path()), LicenseClass::Permissive)]);
+        let list = request(
+            &server,
+            json!({ "jsonrpc": "2.0", "id": 30, "method": "tools/list" }),
+        );
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("name"))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "docs_extract",
+                "docs_search",
+                "docs_read_page",
+                "refs_search",
+                "refs_read",
+                "refs_compare"
+            ]
+        );
+        let initialize = request(
+            &server,
+            json!({ "jsonrpc": "2.0", "id": 31, "method": "initialize", "params": {} }),
+        );
+        assert!(
+            initialize["result"]["instructions"]
+                .as_str()
+                .expect("instructions")
+                .contains("refs_search")
+        );
+
+        let search = request(
+            &server,
+            json!({ "jsonrpc": "2.0", "id": 32, "method": "tools/call", "params": { "name": "refs_search", "arguments": { "query": "xhci" } } }),
+        );
+        let (text, is_error) = tool_text(&search);
+        assert!(!is_error, "{text}");
+        assert!(text.contains("function `xhci_bsd_init`"), "{text}");
+        assert!(!text.contains("xhci_gpl_init"), "{text}");
+
+        let read = request(
+            &server,
+            json!({ "jsonrpc": "2.0", "id": 33, "method": "tools/call", "params": { "name": "refs_read", "arguments": { "entry": "gpl", "path": "src/xhci.c", "start": 1 } } }),
+        );
+        assert_eq!(
+            tool_text(&read),
+            ("`src/xhci.c` of `gpl` is not in the code library", true)
+        );
+
+        // With all the code of the library, the copyleft entry is there too.
+        let refs_all = tempfile::tempdir().expect("temporary directory");
+        let (_documents, server) = self::server();
+        let server =
+            server.with_code_indexes(vec![(code_index(refs_all.path()), LicenseClass::Copyleft)]);
+        let search = request(
+            &server,
+            json!({ "jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": { "name": "refs_search", "arguments": { "query": "xhci" } } }),
+        );
+        let (text, _) = tool_text(&search);
+        assert!(text.contains("xhci_gpl_init"), "{text}");
+    }
+
+    #[test]
+    fn compares_files_of_the_project_with_the_code_it_may_read() {
+        let (_directory, server) = server();
+        let refs = tempfile::tempdir().expect("temporary directory");
+        let server =
+            server.with_code_indexes(vec![(code_index(refs.path()), LicenseClass::Copyleft)]);
+        let project = tempfile::tempdir().expect("temporary directory");
+        let mine = project.path().join("mine.c");
+        std::fs::write(&mine, "int mine(void) { return 1; }\n").expect("file");
+        let compare = request(
+            &server,
+            json!({ "jsonrpc": "2.0", "id": 36, "method": "tools/call", "params": { "name": "refs_compare", "arguments": { "paths": [mine.to_string_lossy()] } } }),
+        );
+        let (text, is_error) = tool_text(&compare);
+        assert!(!is_error, "{text}");
+        assert!(
+            text.starts_with("Contamination check of 1 files against 2 files of 2 entries"),
+            "{text}"
+        );
+        assert!(text.contains("- no shared text found"), "{text}");
+    }
+
+    #[test]
+    fn without_code_libraries_the_refs_tools_do_not_exist() {
+        let (_directory, server) = server();
+        let call = request(
+            &server,
+            json!({ "jsonrpc": "2.0", "id": 34, "method": "tools/call", "params": { "name": "refs_search", "arguments": { "query": "x" } } }),
+        );
+        assert_eq!(call["error"]["code"], INVALID_PARAMS);
     }
 
     #[test]

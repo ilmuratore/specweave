@@ -1570,6 +1570,11 @@ pub struct SpecWeaveDocsSettingsContent {
     ///
     /// Default: null
     pub library: Option<String>,
+    /// The folders of the code reference libraries to index and search: source code of other
+    /// projects, each with a `catalog.json` of kind `code`.
+    ///
+    /// Default: []
+    pub code_libraries: Option<Vec<String>>,
     /// Whether to show the documentation panel button in the status bar.
     ///
     /// Default: true

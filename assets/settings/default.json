@@ -126,6 +126,9 @@
     "docs": {
       // The folder of the documentation library to index and search, for example "D:\\docs-library".
       "library": null,
+      // The folders of the code reference libraries: source code of other projects, each with a
+      // catalog.json of kind "code", downloaded with script/sync-refs.
+      "code_libraries": [],
       // Whether to show the documentation panel button in the status bar.
       "button": true,
       // Where to dock the documentation panel: "left", "right" or "bottom".
@@ -1345,6 +1348,9 @@
               "docs_extract": false,
               "docs_read_page": false,
               "docs_search": false,
+              "refs_compare": false,
+              "refs_read": false,
+              "refs_search": false,
             },
           },
         },
@@ -1370,6 +1376,9 @@
           "list_directory": true,
           "move_path": true,
           "read_file": true,
+          "refs_compare": true,
+          "refs_read": true,
+          "refs_search": true,
           "rename_symbol": true,
           "search_web": true,
           "skill": true,
@@ -1398,6 +1407,9 @@
           "list_agents_and_models": true,
           "list_directory": true,
           "read_file": true,
+          "refs_compare": true,
+          "refs_read": true,
+          "refs_search": true,
           "search_web": true,
           "skill": true,
           "spawn_agent": true,

@@ -11,10 +11,10 @@ use gpui::{
     WeakEntity, Window, actions,
 };
 use picker::{Picker, PickerDelegate};
-use project::AgentId;
+use project::{AgentId, task_store::TaskSettingsLocation};
 use settings::Settings as _;
-use specweave_docs_ui::DocsSettings;
-use specweave_project::{Project, SkillsReport};
+use specweave_docs_ui::{DocsSettings, RefsStore};
+use specweave_project::{Project, SkillsReport, load_plugins, wider_code_access};
 use ui::{ListItem, ListItemSpacing, prelude::*};
 use workspace::{ModalView, Toast, Workspace, notifications::NotificationId};
 
@@ -29,11 +29,24 @@ actions!(
         /// Copies the skills of each role from the documentation library into the folder its
         /// agent reads.
         SyncSkills,
+        /// Reads the plugins of the project file again: their skills and tasks.
+        ReloadPlugins,
     ]
 );
 
 pub fn init(cx: &mut App) {
-    cx.observe_new(|workspace: &mut Workspace, _, _| {
+    cx.observe_new(|workspace: &mut Workspace, _, cx| {
+        // The tasks of the plugins, once the folder with the project file is open.
+        let project = workspace.project().clone();
+        cx.subscribe(&project, |workspace, _, event, cx| {
+            if let project::Event::WorktreeAdded(_) = event {
+                let project_file = load_project_file(workspace, cx);
+                register_plugin_tasks(workspace, project_file.as_ref(), false, cx);
+            }
+        })
+        .detach();
+        let project_file = load_project_file(workspace, cx);
+        register_plugin_tasks(workspace, project_file.as_ref(), false, cx);
         workspace
             .register_action(|workspace, _: &SendToAgent, window, cx| {
                 let Some(text) = text_to_send(workspace, window, cx) else {
@@ -44,7 +57,7 @@ pub fn init(cx: &mut App) {
                     );
                     return;
                 };
-                AgentChooser::open(workspace, Purpose::Send(text), window, cx);
+                AgentChooser::open(workspace, Purpose::Send { text, from: None }, window, cx);
             })
             .register_action(|workspace, _: &NewAgentConversation, window, cx| {
                 AgentChooser::open(workspace, Purpose::NewConversation, window, cx);
@@ -53,11 +66,24 @@ pub fn init(cx: &mut App) {
                 let project_file = load_project_file(workspace, cx);
                 sync_skills_in_background(workspace, project_file, true, cx);
             })
+            .register_action(|workspace, _: &ReloadPlugins, _, cx| {
+                let project_file = load_project_file(workspace, cx);
+                register_plugin_tasks(workspace, project_file.as_ref(), true, cx);
+                sync_skills_in_background(workspace, project_file, true, cx);
+            })
             .register_action(|workspace, action: &SendResponseToAgent, window, cx| {
                 if action.text.trim().is_empty() {
                     return;
                 }
-                AgentChooser::open(workspace, Purpose::Send(action.text.clone()), window, cx);
+                AgentChooser::open(
+                    workspace,
+                    Purpose::Send {
+                        text: action.text.clone(),
+                        from: action.from_agent.clone(),
+                    },
+                    window,
+                    cx,
+                );
             });
     })
     .detach();
@@ -121,19 +147,30 @@ fn sync_skills_in_background(
         }
         return;
     };
-    let Some(library) = DocsSettings::get_global(cx).library.clone() else {
+    // The skills of the documentation library come first, then those of the plugins.
+    let (plugins, plugin_problems) = load_plugins(&project_file);
+    let mut sources: Vec<std::path::PathBuf> = DocsSettings::get_global(cx)
+        .library
+        .iter()
+        .map(|library| library.join("skills"))
+        .collect();
+    sources.extend(plugins.into_iter().filter_map(|plugin| plugin.skills));
+    if sources.is_empty() {
         if always_report {
             notify(
                 workspace,
-                "Choose the documentation library with `docs: set library`: the skills are in its `skills` folder.",
+                "Choose the documentation library with `docs: set library`: the skills are in its `skills` folder, or in the project's plugins.",
                 cx,
             );
         }
         return;
-    };
+    }
     let home = util::paths::home_dir().clone();
     let sync = cx.background_spawn(async move {
-        specweave_project::sync_skills(&project_file, &library.join("skills"), &home)
+        specweave_project::sync_skills(&project_file, &sources, &home).map(|mut report| {
+            report.problems.extend(plugin_problems);
+            report
+        })
     });
     cx.spawn(async move |workspace, cx| {
         let message = match sync.await {
@@ -150,6 +187,72 @@ fn sync_skills_in_background(
         }
     })
     .detach();
+}
+
+/// Adds the tasks of the project's plugins to the tasks of the project, each plugin's file as a
+/// source of its own, and their code libraries to those SpecWeave indexes; `always_report` also
+/// reports what was added. A plugin that is gone keeps both until SpecWeave restarts.
+fn register_plugin_tasks(
+    workspace: &mut Workspace,
+    project_file: Option<&Project>,
+    always_report: bool,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(project_file) = project_file else {
+        return;
+    };
+    let Some(inventory) = workspace
+        .project()
+        .read(cx)
+        .task_store()
+        .read(cx)
+        .task_inventory()
+        .cloned()
+    else {
+        return;
+    };
+    let (plugins, mut problems) = load_plugins(project_file);
+    let code_libraries: Vec<std::path::PathBuf> = plugins
+        .iter()
+        .flat_map(|plugin| plugin.code_libraries.iter().cloned())
+        .collect();
+    if !code_libraries.is_empty()
+        && let Some(store) = RefsStore::try_global(cx)
+    {
+        store.update(cx, |store, cx| store.add_plugin_roots(code_libraries, cx));
+    }
+    let mut added = Vec::new();
+    for plugin in &plugins {
+        let Some(path) = &plugin.tasks else {
+            continue;
+        };
+        let tasks = match std::fs::read_to_string(path) {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                problems.push(format!(
+                    "Plugin `{}`: reading {}: {error}",
+                    plugin.name,
+                    path.display()
+                ));
+                continue;
+            }
+        };
+        let result = inventory.update(cx, |inventory, _| {
+            inventory.update_file_based_tasks(TaskSettingsLocation::Global(path), Some(&tasks))
+        });
+        match result {
+            Ok(()) => added.push(plugin.name.clone()),
+            Err(error) => problems.push(format!("Plugin `{}`: {error}", plugin.name)),
+        }
+    }
+    let mut parts = Vec::new();
+    if always_report && !added.is_empty() {
+        parts.push(format!("Tasks of the plugins: {}.", added.join(", ")));
+    }
+    parts.extend(problems);
+    if !parts.is_empty() {
+        notify(workspace, &parts.join(" "), cx);
+    }
 }
 
 fn describe_skills_report(report: &SkillsReport) -> String {
@@ -184,7 +287,11 @@ fn notify(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>)
 
 #[derive(Clone)]
 enum Purpose {
-    Send(String),
+    /// Sends `text`; `from` is the agent that wrote it, when it is the response of an agent.
+    Send {
+        text: String,
+        from: Option<String>,
+    },
     NewConversation,
 }
 
@@ -300,6 +407,31 @@ impl AgentChooserDelegate {
     }
 }
 
+impl AgentChooserDelegate {
+    /// The first code library of which `from` may read more than `to`, among those of the
+    /// project and those SpecWeave can search.
+    fn wider_access(&self, from: &str, to: &str, cx: &App) -> Option<String> {
+        let mut libraries: Vec<String> = RefsStore::try_global(cx)
+            .map(|store| {
+                store
+                    .read(cx)
+                    .searchable()
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(listed) = self
+            .project_file
+            .as_ref()
+            .and_then(|project| project.libraries.as_ref())
+        {
+            libraries.extend(listed.iter().cloned());
+        }
+        wider_code_access(self.project_file.as_ref(), from, to, &libraries).map(str::to_string)
+    }
+}
+
 impl PickerDelegate for AgentChooserDelegate {
     type ListItem = ListItem;
 
@@ -309,7 +441,7 @@ impl PickerDelegate for AgentChooserDelegate {
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
         match self.purpose {
-            Purpose::Send(_) => "Send to…".into(),
+            Purpose::Send { .. } => "Send to…".into(),
             Purpose::NewConversation => "New conversation with…".into(),
         }
     }
@@ -338,6 +470,21 @@ impl PickerDelegate for AgentChooserDelegate {
     fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
         if let Some(choice) = self.choices.get(self.selected_index) {
             let agent = choice.id.clone();
+            if let Purpose::Send {
+                from: Some(from), ..
+            } = &self.purpose
+                && let Some(library) = self.wider_access(from, &agent.0, cx)
+            {
+                let message = format!(
+                    "This response may hold code of `{library}` that {} may not read: pass it a reviewed specification instead.",
+                    choice.name
+                );
+                self.workspace
+                    .update(cx, |workspace, cx| notify(workspace, &message, cx))
+                    .ok();
+                self.dismissed(window, cx);
+                return;
+            }
             let new_conversation = self.new_conversation(&agent.0);
             let purpose = self.purpose.clone();
             let workspace = self.workspace.clone();
@@ -356,7 +503,7 @@ impl PickerDelegate for AgentChooserDelegate {
                     return;
                 };
                 panel.update(cx, |panel, cx| match purpose {
-                    Purpose::Send(text) => {
+                    Purpose::Send { text, .. } => {
                         panel.send_text_to_agent(agent, text, new_conversation, window, cx)
                     }
                     Purpose::NewConversation => {

@@ -1,6 +1,6 @@
 # Passo 6 — Codice di riferimento e plugin
 
-Stato: **approvato** il 2026-12-29 (decisioni D-6.1–D-6.10). Sostituisce la prima stesura dello stesso giorno, che mescolava SpecWeave con un progetto che lo usa. Cinque lotti: 6a–6e; 6a realizzato, da provare su Windows con una biblioteca vera.
+Stato: **approvato** il 2026-12-29 (decisioni D-6.1–D-6.10). Sostituisce la prima stesura dello stesso giorno, che mescolava SpecWeave con un progetto che lo usa. Cinque lotti: 6a–6e, tutti realizzati; 6b diviso in 6b-1 (motore), 6b-2 (più biblioteche, interfaccia e strumenti per gli agenti), e 6b-3 (rimandi dall'editor), tutti realizzati. Le prove su Windows con una biblioteca vera si fanno alla fine del passo.
 
 ## Obiettivo
 
@@ -50,6 +50,33 @@ Una biblioteca di codice è un repository con un `catalog.json`, come le bibliot
 - **Strumenti** per l'agente e per il server MCP: `refs_search` (per testo o identificatore) e `refs_read` (un intervallo di righe con il contesto della funzione). Le citazioni hanno la forma `id@commit:percorso:righe`, con il commit di 40 cifre, così restano valide quando la biblioteca si aggiorna.
 - **Rimandi**: da un identificatore nel codice aperto, alle sezioni dei documenti e alle funzioni delle biblioteche di codice che il ruolo può leggere.
 
+**6b-1 come realizzato** (il motore, senza interfaccia):
+
+- `CodeIndex` è l'indice di una biblioteca di codice, in un file SQLite suo (dominio di migrazione `specweave_refs`), separato da quello dei documenti. Tabelle: voci, file (con il testo intero, così la lettura non dipende dalla copia scaricata), pezzi e FTS5 sui pezzi con tre colonne: nome, parole degli identificatori e testo.
+- I pezzi (`refs/chunks.rs`): per C (`.c`, `.h`) funzioni, `struct`, `union`, `enum`, `typedef`, macro e dichiarazioni, anche dentro `#ifdef` ed `extern "C"`; per Rust funzioni, tipi, `trait`, `const`, `static` e `macro_rules!`, con i metodi chiamati `Tipo::metodo` e gli elementi dei moduli `modulo::nome`. I commenti e gli attributi subito prima di un elemento ne fanno parte. Il resto del file, e i file di altri linguaggi, vanno in pezzi di al massimo 60 righe senza righe vuote ai bordi: ogni riga con del testo sta in un solo pezzo.
+- Le parole degli identificatori in camel case si indicizzano anche spezzate (`XhcCreateUsbHc` si trova con `create usb`); quelli con `_` li spezza già il tokenizer.
+- Aggiornamento voce per voce: una voce non scaricata, a un altro commit o senza un suo percorso esce dall'indice con il motivo, così nessuna citazione nomina un commit da cui il codice non viene; le voci scartate dal catalogo compaiono fra i problemi; una voce invariata (commit, licenza, classe, percorsi e versione dell'indicizzatore) non si rilegge. Restano fuori i file binari, quelli non UTF-8 e quelli sopra 1 MiB.
+- **Classe per file:** un file prende la classe della sua voce, oppure copyleft se nell'intestazione dichiara una licenza copyleft o sconosciuta. Il filtro del lotto 6c lavorerà quindi file per file: un file GPL dentro una voce BSD non lo vede chi è limitato al codice permissivo.
+- Ricerca (`CodeIndex::search`): prima il pezzo con il nome identico alla domanda, poi bm25 con peso 10 sul nome, 2 sulle parole, 1 sul testo; filtro per voce e per classe. Lettura (`CodeIndex::read`): righe chieste, oppure con la sola riga iniziale il pezzo che la contiene; al massimo 400 righe.
+- Strumenti in `tools.rs`, condivisi da agente integrato e server MCP come gli altri: `refs_search` e `refs_read`, con citazioni `id@commit:percorso:righe`. Un file che il lettore non può vedere ha la stessa risposta di un file che non esiste, e una ricerca non lo nomina. La registrazione per gli agenti è nel 6b-2.
+- Test: divisione in pezzi di C, Rust e altri file, ogni riga in un solo pezzo, parole dei nomi (`refs/chunks/tests.rs`); indicizzazione, ricerca per nome, parole e testo, voce invariata, classe per file e filtro, lettura di un pezzo e limite di lunghezza, voce a un altro commit, voci tolte, file esclusi, aggiornamento interrotto (`refs/index/tests.rs`).
+
+**6b-2 come realizzato:**
+
+- Impostazione `specweave.docs.code_libraries`: l'elenco delle cartelle delle biblioteche di codice, accanto a `library` (la biblioteca di documenti, che resta una). Il comando `docs: add code library` aggiunge una cartella; `docs: reindex` e l'interruzione valgono per i documenti e per il codice.
+- `RefsStore` (`specweave_docs_ui`): un indice per biblioteca in `docs/refs/` nella cartella dei dati di SpecWeave, con il nome ricavato dal percorso della cartella, così si conosce dalle sole impostazioni. Aggiorna gli indici in un thread suo quando cambiano le impostazioni o con `docs: reindex`. Gli id delle voci sono unici fra tutte le biblioteche, perché le citazioni nominano le voci per id: una biblioteca che ripete un id di una precedente resta non consultabile, con il motivo.
+- Il pannello della documentazione ha una riga per biblioteca di codice (voci e file indicizzati, oppure il motivo per cui non è consultabile), l'avanzamento e, a richiesta, le voci non indicizzate; senza biblioteche, il pulsante per aggiungerne una.
+- Agente integrato: `refs_search` e `refs_read` ci sono quando è configurata almeno una biblioteca di codice. Server MCP `specweave-docs`: SpecWeave lo avvia con `--refs <indice>` per ogni biblioteca, letti al momento dell'avvio; senza biblioteche gli strumenti `refs_` non sono offerti. I profili predefiniti dell'agente integrato accendono gli strumenti nativi e spengono le copie MCP, come per `docs_`. `refs_search` cerca in tutte le biblioteche insieme: prima i nomi identici alla domanda, poi l'ordine di bm25; `refs_read` legge dalla biblioteca che ha la voce.
+- **Finché non c'è il lotto 6c, tutti gli agenti vedono solo il codice permissivo**, sia l'agente integrato sia quelli esterni: il codice copyleft arriva solo con le biblioteche per ruolo, così non può raggiungere per errore chi implementa.
+- Le istruzioni per gli agenti (prompt `library` e istruzioni del server MCP) spiegano gli strumenti `refs_` e la citazione del codice; il codice mostra come hanno fatto altri, l'autorità sull'hardware resta nei manuali.
+- Test: argomenti del server MCP, strumenti `refs_` elencati e serviti solo con biblioteche, codice copyleft nascosto (`specweave_docs_mcp`); due biblioteche indicizzate e lette insieme, id ripetuto, nessuna biblioteca (`refs_store/tests.rs`); comando del server con gli indici e profili predefiniti (`specweave_docs_agent`); ricerca e lettura su più indici (`refs/index/tests.rs`).
+
+**6b-3 come realizzato:**
+
+- Comando `docs: look up`: prende il testo selezionato nell'editor attivo, o la parola sotto il cursore, apre il pannello della documentazione e lo cerca. Il pannello mostra, dopo i documenti, i pezzi delle biblioteche di codice (tipo, nome, voce, file e riga, frammento), con il pulsante per copiare la citazione; un clic apre il file della copia scaricata (`sources/<id>/…`) alla prima riga del pezzo.
+- **Il pannello mostra solo codice permissivo**, delle biblioteche che il file di progetto lascia leggere a chi non ha un ruolo: l'editor del maintainer è anche quello in cui si scrive il codice, e il codice copyleft resta ai ruoli che lo leggono, attraverso i loro agenti. Un file di progetto non valido non dà biblioteche di codice, come per gli agenti.
+- La ricerca nel codice segue le regole di `refs_search` (nome identico per primo, poi bm25); la ricerca nei documenti resta quella di prima, e un errore delle biblioteche di codice non la blocca.
+
 ## Lotto 6c — biblioteche consentite per ruolo
 
 Il file di progetto dice cosa può leggere ogni ruolo:
@@ -70,6 +97,15 @@ roles:
 - La conversazione di un ruolo non si inoltra con «Invia a…» a un ruolo con meno biblioteche: passa solo un documento rivisto (6d).
 - Limite: SpecWeave non impedisce a un agente di leggere file fuori dalla biblioteca con i suoi strumenti di sistema. Il clone di una biblioteca copyleft va tenuto fuori dalle cartelle che apre chi implementa, e il progetto deve scriverlo nelle sue regole.
 
+**6c come realizzato:**
+
+- File di progetto, schema 2 (lo schema 1 resta valido e non ha biblioteche): `libraries` in cima elenca le biblioteche del progetto per il nome del loro catalogo; `libraries` di un ruolo elenca quelle che il ruolo legge, ciascuna con `:permissive` se ne legge solo il codice permissivo. Sono errori: `libraries` con lo schema 1, nomi ripetuti, un suffisso diverso da `:permissive`, una biblioteca di un ruolo che `libraries` in cima non elenca.
+- La regola (`specweave_project::code_access`): un ruolo senza `libraries` non legge biblioteche di codice; una biblioteca che il progetto non elenca non la legge nessuno; senza file di progetto, o per un agente senza ruolo, solo il codice permissivo. Il codice copyleft richiede quindi sempre una scelta esplicita in un ruolo. Un file di progetto non valido non dà biblioteche di codice a nessuno, perché un errore di battitura non deve allargare l'accesso.
+- Ogni agente riceve solo le sue biblioteche, ciascuna con il suo limite: l'agente integrato (id `Zed Agent`) le riceve negli strumenti quando inizia la conversazione; un agente esterno riceve il server MCP con `--refs <indice>` (solo codice permissivo) o `--refs-all <indice>` (tutto) per le sole biblioteche che il ruolo legge. Per questo `agent_servers` ha un aggancio di poche righe, `register_mcp_command_adjuster`, con cui SpecWeave adatta il comando del proprio server all'agente che apre la sessione; il comando registrato non ha biblioteche di codice.
+- Il testo di progetto dato a un agente dice quali biblioteche di codice legge.
+- «Invia a…» dal pulsante sotto una risposta sa quale agente l'ha scritta: se quell'agente legge, in una biblioteca, più codice di quello scelto, la risposta non passa e SpecWeave chiede di passare una specifica rivista (6d). Il testo selezionato o copiato non ha un autore noto e passa come prima: è il limite di questo controllo.
+- Test: regola di accesso, errori del file, passaggio fra agenti e testo di progetto (`specweave_project`); argomenti del server per biblioteca e classe (`specweave_docs_agent/src/access.rs`); `--refs-all` e codice copyleft servito solo così (`specweave_docs_mcp`); limiti diversi per biblioteca con lo stesso lettore (`refs/index/tests.rs`); lettura solo delle biblioteche consentite (`refs_store/tests.rs`).
+
 ## Lotto 6d — flusso clean room
 
 1. **Analista**: legge documenti e codice di riferimento, anche copyleft, e scrive una **specifica funzionale** nella biblioteca dei documenti: comportamento, sequenze, stati, errori, casi particolari. Cita i documenti dove possibile; dove un comportamento viene solo dal codice di riferimento, lo descrive senza codice, nomi interni, commenti o struttura delle funzioni.
@@ -79,6 +115,15 @@ roles:
 5. **Provenienza**: la specifica e il rapporto riportano gli id e i commit delle voci lette.
 
 Il clean room riduce il rischio, non lo elimina, e non è un parere legale. Le regole sul riuso del codice di terzi le decide ogni progetto.
+
+**6d come realizzato:**
+
+- **Controllo di contaminazione** (`specweave_docs::refs::contamination`): confronto per *winnowing* (Schleimer, Wilkerson e Aiken, 2003, il metodo di MOSS) di sequenze di 24 token per il codice e di 10 parole per commenti e testo, con un'impronta tenuta ogni 8 sequenze. Tre tipi di corrispondenza: `verbatim` (stessi token, nomi compresi), `renamed` (stessi token dopo aver sostituito nomi, numeri e stringhe, come in una copia con i nomi cambiati; non si ripete dove c'è già `verbatim`), `comment` (stesse parole in commenti o nel testo di un documento). In più i nomi lunghi più di 12 caratteri che compaiono in al massimo due file di riferimento. Le parole chiave di C e Rust restano nella forma del codice, perché ne sono la struttura.
+- **Strumento `refs_compare`**, per l'agente integrato e per il server MCP, con le biblioteche che il ruolo legge e i loro limiti: confronta file del progetto (codice, oppure una specifica in Markdown) con le voci indicate o con tutte. Il rapporto dà, per ogni file, le regioni con le righe e la citazione della fonte (`id@commit:percorso:righe`), mai il testo della fonte: non porta codice copyleft a chi lo legge. I percorsi relativi partono dalla prima cartella del progetto (agente integrato) o dalla cartella di lavoro del server (agenti esterni, che lo avviano nel progetto); al massimo 50 file, di al massimo 1 MiB.
+- **Specifiche:** un documento Markdown con `kind: specification` nell'intestazione YAML. `refs_compare` controlla che l'intestazione abbia `sources` non vuoto e `review: approved` (altrimenti lo dice), e segnala i blocchi di codice, che una specifica non deve avere.
+- **Modelli** in [`modelli/clean-room`](modelli/clean-room/SKILL.md): la skill `clean-room` (ruoli `analyst`, `reviewer`, `implementer`, in `metadata.roles`) e il modello di specifica. Un progetto li copia nella cartella `skills/` della sua biblioteca, e SpecWeave dà la skill agli agenti dei tre ruoli come le altre (passo 4b).
+- Limiti dichiarati: un rapporto pulito non prova che non ci sia copia; una corrispondenza la giudica una persona, perché anche nomi e strutture presi da un manuale corrispondono; lo strumento non legge file fuori da quelli indicati.
+- Test: copia diretta, copia con i nomi cambiati, implementazione indipendente (nessun risultato), specifica che ripete un commento e specifica con parole proprie, testo strano e file corti (`refs/contamination/tests.rs`); rapporto con citazione senza testo della fonte, controlli della specifica, lettore limitato al codice permissivo, lettura dei file (`refs/index/tests.rs`); strumento nel server MCP e nei profili predefiniti.
 
 ## Lotto 6e — plugin
 
@@ -103,6 +148,18 @@ Un plugin aggiunge a SpecWeave quello che serve a un progetto o a un tipo di lav
 - I plugin si dichiarano nel file di progetto (`plugins:`) con il percorso, e stanno dove li tiene il progetto, anche in un repository privato. SpecWeave li installa come le skills: copia segnata, aggiornamento per impronta, rimozione solo di ciò che ha installato lui.
 - Un plugin non vede più biblioteche di quelle del ruolo che lo usa (6c).
 - Le estensioni di Zed restano disponibili (SW-D19) e sono un'altra cosa: servono all'editor (linguaggi, temi), non ai ruoli e alle biblioteche.
+
+**6e come realizzato:**
+
+- `plugin.json` (schema 1): `name` (minuscole, cifre, `-` e `_`), `version`, `skills` (la cartella delle skills, ciascuna nella sua cartella con `SKILL.md`), `tasks` (un file nel formato di `tasks.json` di Zed) e `mcp_servers`, ciascuno con `name`, `command`, `args`, `env` e `libraries`. Un `command` con `/` è un file del plugin, altrimenti un programma cercato nel `PATH`; `${plugin}` in `args` ed `env` è la cartella del plugin, perché gli agenti avviano i server nella propria. Percorsi fuori dal plugin, file mancanti, server con lo stesso nome o con il nome del server di SpecWeave sono errori.
+- File di progetto, schema 2: `plugins` elenca le cartelle dei plugin, relative al repository o assolute (anche in un repository privato accanto). Due plugin con lo stesso nome, o con server MCP con lo stesso nome, tengono il primo; i problemi si segnalano.
+- **Skills:** `project: sync skills` (e l'apertura dell'elenco degli agenti) copia le skills della biblioteca e poi quelle dei plugin, con le stesse regole del passo 4b; una skill con lo stesso nome in due fonti tiene la prima e lo segnala.
+- **Server MCP:** arrivano agli agenti esterni attraverso un secondo aggancio in `agent_servers`, `register_mcp_server_provider`, solo per i progetti locali. Un server con `"libraries": true` riceve per ogni agente gli stessi `--refs` e `--refs-all` che il ruolo consente (6c), e nessun altro: un plugin non vede più biblioteche dell'agente che lo usa.
+- **Task:** si aggiungono ai task del progetto quando si apre la cartella con il file di progetto e con `project: reload plugins`, ciascun file come una fonte sua, senza toccare i file dell'utente.
+- **Plugin di prova** in [`modelli/plugin-esempio`](modelli/plugin-esempio/plugin.json): una skill, un task e un server MCP in Python (`plugin_arguments`) che restituisce gli argomenti con cui è stato avviato, così si vede quali biblioteche riceve ogni ruolo. Su Windows il programma può chiamarsi `python` o `py` invece di `python3`: va cambiato in `command`.
+- **Biblioteche di codice dei plugin** (aggiunte con il 6b-3): `code_libraries` elenca cartelle del plugin con un `catalog.json` di tipo `code`. Si aggiungono a quelle delle impostazioni quando si apre la cartella con il file di progetto e con `project: reload plugins`, e si indicizzano come le altre; le copie si scaricano con `script/sync-refs` nella cartella della biblioteca.
+- Limiti: i server MCP dei plugin non arrivano all'agente integrato, che è secondario (SW-D18); i task e le biblioteche di codice di un plugin tolto restano fino al riavvio di SpecWeave.
+- Test: lettura del manifesto, errori, plugin di un progetto con percorsi relativi e assoluti, nomi ripetuti, plugin di prova valido (`specweave_project/src/plugins/tests.rs`); skills da più fonti (`skills.rs`); argomenti dei server con e senza biblioteche (`specweave_docs_agent/src/plugins.rs`). La registrazione dei task e l'arrivo dei server a un agente vero sono da provare su Windows.
 
 ## Test
 

@@ -7,12 +7,50 @@ use anyhow::{Result, anyhow};
 
 use crate::{
     ExtractQuery, HIGHLIGHT_END, HIGHLIGHT_START, Helpers, Index, Meaning, SearchQuery, SourceKind,
-    citation, llm::Rerank,
+    citation,
+    llm::Rerank,
+    refs::{
+        CodeIndex, CodeQuery, IndexedCodeFile, LicenseClass, MAX_READ_LINES, code_citation,
+        contamination::{self, ComparedFile},
+    },
 };
 
 pub const SEARCH_TOOL_NAME: &str = "docs_search";
 pub const READ_PAGE_TOOL_NAME: &str = "docs_read_page";
 pub const EXTRACT_TOOL_NAME: &str = "docs_extract";
+pub const REFS_SEARCH_TOOL_NAME: &str = "refs_search";
+pub const REFS_READ_TOOL_NAME: &str = "refs_read";
+pub const REFS_COMPARE_TOOL_NAME: &str = "refs_compare";
+
+pub const REFS_COMPARE_TOOL_DESCRIPTION: &str = "The contamination check of a clean room: \
+compares files of the project (new code, or a specification in Markdown) with the code of the code \
+library you may read, and reports where they share text: `verbatim` (the same tokens), `renamed` \
+(the same code with names changed) and `comment` (the same words in comments or prose), each with \
+the lines of the file and the citation of the reference, never the reference text. It also lists \
+long rare names shared with the reference and, for a specification, the checks of its header and \
+its code blocks. A clean report does not prove that nothing was copied, and a match needs a \
+person's judgement: names and layouts that come from a manual match too.";
+
+/// The most files one `refs_compare` reads.
+pub const MAX_COMPARED_FILES: usize = 50;
+/// Files past this size are not compared.
+pub const MAX_COMPARED_BYTES: u64 = 1 << 20;
+
+pub const REFS_SEARCH_TOOL_DESCRIPTION: &str = "Searches the code reference library: source code \
+of other projects, each pinned to a commit, split into functions, types, macros and runs of lines. \
+Search by the name of a function, type, macro, register or constant (`xhci_ring_alloc`, \
+`XhcCreateUsbHc`), by words of such names (`create usb`) or by words of the code and its comments. \
+Words are all required; use \"double quotes\" for exact phrases and a trailing `*` for prefixes. \
+The results are short snippets: read the code you use with `refs_read`, and quote its citation, \
+such as `edk2-xhci@<commit>:MdeModulePkg/Bus/Pci/XhciDxe/Xhci.c:120-180`.";
+
+pub const REFS_READ_TOOL_DESCRIPTION: &str = "Reads lines of a file of the code reference \
+library, as found by `refs_search`, with line numbers and the citation. With only a start line it \
+returns the whole function, type or macro that the line is in. At most 400 lines at a time; \
+when the code continues, read again from the line given.";
+
+pub const DEFAULT_REFS_RESULTS: u32 = 10;
+pub const MAX_REFS_RESULTS: u32 = 30;
 
 pub const EXTRACT_TOOL_DESCRIPTION: &str = "Answers a technical question about hardware or \
 specifications with the paragraphs of the project's documentation library that match it best, \
@@ -203,6 +241,298 @@ pub fn read_page(index: &Index, id: &str, page: u32) -> Result<String> {
         text.push_str("\n[page cut]");
     }
     Ok(format!("{citation}\n{}\n\n{text}", document.title))
+}
+
+/// The indexes of the code libraries a reader may use, each with the least strict class of code
+/// the reader may see in it.
+pub type CodeIndexes<'a> = [(&'a CodeIndex, LicenseClass)];
+
+/// Runs `refs_search` on the indexes of the code libraries: the pieces of code that match, one
+/// numbered entry each, the best of all the libraries first. Code the reader may not see is
+/// neither returned nor named.
+pub fn refs_search(
+    indexes: &CodeIndexes<'_>,
+    query: &str,
+    entry: Option<String>,
+    limit: Option<u32>,
+) -> Result<String> {
+    let limit = limit
+        .unwrap_or(DEFAULT_REFS_RESULTS)
+        .clamp(1, MAX_REFS_RESULTS);
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let mut hits = Vec::new();
+    for (index, max_class) in indexes {
+        hits.extend(index.search(&CodeQuery {
+            text: query.to_string(),
+            entry: entry.clone(),
+            max_class: *max_class,
+            limit,
+        })?);
+    }
+    // Each index ranks its own hits; the exact names and then the bm25 ranks order them all.
+    hits.sort_by(|a, b| b.exact.cmp(&a.exact).then(a.rank.total_cmp(&b.rank)));
+    hits.truncate(limit);
+    if hits.is_empty() {
+        return Ok(format!("No code for “{query}”."));
+    }
+    let mut output = String::new();
+    for (number, hit) in (1..).zip(&hits) {
+        let piece = match &hit.name {
+            Some(name) => format!("{} `{name}`", hit.kind),
+            None => format!("lines {}–{}", hit.start_line, hit.end_line),
+        };
+        writeln!(
+            output,
+            "{number}. `{}`\n   {piece} — {}, entry `{}`, {} code\n   {}",
+            hit.citation(),
+            hit.project,
+            hit.entry,
+            hit.class.as_str(),
+            plain_snippet(&hit.snippet)
+        )?;
+    }
+    Ok(output)
+}
+
+/// Runs `refs_read` on the indexes of the code libraries: the citation, where the lines are and
+/// the code with line numbers. A file the reader may not see is reported like one that is not in
+/// the library.
+pub fn refs_read(
+    indexes: &CodeIndexes<'_>,
+    entry: &str,
+    path: &str,
+    start: u32,
+    end: Option<u32>,
+) -> Result<String> {
+    let mut excerpt = None;
+    for (index, max_class) in indexes {
+        excerpt = index.read(entry, path, start, end, *max_class)?;
+        if excerpt.is_some() {
+            break;
+        }
+    }
+    let excerpt =
+        excerpt.ok_or_else(|| anyhow!("`{path}` of `{entry}` is not in the code library"))?;
+    if excerpt.lines == 0 {
+        return Ok(format!("`{path}` of `{entry}` is empty."));
+    }
+    let mut output = format!(
+        "`{}`\n{}, {} code; lines {}–{} of {}",
+        excerpt.citation(),
+        excerpt.project,
+        excerpt.class.as_str(),
+        excerpt.start_line,
+        excerpt.end_line,
+        excerpt.lines
+    );
+    if let Some((kind, name, first, last)) = &excerpt.enclosing {
+        let name = name
+            .as_deref()
+            .map_or_else(String::new, |name| format!(" `{name}`"));
+        write!(output, ", in {kind}{name} (lines {first}–{last})")?;
+    }
+    output.push_str("\n\n");
+    let width = excerpt.end_line.to_string().len();
+    for (number, line) in (excerpt.start_line..).zip(excerpt.text.lines()) {
+        writeln!(output, "{number:>width$} | {line}")?;
+    }
+    if excerpt.end_line < excerpt.lines {
+        let more = (excerpt.lines - excerpt.end_line).min(MAX_READ_LINES);
+        write!(
+            output,
+            "\n[continues: read from line {} for up to {more} more lines]\n",
+            excerpt.end_line + 1
+        )?;
+    }
+    Ok(output)
+}
+
+/// Reads the files of a `refs_compare`, relative to `base` unless absolute: each with the path
+/// given, for the report, and its text.
+pub fn read_compared_files(
+    paths: &[String],
+    base: Option<&std::path::Path>,
+) -> Result<Vec<(String, String)>> {
+    if paths.is_empty() {
+        return Err(anyhow!("name at least one file to compare"));
+    }
+    if paths.len() > MAX_COMPARED_FILES {
+        return Err(anyhow!(
+            "at most {MAX_COMPARED_FILES} files at a time, {} were given",
+            paths.len()
+        ));
+    }
+    paths
+        .iter()
+        .map(|path| {
+            let given = std::path::Path::new(path);
+            let full = match base {
+                Some(base) if given.is_relative() => base.join(given),
+                _ => given.to_path_buf(),
+            };
+            let size = std::fs::metadata(&full)
+                .map_err(|error| anyhow!("`{path}`: {error}"))?
+                .len();
+            if size > MAX_COMPARED_BYTES {
+                return Err(anyhow!("`{path}` is larger than 1 MiB"));
+            }
+            let text = std::fs::read_to_string(&full)
+                .map_err(|error| anyhow!("`{path}` cannot be read as text: {error}"))?;
+            Ok((path.clone(), text))
+        })
+        .collect()
+}
+
+/// Runs `refs_compare`: the files of the project in `candidates` against the code of `indexes`
+/// that the reader may see, limited to `entries` if given. The report names the references only
+/// by citation, so that it carries none of their text.
+pub fn refs_compare(
+    indexes: &CodeIndexes<'_>,
+    candidates: &[(String, String)],
+    entries: Option<Vec<String>>,
+) -> Result<String> {
+    let mut references: Vec<IndexedCodeFile> = Vec::new();
+    for (index, max_class) in indexes {
+        references.extend(index.files(entries.as_deref(), *max_class)?);
+    }
+    if references.is_empty() {
+        return Ok("No reference code to compare with: no entry of the code library that you may read matches.".to_string());
+    }
+    let compared: Vec<ComparedFile<'_>> = candidates
+        .iter()
+        .map(|(path, text)| ComparedFile {
+            id: path,
+            text,
+            prose: is_prose(path),
+        })
+        .collect();
+    let reference_files: Vec<ComparedFile<'_>> = references
+        .iter()
+        .map(|file| ComparedFile {
+            id: &file.path,
+            text: &file.content,
+            prose: false,
+        })
+        .collect();
+    let comparison = contamination::compare(&compared, &reference_files);
+    let cite = |reference: usize, lines: (u32, u32)| {
+        let file = &references[reference];
+        code_citation(&file.entry, &file.commit, &file.path, lines.0, lines.1)
+    };
+
+    let entry_count = {
+        let mut names: Vec<&str> = references.iter().map(|file| file.entry.as_str()).collect();
+        names.dedup();
+        names.len()
+    };
+    let mut output = format!(
+        "Contamination check of {} files against {} files of {entry_count} entries of the code library.\nA clean result does not prove that nothing was copied, and each match needs a person's judgement.\n",
+        candidates.len(),
+        references.len(),
+    );
+    for (number, (path, text)) in candidates.iter().enumerate() {
+        let specification = is_prose(path)
+            .then(|| specification_problems(text))
+            .flatten();
+        let heading = if specification.is_some() {
+            format!("\n## `{path}` (specification)\n")
+        } else {
+            format!("\n## `{path}`\n")
+        };
+        output.push_str(&heading);
+        for problem in specification.iter().flatten() {
+            writeln!(output, "- {problem}")?;
+        }
+        let matches: Vec<_> = comparison
+            .matches
+            .iter()
+            .filter(|found| found.candidate == number)
+            .collect();
+        if matches.is_empty() {
+            output.push_str("- no shared text found\n");
+        }
+        for found in matches {
+            writeln!(
+                output,
+                "- {}, lines {}–{} ↔ `{}` ({} fingerprints)",
+                found.kind.as_str(),
+                found.candidate_lines.0,
+                found.candidate_lines.1,
+                cite(found.reference, found.reference_lines),
+                found.fingerprints
+            )?;
+        }
+    }
+    if !comparison.shared_names.is_empty() {
+        output.push_str("\n## Rare names shared with the reference\n");
+        for (name, files) in &comparison.shared_names {
+            let places: Vec<String> = files
+                .iter()
+                .map(|&file| {
+                    let file = &references[file];
+                    format!("`{}@{}:{}`", file.entry, file.commit, file.path)
+                })
+                .collect();
+            writeln!(output, "- `{name}`: {}", places.join(", "))?;
+        }
+    }
+    Ok(output)
+}
+
+fn is_prose(path: &str) -> bool {
+    path.ends_with(".md")
+}
+
+/// What is wrong with a specification of a clean room: a Markdown document whose YAML header
+/// has `kind: specification`. `None` if the document is not one.
+fn specification_problems(text: &str) -> Option<Vec<String>> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let rest = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))?;
+    let header: Vec<&str> = rest
+        .lines()
+        .take_while(|line| line.trim_end() != "---")
+        .collect();
+    let field = |name: &str| {
+        header
+            .iter()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(':').map(str::trim))
+    };
+    if field("kind") != Some("specification") {
+        return None;
+    }
+    let mut problems = Vec::new();
+    match field("sources") {
+        None => problems
+            .push("the header has no `sources`: list the entries read, as `id@commit`".to_string()),
+        Some("[]") => {
+            problems.push("`sources` is empty: list the entries read, as `id@commit`".to_string())
+        }
+        Some(_) => {}
+    }
+    match field("review") {
+        None => problems.push("the header has no `review`: it is not reviewed".to_string()),
+        Some(review) if review != "approved" => problems.push(format!(
+            "`review` is `{review}`: only an approved specification passes to the implementer"
+        )),
+        Some(_) => {}
+    }
+    let fences: Vec<String> = (1..)
+        .zip(text.lines())
+        .filter(|(_, line)| {
+            line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~")
+        })
+        .map(|(line, _)| line.to_string())
+        .step_by(2)
+        .collect();
+    if !fences.is_empty() {
+        problems.push(format!(
+            "code blocks start at lines {}: a specification describes behaviour and holds no code",
+            fences.join(", ")
+        ));
+    }
+    Some(problems)
 }
 
 /// The languages a page of the library can be translated into.

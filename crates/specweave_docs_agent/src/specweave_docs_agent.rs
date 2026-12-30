@@ -1,8 +1,15 @@
 //! The documentation tools for agents: native tools for the built-in agent, and the
 //! `specweave-docs` MCP server for external agents (Claude Agent, Codex). Both take their text
-//! from `specweave_docs::tools`.
+//! from `specweave_docs::tools`. Of the code libraries, each agent gets only what its role in the
+//! project file allows (`access`).
 
-use std::{path::Path, sync::Arc};
+mod access;
+mod plugins;
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use agent::{AgentTool, ToolCallEventStream, ToolInput};
 use agent_client_protocol::v2::schema as acp;
@@ -15,19 +22,59 @@ use project::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use specweave_docs::tools;
-use specweave_docs_ui::DocsStore;
+use specweave_docs::{refs::LicenseClass, tools};
+use specweave_docs_ui::{DocsStore, RefsStore};
+
+use crate::access::{code_libraries_for, with_code_arguments};
 
 /// The id of the MCP server, also the key of its entry in `context_servers` of the default
 /// settings: external agents only receive servers that the settings list.
 const MCP_SERVER_ID: &str = "specweave-docs";
 const MCP_SERVER_EXECUTABLE: &str = "specweave-docs-mcp";
+/// The code libraries an agent may read, by name, each with the least strict class of code it
+/// may see in it.
+type CodeLibraryAccess = Arc<[(String, LicenseClass)]>;
 
 pub fn init(cx: &mut App) {
-    agent::register_additional_tools(cx, |thread, _| {
+    agent::register_additional_tools(cx, |thread, cx| {
         thread.add_tool(DocsExtractTool);
         thread.add_tool(DocsSearchTool);
         thread.add_tool(DocsReadPageTool);
+        // Fixed for the conversation, from the role of the built-in agent when it starts.
+        let project = thread.project().clone();
+        let access: CodeLibraryAccess = code_libraries_for(&agent::ZED_AGENT_ID.0, &project, cx)
+            .into_iter()
+            .map(|(name, _, class)| (name, class))
+            .collect();
+        if !access.is_empty() {
+            let base = project
+                .read(cx)
+                .visible_worktrees(cx)
+                .next()
+                .map(|worktree| worktree.read(cx).abs_path().to_path_buf());
+            thread.add_tool(RefsSearchTool {
+                access: access.clone(),
+            });
+            thread.add_tool(RefsReadTool {
+                access: access.clone(),
+            });
+            thread.add_tool(RefsCompareTool { access, base });
+        }
+    });
+    // Each external agent receives the server with the code indexes its role allows, and
+    // nothing of the libraries it may not read.
+    agent_servers::register_mcp_command_adjuster(cx, |agent, project, name, command, cx| {
+        if name != MCP_SERVER_ID {
+            return None;
+        }
+        let libraries = code_libraries_for(&agent.0, project, cx);
+        let mut command = command.clone();
+        command.args = with_code_arguments(&command.args, &libraries);
+        Some(command)
+    });
+    // The MCP servers of the project's plugins, for the external agents.
+    agent_servers::register_mcp_server_provider(cx, |agent, project, cx| {
+        plugins::plugin_servers(&agent.0, project, cx)
     });
     register_mcp_server(cx);
 }
@@ -75,6 +122,8 @@ struct DocsMcpServer {
 }
 
 impl ContextServerDescriptor for DocsMcpServer {
+    /// The command without code libraries: an external agent receives them from the adjuster
+    /// registered in [`init`], by its role.
     fn command(
         &self,
         _worktree_store: Entity<WorktreeStore>,
@@ -275,6 +324,200 @@ impl AgentTool for DocsReadPageTool {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RefsSearchToolInput {
+    /// A name of a function, type, macro, register or constant (`xhci_ring_alloc`,
+    /// `XhcCreateUsbHc`), words of such names (`create usb`) or words of the code and comments.
+    pub query: String,
+    /// Only this entry of the code libraries, by its id.
+    #[serde(default)]
+    pub entry: Option<String>,
+    /// How many results to return (default 10, at most 30).
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+pub struct RefsSearchTool {
+    access: CodeLibraryAccess,
+}
+
+impl AgentTool for RefsSearchTool {
+    type Input = RefsSearchToolInput;
+    type Output = String;
+
+    const NAME: &'static str = tools::REFS_SEARCH_TOOL_NAME;
+
+    fn description() -> SharedString {
+        tools::REFS_SEARCH_TOOL_DESCRIPTION.into()
+    }
+
+    fn kind() -> acp::ToolKind {
+        acp::ToolKind::Search
+    }
+
+    fn initial_title(
+        &self,
+        input: Result<Self::Input, serde_json::Value>,
+        _cx: &mut App,
+    ) -> SharedString {
+        match input {
+            Ok(input) => format!("Search reference code for “{}”", input.query).into(),
+            Err(_) => "Search reference code".into(),
+        }
+    }
+
+    fn run(
+        self: Arc<Self>,
+        input: ToolInput<Self::Input>,
+        _event_stream: ToolCallEventStream,
+        cx: &mut App,
+    ) -> Task<Result<Self::Output, Self::Output>> {
+        let store = RefsStore::global(cx);
+        let access = self.access.clone();
+        cx.spawn(async move |cx| {
+            let input = input.recv().await.map_err(|error| error.to_string())?;
+            store
+                .read_with(cx, |store, cx| {
+                    store.read_indexes(&access, cx, move |indexes| {
+                        tools::refs_search(indexes, &input.query, input.entry, input.limit)
+                    })
+                })
+                .await
+                .map_err(|error| format!("{error:#}"))
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RefsReadToolInput {
+    /// The entry id from `refs_search`, such as `edk2-xhci`.
+    pub entry: String,
+    /// The path of the file within the entry, as `refs_search` gives it.
+    pub path: String,
+    /// The first line to read, starting at 1.
+    pub start: u32,
+    /// The last line to read; without it, the whole function, type or macro that `start` is in.
+    #[serde(default)]
+    pub end: Option<u32>,
+}
+
+pub struct RefsReadTool {
+    access: CodeLibraryAccess,
+}
+
+impl AgentTool for RefsReadTool {
+    type Input = RefsReadToolInput;
+    type Output = String;
+
+    const NAME: &'static str = tools::REFS_READ_TOOL_NAME;
+
+    fn description() -> SharedString {
+        tools::REFS_READ_TOOL_DESCRIPTION.into()
+    }
+
+    fn kind() -> acp::ToolKind {
+        acp::ToolKind::Read
+    }
+
+    fn initial_title(
+        &self,
+        input: Result<Self::Input, serde_json::Value>,
+        _cx: &mut App,
+    ) -> SharedString {
+        match input {
+            Ok(input) => format!("Read {} {} line {}", input.entry, input.path, input.start).into(),
+            Err(_) => "Read reference code".into(),
+        }
+    }
+
+    fn run(
+        self: Arc<Self>,
+        input: ToolInput<Self::Input>,
+        _event_stream: ToolCallEventStream,
+        cx: &mut App,
+    ) -> Task<Result<Self::Output, Self::Output>> {
+        let store = RefsStore::global(cx);
+        let access = self.access.clone();
+        cx.spawn(async move |cx| {
+            let input = input.recv().await.map_err(|error| error.to_string())?;
+            store
+                .read_with(cx, |store, cx| {
+                    store.read_indexes(&access, cx, move |indexes| {
+                        tools::refs_read(indexes, &input.entry, &input.path, input.start, input.end)
+                    })
+                })
+                .await
+                .map_err(|error| format!("{error:#}"))
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RefsCompareToolInput {
+    /// The files of the project to check, relative to the project or absolute: new code, or a
+    /// specification in Markdown.
+    pub paths: Vec<String>,
+    /// Only these entries of the code libraries, by id, such as those a specification lists in
+    /// `sources`.
+    #[serde(default)]
+    pub entries: Option<Vec<String>>,
+}
+
+pub struct RefsCompareTool {
+    access: CodeLibraryAccess,
+    /// The folder relative paths start from: the first folder of the project.
+    base: Option<PathBuf>,
+}
+
+impl AgentTool for RefsCompareTool {
+    type Input = RefsCompareToolInput;
+    type Output = String;
+
+    const NAME: &'static str = tools::REFS_COMPARE_TOOL_NAME;
+
+    fn description() -> SharedString {
+        tools::REFS_COMPARE_TOOL_DESCRIPTION.into()
+    }
+
+    fn kind() -> acp::ToolKind {
+        acp::ToolKind::Search
+    }
+
+    fn initial_title(
+        &self,
+        input: Result<Self::Input, serde_json::Value>,
+        _cx: &mut App,
+    ) -> SharedString {
+        match input {
+            Ok(input) => format!("Check {} files against reference code", input.paths.len()).into(),
+            Err(_) => "Check against reference code".into(),
+        }
+    }
+
+    fn run(
+        self: Arc<Self>,
+        input: ToolInput<Self::Input>,
+        _event_stream: ToolCallEventStream,
+        cx: &mut App,
+    ) -> Task<Result<Self::Output, Self::Output>> {
+        let store = RefsStore::global(cx);
+        let access = self.access.clone();
+        let base = self.base.clone();
+        cx.spawn(async move |cx| {
+            let input = input.recv().await.map_err(|error| error.to_string())?;
+            store
+                .read_with(cx, |store, cx| {
+                    store.read_indexes(&access, cx, move |indexes| {
+                        let files = tools::read_compared_files(&input.paths, base.as_deref())?;
+                        tools::refs_compare(indexes, &files, input.entries)
+                    })
+                })
+                .await
+                .map_err(|error| format!("{error:#}"))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,6 +541,9 @@ mod tests {
                 tools::EXTRACT_TOOL_NAME,
                 tools::SEARCH_TOOL_NAME,
                 tools::READ_PAGE_TOOL_NAME,
+                tools::REFS_SEARCH_TOOL_NAME,
+                tools::REFS_READ_TOOL_NAME,
+                tools::REFS_COMPARE_TOOL_NAME,
             ] {
                 assert!(!profile.is_context_server_tool_enabled(MCP_SERVER_ID, tool));
                 assert!(profile.tools.get(tool).copied().unwrap_or(false));

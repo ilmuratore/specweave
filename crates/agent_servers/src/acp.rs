@@ -35,6 +35,7 @@ use agent_client_protocol::{
 };
 use anyhow::{Context as _, Result, anyhow};
 use collections::{HashMap, HashSet};
+use context_server::ContextServerCommand;
 use feature_flags::{AcpBetaFeatureFlag, FeatureFlagAppExt as _};
 use futures::{Future, channel::mpsc};
 use gpui::{App, AppContext as _, AsyncApp, Entity, SharedString, Subscription, Task, WeakEntity};
@@ -51,13 +52,72 @@ use util::path_list::PathList;
 
 const EXIT_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// SpecWeave: changes the command of an MCP server for the agent that starts a session, given
+/// the agent, the project, the name of the server and its command; `None` keeps the command.
+type McpCommandAdjuster = Rc<
+    dyn Fn(
+        &AgentId,
+        &Entity<Project>,
+        &str,
+        &ContextServerCommand,
+        &App,
+    ) -> Option<ContextServerCommand>,
+>;
+
+#[derive(Default)]
+struct McpCommandAdjusters(Vec<McpCommandAdjuster>);
+
+impl gpui::Global for McpCommandAdjusters {}
+
+/// SpecWeave: lets a server's command depend on the agent that receives it, so that one MCP
+/// server can give each agent what its role allows.
+pub fn register_mcp_command_adjuster(
+    cx: &mut App,
+    adjust: impl Fn(
+        &AgentId,
+        &Entity<Project>,
+        &str,
+        &ContextServerCommand,
+        &App,
+    ) -> Option<ContextServerCommand>
+    + 'static,
+) {
+    cx.default_global::<McpCommandAdjusters>()
+        .0
+        .push(Rc::new(adjust));
+}
+
+/// SpecWeave: MCP servers to add to a session for the agent that starts it, given the agent and
+/// the project, each with its name and command.
+type McpServerProvider =
+    Rc<dyn Fn(&AgentId, &Entity<Project>, &App) -> Vec<(String, ContextServerCommand)>>;
+
+#[derive(Default)]
+struct McpServerProviders(Vec<McpServerProvider>);
+
+impl gpui::Global for McpServerProviders {}
+
+/// SpecWeave: adds MCP servers that do not come from the settings, such as those of a project's
+/// plugins, to the sessions of external agents. Only for local projects; a server named as one
+/// of the settings is left out.
+pub fn register_mcp_server_provider(
+    cx: &mut App,
+    provide: impl Fn(&AgentId, &Entity<Project>, &App) -> Vec<(String, ContextServerCommand)> + 'static,
+) {
+    cx.default_global::<McpServerProviders>()
+        .0
+        .push(Rc::new(provide));
+}
+
 fn mcp_configurations_for_project(
+    agent_id: &AgentId,
     project: &Entity<Project>,
     cx: &App,
 ) -> Vec<(String, Arc<ContextServerConfiguration>)> {
     let store = project.read(cx).context_server_store().read(cx);
     let is_local = project.read(cx).is_local();
-    store
+    let adjusters = cx.try_global::<McpCommandAdjusters>();
+    let mut configurations: Vec<(String, Arc<ContextServerConfiguration>)> = store
         .configured_server_ids()
         .iter()
         .filter_map(|id| {
@@ -69,10 +129,83 @@ fn mcp_configurations_for_project(
                 {
                     None
                 }
-                _ => Some((id.0.to_string(), configuration)),
+                _ => {
+                    let name = id.0.to_string();
+                    let configuration = match adjusters {
+                        Some(adjusters) => {
+                            adjusted(agent_id, project, &name, configuration, adjusters, cx)
+                        }
+                        None => configuration,
+                    };
+                    Some((name, configuration))
+                }
             }
         })
-        .collect()
+        .collect();
+    if is_local && let Some(providers) = cx.try_global::<McpServerProviders>() {
+        for provide in &providers.0 {
+            for (name, command) in provide(agent_id, project, cx) {
+                if configurations.iter().any(|(existing, _)| *existing == name) {
+                    continue;
+                }
+                configurations.push((
+                    name,
+                    Arc::new(ContextServerConfiguration::Custom {
+                        command,
+                        remote: false,
+                        launcher: None,
+                    }),
+                ));
+            }
+        }
+    }
+    configurations
+}
+
+/// `configuration` with the command the adjusters give for `agent_id`, if any changes it.
+fn adjusted(
+    agent_id: &AgentId,
+    project: &Entity<Project>,
+    name: &str,
+    configuration: Arc<ContextServerConfiguration>,
+    adjusters: &McpCommandAdjusters,
+    cx: &App,
+) -> Arc<ContextServerConfiguration> {
+    let Some(original) = configuration.command() else {
+        return configuration;
+    };
+    let mut command: Option<ContextServerCommand> = None;
+    for adjust in &adjusters.0 {
+        if let Some(changed) = adjust(
+            agent_id,
+            project,
+            name,
+            command.as_ref().unwrap_or(original),
+            cx,
+        ) {
+            command = Some(changed);
+        }
+    }
+    let Some(command) = command else {
+        return configuration;
+    };
+    match &*configuration {
+        ContextServerConfiguration::Custom {
+            remote, launcher, ..
+        } => Arc::new(ContextServerConfiguration::Custom {
+            command,
+            remote: *remote,
+            launcher: launcher.clone(),
+        }),
+        ContextServerConfiguration::Extension {
+            settings, remote, ..
+        } => Arc::new(ContextServerConfiguration::Extension {
+            command,
+            settings: settings.clone(),
+            remote: *remote,
+        }),
+        ContextServerConfiguration::Http { .. } => configuration,
+    }
 }
 
 fn work_dirs_from_session_info(cwd: PathBuf, additional_directories: Vec<PathBuf>) -> PathList {

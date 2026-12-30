@@ -7,7 +7,10 @@ use gpui::{
     Focusable, Pixels, Render, SharedString, Subscription, Task, WeakEntity, Window,
 };
 use settings::Settings as _;
-use specweave_docs::{HIGHLIGHT_END, HIGHLIGHT_START, SearchHit, SearchQuery, SourceKind};
+use specweave_docs::{
+    HIGHLIGHT_END, HIGHLIGHT_START, SearchHit, SearchQuery, SourceKind, refs::LicenseClass,
+};
+use specweave_project::CodeAccess;
 use ui::{
     Button, ContextMenu, DropdownMenu, HighlightedLabel, IconButton, IconName, Label, LabelSize,
     Tooltip, prelude::*,
@@ -19,12 +22,13 @@ use workspace::{
 };
 
 use crate::{
-    CancelIndexing, DocsSettings, DocsStore, IndexingState, Reindex, SetLibrary, ToggleFocus,
-    reader,
+    AddCodeLibrary, CancelIndexing, DocsSettings, DocsStore, IndexingState, RefsHit, RefsState,
+    RefsStore, Reindex, SetLibrary, ToggleFocus, reader,
 };
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 const RESULT_LIMIT: usize = 50;
+const CODE_RESULT_LIMIT: usize = 20;
 
 pub struct DocsPanel {
     workspace: WeakEntity<Workspace>,
@@ -32,10 +36,14 @@ pub struct DocsPanel {
     focus_handle: FocusHandle,
     query_editor: Entity<Editor>,
     store: Entity<DocsStore>,
+    refs: Entity<RefsStore>,
     filters: Filters,
     results: Vec<SearchHit>,
+    /// Pieces of the code libraries, permissive code only: see [`DocsPanel::code_access`].
+    code_results: Vec<RefsHit>,
     search_error: Option<SharedString>,
     show_problems: bool,
+    show_refs_problems: bool,
     search: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -115,7 +123,9 @@ impl DocsPanel {
             editor
         });
         let store = DocsStore::global(cx);
+        let refs = RefsStore::global(cx);
         let subscriptions = vec![
+            cx.observe(&refs, |_, _, cx| cx.notify()),
             cx.subscribe_in(&query_editor, window, |panel, _, event, _, cx| {
                 if let EditorEvent::BufferEdited = event {
                     panel.schedule_search(cx);
@@ -132,10 +142,13 @@ impl DocsPanel {
             focus_handle: cx.focus_handle(),
             query_editor,
             store,
+            refs,
             filters: Filters::default(),
             results: Vec::new(),
+            code_results: Vec::new(),
             search_error: None,
             show_problems: false,
+            show_refs_problems: false,
             search: Task::ready(()),
             _subscriptions: subscriptions,
         }
@@ -152,6 +165,7 @@ impl DocsPanel {
         };
         if query.text.trim().is_empty() {
             self.results.clear();
+            self.code_results.clear();
             self.search_error = None;
             self.search = Task::ready(());
             cx.notify();
@@ -159,11 +173,23 @@ impl DocsPanel {
         }
         self.search = cx.spawn(async move |panel, cx| {
             cx.background_executor().timer(SEARCH_DEBOUNCE).await;
-            let Ok(search) = panel.update(cx, |panel, cx| panel.store.read(cx).search(query, cx))
-            else {
+            let Ok((search, code_search)) = panel.update(cx, |panel, cx| {
+                let text = query.text.clone();
+                let access = panel.code_access(cx);
+                (
+                    panel.store.read(cx).search(query, cx),
+                    panel
+                        .refs
+                        .read(cx)
+                        .search(&access, text, CODE_RESULT_LIMIT, cx),
+                )
+            }) else {
                 return;
             };
             let result = search.await;
+            // The code libraries are optional: without them, or when they fail, the documents
+            // still show.
+            let code = code_search.await.log_err().unwrap_or_default();
             panel
                 .update(cx, |panel, cx| {
                     match result {
@@ -173,10 +199,64 @@ impl DocsPanel {
                         }
                         Err(error) => panel.search_error = Some(format!("{error:#}").into()),
                     }
+                    panel.code_results = code;
                     cx.notify();
                 })
                 .log_err();
         });
+    }
+
+    /// The code libraries the panel searches: only the permissive code, of the libraries that
+    /// the project file lets an agent without a role read. The maintainer's editor is where code
+    /// is written too, so copyleft code stays with the roles that read it (clean room).
+    fn code_access(&self, cx: &App) -> Vec<(String, LicenseClass)> {
+        let searchable = self.refs.read(cx).searchable();
+        if searchable.is_empty() {
+            return Vec::new();
+        }
+        let root = self.workspace.upgrade().and_then(|workspace| {
+            workspace
+                .read(cx)
+                .project()
+                .read(cx)
+                .visible_worktrees(cx)
+                .next()
+                .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+        });
+        let project_file = match root.as_deref().map(specweave_project::Project::load) {
+            None => None,
+            Some(Ok(project_file)) => project_file,
+            // An invalid project file gives no code library, as for the agents.
+            Some(Err(_)) => return Vec::new(),
+        };
+        searchable
+            .into_iter()
+            .filter(|(name, _)| {
+                specweave_project::code_access(project_file.as_ref(), "", name) != CodeAccess::None
+            })
+            .map(|(name, _)| (name, LicenseClass::Permissive))
+            .collect()
+    }
+
+    /// Searches `text`, as `docs: look up` does with the word under the cursor.
+    pub fn search_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.query_editor.update(cx, |editor, cx| {
+            editor.set_text(text, window, cx);
+        });
+        self.schedule_search(cx);
+    }
+
+    fn open_code_hit(&mut self, hit: &RefsHit, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        reader::open_at_row(
+            workspace,
+            hit.file.clone(),
+            Some(hit.hit.start_line.saturating_sub(1)),
+            window,
+            cx,
+        );
     }
 
     fn set_filter(&mut self, filter: Filter, value: Option<String>, cx: &mut Context<Self>) {
@@ -344,6 +424,81 @@ impl DocsPanel {
         )
     }
 
+    /// One line per code library: what its index holds, or why it is not searchable, with the
+    /// entries that are not indexed on request.
+    fn render_refs_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let refs = self.refs.read(cx);
+        let mut lines = v_flex().gap_1();
+        if refs.roots().is_empty() {
+            return lines.child(
+                Button::new("add-code-library", "Add a code library…")
+                    .label_size(LabelSize::Small)
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(AddCodeLibrary.boxed_clone(), cx)
+                    }),
+            );
+        }
+        let mut problems = Vec::new();
+        for library in refs.libraries() {
+            let name = library
+                .name
+                .clone()
+                .unwrap_or_else(|| library.root.to_string_lossy().into_owned());
+            let (text, color) = match &library.error {
+                Some(error) => (format!("Code · {name}: {error}"), Color::Error),
+                None => (
+                    format!(
+                        "Code · {name}: {} entries, {} files",
+                        library.status.entries, library.status.files
+                    ),
+                    Color::Muted,
+                ),
+            };
+            lines = lines.child(Label::new(text).size(LabelSize::Small).color(color));
+            problems.extend(
+                library
+                    .status
+                    .problems
+                    .iter()
+                    .map(|(entry, problem)| format!("{name} · {entry}: {problem}")),
+            );
+        }
+        if let RefsState::Indexing { library, progress } = refs.state() {
+            lines = lines.child(
+                Label::new(format!(
+                    "Indexing code {library} {}/{} · {}",
+                    progress.done + 1,
+                    progress.total,
+                    progress.current
+                ))
+                .size(LabelSize::Small)
+                .truncate(),
+            );
+        }
+        if !problems.is_empty() {
+            lines = lines.child(
+                Button::new(
+                    "toggle-refs-problems",
+                    format!("{} code entries not indexed", problems.len()),
+                )
+                .label_size(LabelSize::Small)
+                .color(Color::Warning)
+                .on_click(cx.listener(|panel, _, _, cx| {
+                    panel.show_refs_problems = !panel.show_refs_problems;
+                    cx.notify();
+                })),
+            );
+            if self.show_refs_problems {
+                lines = lines.children(problems.into_iter().map(|problem| {
+                    Label::new(problem)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                }));
+            }
+        }
+        lines
+    }
+
     fn render_filters(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let facets = self.store.read(cx).facets().clone();
         let panel = cx.weak_entity();
@@ -412,9 +567,13 @@ impl DocsPanel {
             .gap_2();
         if let Some(error) = &self.search_error {
             list = list.child(Label::new(error.clone()).color(Color::Error));
-        } else if self.results.is_empty() && !self.query_editor.read(cx).is_empty(cx) {
+        } else if self.results.is_empty()
+            && self.code_results.is_empty()
+            && !self.query_editor.read(cx).is_empty(cx)
+        {
             list = list.child(Label::new("No results").color(Color::Muted));
         }
+        let code = self.render_code_results(cx);
         list.children(self.results.iter().enumerate().map(|(index, hit)| {
             let (snippet, highlights) = highlighted_snippet(&hit.snippet);
             let location = match (&hit.kind, &hit.section) {
@@ -471,6 +630,77 @@ impl DocsPanel {
                         .color(Color::Muted),
                 )
         }))
+        .children(code)
+    }
+
+    /// The pieces of reference code found, after the documents, each opening its file at its
+    /// first line.
+    fn render_code_results(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if self.code_results.is_empty() {
+            return None;
+        }
+        let items: Vec<_> = self
+            .code_results
+            .iter()
+            .enumerate()
+            .map(|(index, found)| {
+                let hit = &found.hit;
+                let (snippet, highlights) = highlighted_snippet(&hit.snippet);
+                let title = match &hit.name {
+                    Some(name) => format!("{} {name}", hit.kind),
+                    None => format!("lines {}–{}", hit.start_line, hit.end_line),
+                };
+                let citation = hit.citation();
+                let open = found.clone();
+                v_flex()
+                    .id(("code-result", index))
+                    .p_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().colors().element_hover))
+                    .on_click(cx.listener(move |panel, _, window, cx| {
+                        panel.open_code_hit(&open, window, cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .gap_1()
+                            .child(Label::new(title).size(LabelSize::Small).truncate())
+                            .child(
+                                IconButton::new(("copy-code-citation", index), IconName::Copy)
+                                    .icon_size(IconSize::Small)
+                                    .tooltip(Tooltip::text("Copy citation"))
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            citation.clone(),
+                                        ));
+                                    }),
+                            ),
+                    )
+                    .child(
+                        Label::new(format!("{} · {}:{}", hit.entry, hit.path, hit.start_line))
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted)
+                            .truncate(),
+                    )
+                    .child(
+                        HighlightedLabel::new(snippet, highlights)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+            })
+            .collect();
+        Some(
+            v_flex()
+                .gap_2()
+                .child(
+                    Label::new("Reference code, permissive only")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+                .children(items),
+        )
     }
 }
 
@@ -513,6 +743,7 @@ impl Render for DocsPanel {
             .p_2()
             .gap_2()
             .child(self.render_status(cx))
+            .child(self.render_refs_status(cx))
             .child(
                 div()
                     .px_1()
