@@ -11,6 +11,7 @@ use sha2::{Digest as _, Sha256};
 
 const CATALOG_FILE: &str = "catalog.json";
 const CATALOG_SCHEMA: u32 = 1;
+const CODE_CATALOG_KIND: &str = "code";
 const MIRROR_SOURCE_FILE: &str = "SOURCE.json";
 const MIRROR_DOCS_DIR: &str = "docs";
 const LFS_POINTER_PREFIX: &[u8] = b"version https://git-lfs.github.com/spec/v1";
@@ -112,6 +113,12 @@ impl std::fmt::Display for FileProblem {
     }
 }
 
+/// The kind of a catalog: `code` for a code library ([`crate::refs`]), which this engine refuses.
+#[derive(Deserialize)]
+struct CatalogKind {
+    kind: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct Catalog {
     schema: u32,
@@ -137,6 +144,14 @@ impl Library {
         let catalog_path = root.join(CATALOG_FILE);
         let catalog_text = std::fs::read_to_string(&catalog_path)
             .with_context(|| format!("reading {}", catalog_path.display()))?;
+        let kind: CatalogKind = serde_json::from_str(&catalog_text)
+            .with_context(|| format!("parsing {}", catalog_path.display()))?;
+        if kind.kind.as_deref() == Some(CODE_CATALOG_KIND) {
+            bail!(
+                "{} is a catalog of kind \"{CODE_CATALOG_KIND}\", not a documentation library",
+                catalog_path.display()
+            );
+        }
         let catalog: Catalog = serde_json::from_str(&catalog_text)
             .with_context(|| format!("parsing {}", catalog_path.display()))?;
         if catalog.schema != CATALOG_SCHEMA {
@@ -277,7 +292,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Resolves a catalog path, refusing absolute paths and paths that leave the library.
-fn library_path(root: &Path, relative: &str) -> Result<PathBuf> {
+pub(crate) fn library_path(root: &Path, relative: &str) -> Result<PathBuf> {
     let relative = Path::new(relative);
     if relative.is_absolute()
         || relative
