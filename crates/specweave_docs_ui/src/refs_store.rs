@@ -91,13 +91,16 @@ pub fn code_index_file(index_dir: &Path, root: &Path) -> PathBuf {
 pub(crate) fn init(index_dir: PathBuf, cx: &mut App) {
     let store = cx.new(|cx| {
         let settings_roots = DocsSettings::get_global(cx).code_libraries.clone();
+        // The indexes of the last update serve the agents while the new one runs: an agent
+        // whose session starts meanwhile still gets the libraries its role allows.
+        let (libraries, readers) = open_existing(&settings_roots, &index_dir);
         let mut store = RefsStore {
             roots: settings_roots.clone(),
             settings_roots,
             plugin_roots: Vec::new(),
             index_dir,
-            libraries: Vec::new(),
-            readers: Vec::new(),
+            libraries,
+            readers,
             state: RefsState::Idle,
             cancel: Arc::new(AtomicBool::new(false)),
             indexing: None,
@@ -401,6 +404,50 @@ impl RefsStore {
             read(&indexes)
         })
     }
+}
+
+/// The libraries of `roots` that already have an index, opened for reading as the last update
+/// left them; a library without one, or whose catalog cannot be read, waits for the update.
+fn open_existing(
+    roots: &[PathBuf],
+    index_dir: &Path,
+) -> (Vec<RefsLibrary>, Vec<(String, Arc<Mutex<CodeIndex>>)>) {
+    let mut libraries = Vec::new();
+    let mut readers = Vec::new();
+    let mut ids: HashMap<String, String> = HashMap::new();
+    for root in roots {
+        let index_path = code_index_file(index_dir, root);
+        if !index_path.is_file() {
+            continue;
+        }
+        let opened = (|| -> Result<(String, CodeIndexStatus, CodeIndex)> {
+            let library = CodeLibrary::load(root)?;
+            let name = library.name().to_string();
+            if let Some(entry) = library
+                .entries()
+                .iter()
+                .find(|entry| ids.contains_key(&entry.id))
+            {
+                return Err(anyhow!("entry `{}` is in two code libraries", entry.id));
+            }
+            for entry in library.entries() {
+                ids.insert(entry.id.clone(), name.clone());
+            }
+            let index = CodeIndex::open(&index_path)?;
+            Ok((name, index.status()?, index))
+        })();
+        // A library that cannot be opened now is left to the update, which reports why.
+        if let Ok((name, status, index)) = opened {
+            readers.push((name.clone(), Arc::new(Mutex::new(index))));
+            libraries.push(RefsLibrary {
+                root: root.clone(),
+                name: Some(name),
+                status,
+                error: None,
+            });
+        }
+    }
+    (libraries, readers)
 }
 
 /// Reads the catalog at `root`, updates its index at `index_path` and opens it for reading.

@@ -208,3 +208,44 @@ async fn plugins_add_code_libraries_and_the_panel_finds_their_files(cx: &mut Tes
     );
     assert!(hits[0].file.is_file());
 }
+
+#[gpui::test]
+async fn the_indexes_of_the_last_update_serve_while_the_next_one_runs(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let library = directory.path().join("refs");
+    code_library(&library, "refs", "alpha", "alpha_ring_init");
+    let root = library.to_string_lossy().into_owned();
+    let index_dir = directory.path().join("data");
+    cx.update(|cx| {
+        let mut settings = SettingsStore::test(cx);
+        settings
+            .set_user_settings(
+                &serde_json::json!({ "specweave": { "docs": { "code_libraries": [root] } } })
+                    .to_string(),
+                cx,
+            )
+            .expect("user settings");
+        cx.set_global(settings);
+        init(index_dir.clone(), cx);
+    });
+    let store = cx.update(|cx| RefsStore::global(cx));
+    wait_until_idle(&store, cx).await;
+
+    // As when SpecWeave starts again: before the new update has run, the library is searchable.
+    cx.update(|cx| init(index_dir.clone(), cx));
+    let store = cx.update(|cx| RefsStore::global(cx));
+    store.read_with(cx, |store, _| {
+        assert_eq!(store.state(), &RefsState::Idle);
+        assert_eq!(
+            store.searchable(),
+            vec![("refs".to_string(), code_index_file(&index_dir, &library))]
+        );
+        assert_eq!(store.libraries()[0].status.entries, 1);
+    });
+    let access = vec![("refs".to_string(), LicenseClass::Permissive)];
+    let search = store.read_with(cx, |store, cx| {
+        store.search(&access, "alpha_ring_init".to_string(), 5, cx)
+    });
+    assert_eq!(search.await.expect("search").len(), 1);
+    wait_until_idle(&store, cx).await;
+}
