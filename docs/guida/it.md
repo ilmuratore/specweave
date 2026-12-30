@@ -15,12 +15,15 @@ Questa guida spiega come installare SpecWeave, preparare la biblioteca di docume
 7. [Gli agenti](#7-gli-agenti)
 8. [File di progetto: ruoli degli agenti](#8-file-di-progetto-ruoli-degli-agenti)
 9. [Skills](#9-skills)
-10. [Traduzione accanto all'originale](#10-traduzione-accanto-alloriginale)
-11. [Aggiornamenti](#11-aggiornamenti)
-12. [Cartelle, log e privacy](#12-cartelle-log-e-privacy)
-13. [Problemi frequenti](#13-problemi-frequenti)
-14. [Riepilogo dei comandi](#14-riepilogo-dei-comandi)
-15. [Licenza](#15-licenza)
+10. [Codice di riferimento](#10-codice-di-riferimento)
+11. [Clean room](#11-clean-room)
+12. [Plugin](#12-plugin)
+13. [Traduzione accanto all'originale](#13-traduzione-accanto-alloriginale)
+14. [Aggiornamenti](#14-aggiornamenti)
+15. [Cartelle, log e privacy](#15-cartelle-log-e-privacy)
+16. [Problemi frequenti](#16-problemi-frequenti)
+17. [Riepilogo dei comandi](#17-riepilogo-dei-comandi)
+18. [Licenza](#18-licenza)
 
 ---
 
@@ -51,7 +54,7 @@ La terza è quella che conta. Supponi di chiedere a un agente il significato di 
 
 L'installer contiene tutto quello che serve alla biblioteca, compreso PDFium, il motore che legge i PDF. I modelli locali sono facoltativi e si scaricano dopo, da dentro SpecWeave (sezione 6).
 
-**Disinstallare:** vai in **Impostazioni → App → App installate → SpecWeave → Disinstalla**. Impostazioni, indice e modelli restano nelle cartelle della sezione 12: se vuoi, cancellali a mano.
+**Disinstallare:** vai in **Impostazioni → App → App installate → SpecWeave → Disinstalla**. Impostazioni, indice e modelli restano nelle cartelle della sezione 15: se vuoi, cancellali a mano.
 
 SpecWeave usa cartelle e nomi propri. Se hai installato anche Zed, i due programmi non si danno fastidio.
 
@@ -89,7 +92,7 @@ Lo script estrae SpecWeave in `~/.local/specweave.app`, crea il comando `~/.loca
 - una scheda video con driver **Vulkan**: l'interfaccia di SpecWeave la usa per disegnare. Su Debian e Ubuntu il pacchetto `mesa-vulkan-drivers` copre le schede AMD e Intel; per NVIDIA serve il driver proprietario;
 - per i **modelli locali** (sezione 6) serve Ubuntu 22.04, Debian 12 o una distribuzione più recente: llama.cpp per Linux non funziona sulle versioni più vecchie. Il resto di SpecWeave sì.
 
-**Aggiornamenti:** con il `.tar.gz` SpecWeave si aggiorna da solo, come su Windows. Con `.deb` e `.rpm` i file appartengono al sistema: per aggiornare scarica e installa il pacchetto nuovo con lo stesso comando (sezione 11).
+**Aggiornamenti:** con il `.tar.gz` SpecWeave si aggiorna da solo, come su Windows. Con `.deb` e `.rpm` i file appartengono al sistema: per aggiornare scarica e installa il pacchetto nuovo con lo stesso comando (sezione 14).
 
 ### Dal sorgente
 
@@ -236,7 +239,7 @@ I PDF si aprono in una scheda dell'editor, come i file di codice. Nella barra in
 - **Bookmarks**: l'indice del PDF, per saltare a un capitolo;
 - **pagina precedente e successiva**, e lo **zoom** avanti e indietro;
 - **Copy Citation**: copia la citazione della pagina, per esempio `intel-sdm-vol3a` rev. 093 §12.11.1 (p. 400), pronta da incollare in un commento o in un messaggio;
-- **Translate**: chiede a un agente di tradurre la pagina (sezione 10). Lo stesso menu c'è anche con il tasto destro sulla pagina.
+- **Translate**: chiede a un agente di tradurre la pagina (sezione 13). Lo stesso menu c'è anche con il tasto destro sulla pagina.
 
 I documenti Markdown dello specchio, invece, si aprono come normali file Markdown.
 
@@ -324,7 +327,7 @@ Il file ha due parti: in alto un'intestazione YAML fra due righe `---`, sotto un
 
 | Campo | A cosa serve |
 |---|---|
-| `schema` | Versione del formato, oggi sempre `1` |
+| `schema` | Versione del formato: `1`, oppure `2` per le biblioteche di codice e i plugin (sezioni 10 e 12) |
 | `name` | Nome del progetto, mostrato agli agenti |
 | `library` | Nome della biblioteca di documentazione del progetto, che viene detto agli agenti (facoltativo) |
 | `roles` | I ruoli. Il nome di ogni ruolo è libero: `reviewer`, `implementer`, `tester`… |
@@ -375,7 +378,175 @@ La copia avviene da sola quando apri l'elenco degli agenti, oppure a mano con `p
 - SpecWeave aggiorna o toglie solo le cartelle con quel segno: le skills che hai messo tu a mano restano intatte.
 - Se una skill sparisce dalla biblioteca, o non è più destinata a quel ruolo, la sua copia viene tolta.
 
-## 10. Traduzione accanto all'originale
+## 10. Codice di riferimento
+
+I manuali dicono come *deve* funzionare l'hardware; il codice di altri progetti mostra come funziona *davvero*, con i suoi casi particolari. Una **biblioteca di codice** raccoglie sorgenti di altri progetti, ciascuno fissato a un commit e con la sua licenza, e gli agenti la consultano con tre strumenti: `refs_search`, `refs_read` e `refs_compare`.
+
+### Il catalogo
+
+Una biblioteca di codice è un repository con un `catalog.json` di tipo `code`:
+
+```json
+{
+  "schema": 1,
+  "kind": "code",
+  "name": "refs",
+  "entries": [
+    {
+      "id": "edk2-xhci",
+      "project": "EDK2",
+      "url": "https://github.com/tianocore/edk2",
+      "commit": "<40 cifre esadecimali>",
+      "paths": ["MdeModulePkg/Bus/Pci/XhciDxe"],
+      "license": "BSD-2-Clause-Patent",
+      "class": "permissive"
+    }
+  ]
+}
+```
+
+| Campo | A cosa serve |
+|---|---|
+| `name` | Il nome con cui il file di progetto cita la biblioteca |
+| `id` | Il nome della voce nelle citazioni: minuscole, cifre, `-`, `_` e `.`, unico fra tutte le biblioteche |
+| `url`, `commit` | Il repository e il commit, di 40 cifre: le citazioni restano valide anche quando la biblioteca si aggiorna |
+| `paths` | Le cartelle o i file da scaricare: solo quelli, non l'intero progetto |
+| `license` | L'espressione SPDX della licenza, per esempio `GPL-2.0-only` o `MIT OR Apache-2.0` |
+| `class` | `permissive` o `copyleft`: è il dato che usano i ruoli |
+
+SpecWeave controlla la licenza anche file per file: un file con un'intestazione `SPDX-License-Identifier` copyleft dentro una voce permissiva conta come copyleft. Una voce con una licenza che SpecWeave non conosce non si indicizza.
+
+### Scaricare i sorgenti
+
+I sorgenti non stanno nel repository della biblioteca: li scarica lo script `sync-refs` nella cartella `sources/`, che il repository deve ignorare. Servono Git e Python 3.
+
+```bash
+script/sync-refs /percorso/della/biblioteca
+```
+
+Su Windows, dalla cartella dei sorgenti di SpecWeave:
+
+```powershell
+py script\sync-refs E:\biblioteca-codice
+```
+
+- Per ogni voce lo script scarica solo i file di `paths` e le licenze alla radice del progetto, al commit del catalogo.
+- Rilanciato, aggiorna solo le voci cambiate e toglie quelle uscite dal catalogo.
+- Non tocca una copia con modifiche locali, né una cartella che non ha creato lui.
+- Con `--check` non cambia niente e dice lo stato di ogni voce: deve essere `ok` per tutte.
+
+### Aggiungerla a SpecWeave
+
+Esegui `docs: add code library` e scegli la cartella: SpecWeave la aggiunge all'impostazione `specweave.docs.code_libraries` e la indicizza. Nel pannello compare una riga `Code · nome: N entries, M files`. Il codice C e Rust si divide in funzioni, strutture e macro, l'assembly in etichette e macro; gli altri file in blocchi di righe. Dopo `sync-refs` esegui `docs: reindex`.
+
+### Come gli agenti usano il codice
+
+- `refs_search` cerca per nome (`XhcCreateUsbHc`, anche con `create usb`) o per testo. Prima vengono i pezzi con tutte le parole; se nessuno le ha tutte, quelli con alcune, i migliori prima.
+- `refs_read` legge un pezzo o un intervallo di righe.
+- Le citazioni hanno la forma `id@commit:percorso:righe`.
+- Il codice mostra come hanno fatto altri; l'autorità sull'hardware restano i manuali.
+
+Nell'editor, `docs: look up` cerca la selezione, o la parola sotto il cursore, nei documenti e nel codice di riferimento; un clic su un risultato apre il file della copia alla riga giusta. **Il pannello mostra solo codice permissivo**: l'editor è anche il posto dove si scrive il codice.
+
+### Chi legge cosa
+
+Il file di progetto (sezione 8), con `schema: 2`, dice quali biblioteche legge ogni ruolo:
+
+```yaml
+schema: 2
+libraries: [docs, refs]
+roles:
+  analyst:
+    agent: claude-acp
+    libraries: [docs, refs]
+  implementer:
+    agent: codex-acp
+    libraries: [docs, refs:permissive]
+```
+
+- `libraries` in cima elenca le biblioteche del progetto, per il `name` del loro catalogo.
+- `libraries` di un ruolo dice cosa legge quel ruolo; `:permissive` limita al codice permissivo.
+- Un ruolo senza `libraries` non legge biblioteche di codice. Senza file di progetto, o per un agente senza ruolo, solo il codice permissivo. Un file di progetto con un errore non dà codice a nessuno.
+- Il limite lo applica SpecWeave dentro gli strumenti, non un'istruzione nel prompt: un agente limitato non trova, non legge e non vede nominate le voci escluse.
+- «Invia a…» non passa la risposta di un ruolo a un ruolo che legge meno codice: si passa una specifica rivista (sezione 11).
+
+**Limite:** SpecWeave non impedisce a un agente di leggere file sul disco con i suoi strumenti di sistema. Tieni la cartella della biblioteca fuori dalle cartelle che apre chi implementa, e scrivilo nelle regole del progetto.
+
+## 11. Clean room
+
+Il codice copyleft si può studiare, ma non copiare in un progetto con un'altra licenza. Il **clean room** separa chi legge da chi scrive:
+
+1. **Analista:** legge manuali e codice di riferimento, anche copyleft, e scrive una **specifica** in Markdown: comportamento, sequenze, stati, errori. Niente codice, nomi interni o commenti copiati.
+2. **Revisione della specifica**, da un altro ruolo.
+3. **Implementer:** scrive il codice dalla specifica, dai manuali e dal solo codice permissivo.
+4. **Controllo:** `refs_compare` confronta il codice scritto, o la specifica, con le voci di riferimento.
+
+Una specifica ha un'intestazione come questa:
+
+```markdown
+---
+kind: specification
+sources: [linux-xhci@<commit>, edk2-xhci@<commit>]
+review: approved
+---
+```
+
+`refs_compare` segnala tre tipi di somiglianza, ciascuno con le righe e la citazione della fonte, mai con il suo testo:
+
+- `verbatim`: lo stesso codice, nomi compresi;
+- `renamed`: la stessa struttura con nomi, numeri e stringhe cambiati;
+- `comment`: le stesse frasi nei commenti o nella specifica.
+
+Il risultato elenca prima le voci con più impronte in comune, poi le regioni più forti. Tabelle di costanti ed elenchi ripetitivi non contano. Per una specifica controlla anche `sources`, `review` e che non contenga blocchi di codice.
+
+Un risultato pulito non prova che non ci sia copia, e una somiglianza la giudica una persona: anche i nomi presi da un manuale si somigliano. Il clean room riduce il rischio, non è un parere legale.
+
+I modelli della skill `clean-room` e della specifica sono in [`docs/specweave/modelli/clean-room`](../specweave/modelli/clean-room/SKILL.md): copiali nella cartella `skills/` della biblioteca.
+
+## 12. Plugin
+
+Un plugin aggiunge a SpecWeave quello che serve a un progetto o a un tipo di lavoro, senza toccare SpecWeave. È una cartella con un `plugin.json`:
+
+```json
+{
+  "schema": 1,
+  "name": "esempio-driver",
+  "version": "0.1.0",
+  "skills": "skills",
+  "tasks": "tasks.json",
+  "mcp_servers": [
+    {
+      "name": "esempio-tools",
+      "command": "python3",
+      "args": ["${plugin}/server.py"],
+      "libraries": true
+    }
+  ],
+  "code_libraries": ["refs"]
+}
+```
+
+| Campo | A cosa serve |
+|---|---|
+| `skills` | Una cartella di skills, come quelle della biblioteca (sezione 9) |
+| `tasks` | Un file nel formato di `tasks.json` di Zed, per esempio per avviare un emulatore |
+| `mcp_servers` | Server MCP con strumenti propri, avviati dagli agenti. `${plugin}` è la cartella del plugin; con `"libraries": true` il server riceve le stesse biblioteche di codice del ruolo, e nessun'altra |
+| `code_libraries` | Cartelle del plugin con un `catalog.json` di tipo `code` |
+
+Il file di progetto elenca i plugin, con percorsi relativi al repository o assoluti, anche in un repository privato accanto:
+
+```yaml
+schema: 2
+plugins: [../plugin-privati/driver]
+```
+
+- Le skills dei plugin si installano con `project: sync skills`, come le altre.
+- Task e biblioteche di codice si aggiungono quando apri il progetto, o con `project: reload plugins`.
+- I server MCP arrivano agli agenti esterni (Claude Agent e Codex) nelle conversazioni nuove.
+
+Un plugin di prova, con una skill, un task e un server che mostra con quali biblioteche viene avviato, è in [`docs/specweave/modelli/plugin-esempio`](../specweave/modelli/plugin-esempio/plugin.json).
+
+## 13. Traduzione accanto all'originale
 
 Molti manuali esistono solo in inglese. SpecWeave può chiedere a un agente di tradurre una pagina, **senza mai sostituire l'originale**.
 
@@ -391,7 +562,7 @@ Molti manuali esistono solo in inglese. SpecWeave può chiedere a un agente di t
 
 Anche nelle conversazioni normali in un'altra lingua, gli agenti citano il testo originale e mettono la traduzione accanto.
 
-## 11. Aggiornamenti
+## 14. Aggiornamenti
 
 SpecWeave si aggiorna dalle release pubblicate su GitHub ([ilmuratore/specweave](https://github.com/ilmuratore/specweave/releases)), mai dai server di Zed.
 
@@ -403,7 +574,7 @@ SpecWeave si aggiorna dalle release pubblicate su GitHub ([ilmuratore/specweave]
 
 Le note di ogni versione sono nella pagina della release.
 
-## 12. Cartelle, log e privacy
+## 15. Cartelle, log e privacy
 
 | Cosa | Windows | Linux |
 |---|---|---|
@@ -419,7 +590,7 @@ L'indice si può cancellare senza problemi: SpecWeave lo ricostruisce alla pross
 - il controllo degli aggiornamenti su GitHub;
 - i download che chiedi tu (modelli, estensioni, language server).
 
-## 13. Problemi frequenti
+## 16. Problemi frequenti
 
 **Il pannello dice «No documentation library is configured».**
 Non hai ancora scelto la biblioteca: premi **Choose the documentation library…** o usa `docs: set library`.
@@ -447,10 +618,16 @@ Servono tre cose:
 
 Poi esegui `project: sync skills` e leggi la notifica. Alcuni agenti leggono le skills solo all'inizio di una conversazione: aprine una nuova.
 
-**Qualcosa non va e non capisci perché.**
-Guarda il log (sezione 12). Se è un errore di SpecWeave, apri una [segnalazione](https://github.com/ilmuratore/specweave/issues) e allega le righe del log. Per le vulnerabilità, invece, usa la [segnalazione privata](https://github.com/ilmuratore/specweave/security).
+**Un agente non ha gli strumenti `refs_`.**
+Controlla nel pannello che la biblioteca di codice sia indicizzata e che il file di progetto la dia al ruolo di quell'agente (sezione 10). Gli strumenti si decidono quando parte la conversazione: dopo aver cambiato il file di progetto o aggiunto una biblioteca, aprine una nuova.
 
-## 14. Riepilogo dei comandi
+**`sync-refs` dice «local changes» o dà un errore su una voce.**
+Se non hai modificato tu quei file, cancella la cartella `sources/<id>` della voce e rilancia lo script: la riscarica da zero.
+
+**Qualcosa non va e non capisci perché.**
+Guarda il log (sezione 15). Se è un errore di SpecWeave, apri una [segnalazione](https://github.com/ilmuratore/specweave/issues) e allega le righe del log. Per le vulnerabilità, invece, usa la [segnalazione privata](https://github.com/ilmuratore/specweave/security).
+
+## 17. Riepilogo dei comandi
 
 Sono tutti nella palette dei comandi (`Ctrl+Shift+P`).
 
@@ -458,6 +635,8 @@ Sono tutti nella palette dei comandi (`Ctrl+Shift+P`).
 |---|---|
 | `docs: toggle focus` | Apre o chiude il pannello della biblioteca |
 | `docs: set library` | Sceglie la cartella della biblioteca |
+| `docs: add code library` | Aggiunge una biblioteca di codice di riferimento |
+| `docs: look up` | Cerca la selezione, o la parola sotto il cursore, nei documenti e nel codice |
 | `docs: reindex` | Aggiorna l'indice a mano |
 | `docs: cancel indexing` | Ferma l'indicizzazione, che la volta dopo riprende da lì |
 | `docs: download models` | Scarica i modelli locali (circa 1,3 GB) |
@@ -466,9 +645,10 @@ Sono tutti nella palette dei comandi (`Ctrl+Shift+P`).
 | `project: send to agent` | Manda a un agente il testo selezionato, o quello negli appunti |
 | `project: new agent conversation` | Apre una conversazione nuova con il contesto del progetto |
 | `project: sync skills` | Aggiorna le skills nelle cartelle degli agenti |
+| `project: reload plugins` | Rilegge i plugin del file di progetto |
 | `auto update: check` | Controlla subito se c'è una versione nuova |
 | `zed: open settings file` | Apre il file delle impostazioni |
 
-## 15. Licenza
+## 18. Licenza
 
 SpecWeave è un fork di [Zed](https://github.com/zed-industries/zed) ed è distribuito sotto GPL-3.0-or-later. Il codice che scrivi con SpecWeave non eredita la licenza dell'editor. Componenti di terzi e licenze: [README](../../README.it.md#componenti-di-terzi).

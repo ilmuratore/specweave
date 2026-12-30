@@ -22,6 +22,14 @@ const TEXT_K: usize = 10;
 const WINDOW: usize = 8;
 /// Fingerprints of two matches closer than this, in tokens, belong to one region.
 const MERGE_GAP: usize = CODE_K;
+/// A run of code with fewer different tokens than this is repetitive (a table of constants, a
+/// list, padding): it matches every other table and says nothing about copying, so it gives no
+/// fingerprint.
+const MIN_DISTINCT_CODE: usize = 8;
+const MIN_DISTINCT_WORDS: usize = 5;
+/// A renamed region with fewer fingerprints than this is a common shape of code (the head of a
+/// table, a short loop), not a copy: a renamed function of a dozen lines has about twenty.
+const MIN_RENAMED_FINGERPRINTS: usize = 6;
 
 /// What a reported region shares with the reference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -88,15 +96,19 @@ pub fn compare(candidates: &[ComparedFile<'_>], references: &[ComparedFile<'_>])
     for (index, tokens) in reference_texts.iter().enumerate() {
         verbatim.add(
             index,
-            &fingerprints(&tokens.code, CODE_K, |token| &token.text),
+            &fingerprints(&tokens.code, CODE_K, MIN_DISTINCT_CODE, |token| &token.text),
         );
         renamed.add(
             index,
-            &fingerprints(&tokens.code, CODE_K, |token| &token.shape),
+            &fingerprints(&tokens.code, CODE_K, MIN_DISTINCT_CODE, |token| {
+                &token.shape
+            }),
         );
         words.add(
             index,
-            &fingerprints(&tokens.words, TEXT_K, |token| &token.text),
+            &fingerprints(&tokens.words, TEXT_K, MIN_DISTINCT_WORDS, |token| {
+                &token.text
+            }),
         );
         let names: HashSet<&str> = tokens.names().collect();
         for name in names {
@@ -109,8 +121,12 @@ pub fn compare(candidates: &[ComparedFile<'_>], references: &[ComparedFile<'_>])
     for (candidate, file) in candidates.iter().enumerate() {
         let tokens = tokens_of(file);
         let mut found = Vec::new();
-        let verbatim_matches =
-            verbatim.matches(&fingerprints(&tokens.code, CODE_K, |token| &token.text));
+        let verbatim_matches = verbatim.matches(&fingerprints(
+            &tokens.code,
+            CODE_K,
+            MIN_DISTINCT_CODE,
+            |token| &token.text,
+        ));
         found.extend(regions(
             MatchKind::Verbatim,
             candidate,
@@ -124,7 +140,12 @@ pub fn compare(candidates: &[ComparedFile<'_>], references: &[ComparedFile<'_>])
         let renamed_regions = regions(
             MatchKind::Renamed,
             candidate,
-            &renamed.matches(&fingerprints(&tokens.code, CODE_K, |token| &token.shape)),
+            &renamed.matches(&fingerprints(
+                &tokens.code,
+                CODE_K,
+                MIN_DISTINCT_CODE,
+                |token| &token.shape,
+            )),
             &tokens.code,
             &reference_texts,
             |reference| &reference.code,
@@ -144,7 +165,12 @@ pub fn compare(candidates: &[ComparedFile<'_>], references: &[ComparedFile<'_>])
         found.extend(regions(
             MatchKind::Comment,
             candidate,
-            &words.matches(&fingerprints(&tokens.words, TEXT_K, |token| &token.text)),
+            &words.matches(&fingerprints(
+                &tokens.words,
+                TEXT_K,
+                MIN_DISTINCT_WORDS,
+                |token| &token.text,
+            )),
             &tokens.words,
             &reference_texts,
             |reference| &reference.words,
@@ -310,21 +336,32 @@ fn push_words(text: &str, line: u32, out: &mut Vec<Token>) {
 }
 
 /// The winnowed fingerprints of the runs of `k` tokens, each with the position of its run.
-fn fingerprints(tokens: &[Token], k: usize, part: impl Fn(&Token) -> &str) -> Vec<(u64, usize)> {
+fn fingerprints(
+    tokens: &[Token],
+    k: usize,
+    min_distinct: usize,
+    part: impl Fn(&Token) -> &str,
+) -> Vec<(u64, usize)> {
     if tokens.len() < k {
         return Vec::new();
     }
     let hashes: Vec<u64> = (0..=tokens.len() - k)
         .map(|start| {
+            let run = &tokens[start..start + k];
+            let distinct: HashSet<&str> = run.iter().map(&part).collect();
+            if distinct.len() < min_distinct {
+                return REPETITIVE;
+            }
             // FNV-1a over the run, with a separator between tokens.
             let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-            for token in &tokens[start..start + k] {
+            for token in run {
                 for byte in part(token).bytes().chain(std::iter::once(0)) {
                     hash ^= u64::from(byte);
                     hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
                 }
             }
-            hash
+            // The largest value marks repetitive runs, which are never selected.
+            hash.min(REPETITIVE - 1)
         })
         .collect();
     let mut selected: Vec<(u64, usize)> = Vec::new();
@@ -339,12 +376,18 @@ fn fingerprints(tokens: &[Token], k: usize, part: impl Fn(&Token) -> &str) -> Ve
             .map(|(offset, hash)| (offset, *hash))
             .unwrap_or_default();
         let position = start + offset;
+        if hash == REPETITIVE {
+            continue;
+        }
         if selected.last().is_none_or(|&(_, last)| last != position) {
             selected.push((hash, position));
         }
     }
     selected
 }
+
+/// The hash of a repetitive run: never a fingerprint.
+const REPETITIVE: u64 = u64::MAX;
 
 #[derive(Default)]
 struct FingerprintIndex {
@@ -409,6 +452,10 @@ fn regions(
                 end += 1;
             }
             let group = &positions[start..=end];
+            start = end + 1;
+            if kind == MatchKind::Renamed && group.len() < MIN_RENAMED_FINGERPRINTS {
+                continue;
+            }
             let first = group[0].0;
             let last = group[group.len() - 1].0 + k - 1;
             let reference_first = group
@@ -437,7 +484,6 @@ fn regions(
                 ),
                 fingerprints: group.len(),
             });
-            start = end + 1;
         }
     }
     result

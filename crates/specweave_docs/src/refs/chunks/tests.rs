@@ -28,7 +28,13 @@ fn languages_come_from_the_extension() {
     assert_eq!(Language::of("include/xhci.h"), Language::C);
     assert_eq!(Language::of("src/lib.rs"), Language::Rust);
     assert_eq!(Language::of("Makefile"), Language::Other);
-    assert_eq!(Language::of("entry.S"), Language::Other);
+    assert_eq!(Language::of("entry.S"), Language::Asm);
+    assert_eq!(Language::of("boot/start.s"), Language::Asm);
+    assert_eq!(Language::of("x86/trampoline.asm"), Language::Asm);
+    assert_eq!(
+        Language::of("common/lib/spinup.asm_uefi_x86_64"),
+        Language::Asm
+    );
 }
 
 #[test]
@@ -182,4 +188,64 @@ fn camel_case_identifiers_give_their_words() {
     assert_eq!(identifier_words("plain words only"), "");
     // Each identifier gives its words once.
     assert_eq!(identifier_words("getValue(); getValue();"), "get value");
+}
+
+#[test]
+fn gnu_assembly_is_split_at_global_labels_and_macros() {
+    let text = "\
+#include <asm.h>
+\t.text
+
+/* Jumps to the kernel. */
+\t.globl\tenter_kernel
+enter_kernel:
+\tmovq\t%rdi, %cr3
+.Lloop:
+\tjmp\t.Lloop
+
+\t.macro SAVE reg
+\tpushq \\reg
+\t.endm
+1:\tret
+";
+    assert_eq!(
+        pieces(Language::Asm, text),
+        vec![
+            lines(1, 2),
+            named("label", "enter_kernel", 4, 9),
+            named("macro", "SAVE", 11, 14),
+        ]
+    );
+}
+
+#[test]
+fn nasm_and_masm_symbols_are_found_too() {
+    let text = "\
+bits 64
+section .text
+
+; Sets CR4 from the prepared value.
+global spinup
+spinup:
+    mov cr4, rdi
+.done:
+    ret
+
+%macro PUSH_ALL 0
+    push rax
+%endmacro
+
+setup PROC
+    ret
+setup ENDP
+";
+    assert_eq!(
+        pieces(Language::Asm, text),
+        vec![
+            lines(1, 2),
+            named("label", "spinup", 4, 9),
+            named("macro", "PUSH_ALL", 11, 13),
+            named("label", "setup", 15, 17),
+        ]
+    );
 }

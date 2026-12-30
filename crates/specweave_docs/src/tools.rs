@@ -40,8 +40,8 @@ pub const REFS_SEARCH_TOOL_DESCRIPTION: &str = "Searches the code reference libr
 of other projects, each pinned to a commit, split into functions, types, macros and runs of lines. \
 Search by the name of a function, type, macro, register or constant (`xhci_ring_alloc`, \
 `XhcCreateUsbHc`), by words of such names (`create usb`) or by words of the code and its comments. \
-Words are all required; use \"double quotes\" for exact phrases and a trailing `*` for prefixes. \
-The results are short snippets: read the code you use with `refs_read`, and quote its citation, \
+Pieces with all the words come first; when none has them all, those with some of them, the best \
+first. Use \"double quotes\" for exact phrases and a trailing `*` for prefixes. The results are short snippets: read the code you use with `refs_read`, and quote its citation, \
 such as `edk2-xhci@<commit>:MdeModulePkg/Bus/Pci/XhciDxe/Xhci.c:120-180`.";
 
 pub const REFS_READ_TOOL_DESCRIPTION: &str = "Reads lines of a file of the code reference \
@@ -260,22 +260,36 @@ pub fn refs_search(
         .unwrap_or(DEFAULT_REFS_RESULTS)
         .clamp(1, MAX_REFS_RESULTS);
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    let mut hits = Vec::new();
-    for (index, max_class) in indexes {
-        hits.extend(index.search(&CodeQuery {
-            text: query.to_string(),
-            entry: entry.clone(),
-            max_class: *max_class,
-            limit,
-        })?);
-    }
-    // Each index ranks its own hits; the exact names and then the bm25 ranks order them all.
-    hits.sort_by(|a, b| b.exact.cmp(&a.exact).then(a.rank.total_cmp(&b.rank)));
-    hits.truncate(limit);
-    if hits.is_empty() {
-        return Ok(format!("No code for “{query}”."));
-    }
+    let search = |any_word: bool| -> Result<Vec<_>> {
+        let mut hits = Vec::new();
+        for (index, max_class) in indexes {
+            hits.extend(index.search(&CodeQuery {
+                text: query.to_string(),
+                entry: entry.clone(),
+                max_class: *max_class,
+                limit,
+                any_word,
+            })?);
+        }
+        // Each index ranks its own hits; the exact names and then the bm25 ranks order them all.
+        hits.sort_by(|a, b| b.exact.cmp(&a.exact).then(a.rank.total_cmp(&b.rank)));
+        hits.truncate(limit);
+        Ok(hits)
+    };
+    let mut hits = search(false)?;
     let mut output = String::new();
+    // A description of what the code does rarely has all its words in one piece: then the pieces
+    // with some of them, the best first.
+    if hits.is_empty() {
+        hits = search(true)?;
+        if hits.is_empty() {
+            return Ok(format!("No code for “{query}”."));
+        }
+        writeln!(
+            output,
+            "No piece has all the words of “{query}”; these have some of them, the best first."
+        )?;
+    }
     for (number, hit) in (1..).zip(&hits) {
         let piece = match &hit.name {
             Some(name) => format!("{} `{name}`", hit.kind),
@@ -386,6 +400,11 @@ pub fn read_compared_files(
 /// Runs `refs_compare`: the files of the project in `candidates` against the code of `indexes`
 /// that the reader may see, limited to `entries` if given. The report names the references only
 /// by citation, so that it carries none of their text.
+/// The most matches `refs_compare` lists for each file, the strongest first.
+const MAX_COMPARED_MATCHES: usize = 12;
+/// The most entries it names for each file.
+const MAX_COMPARED_ENTRIES: usize = 5;
+
 pub fn refs_compare(
     indexes: &CodeIndexes<'_>,
     candidates: &[(String, String)],
@@ -443,15 +462,55 @@ pub fn refs_compare(
         for problem in specification.iter().flatten() {
             writeln!(output, "- {problem}")?;
         }
-        let matches: Vec<_> = comparison
+        let mut matches: Vec<_> = comparison
             .matches
             .iter()
             .filter(|found| found.candidate == number)
             .collect();
         if matches.is_empty() {
             output.push_str("- no shared text found\n");
+            continue;
         }
-        for found in matches {
+        // Which entries it resembles, the most fingerprints first.
+        let mut by_entry: Vec<(&str, usize, usize)> = Vec::new();
+        for found in &matches {
+            let entry = references[found.reference].entry.as_str();
+            match by_entry.iter_mut().find(|(name, _, _)| *name == entry) {
+                Some((_, count, fingerprints)) => {
+                    *count += 1;
+                    *fingerprints += found.fingerprints;
+                }
+                None => by_entry.push((entry, 1, found.fingerprints)),
+            }
+        }
+        by_entry.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(b.0)));
+        let listed: Vec<String> = by_entry
+            .iter()
+            .take(MAX_COMPARED_ENTRIES)
+            .map(|(entry, count, fingerprints)| {
+                format!("`{entry}` ({count} matches, {fingerprints} fingerprints)")
+            })
+            .collect();
+        let others = by_entry.len().saturating_sub(MAX_COMPARED_ENTRIES);
+        writeln!(
+            output,
+            "- entries: {}{}",
+            listed.join(", "),
+            if others > 0 {
+                format!(" and {others} more")
+            } else {
+                String::new()
+            }
+        )?;
+        // Verbatim first, then renamed and comments; within each, the strongest first.
+        matches.sort_by(|a, b| {
+            a.kind
+                .cmp(&b.kind)
+                .then(b.fingerprints.cmp(&a.fingerprints))
+                .then(a.candidate_lines.cmp(&b.candidate_lines))
+        });
+        let hidden = matches.len().saturating_sub(MAX_COMPARED_MATCHES);
+        for found in matches.into_iter().take(MAX_COMPARED_MATCHES) {
             writeln!(
                 output,
                 "- {}, lines {}–{} ↔ `{}` ({} fingerprints)",
@@ -460,6 +519,12 @@ pub fn refs_compare(
                 found.candidate_lines.1,
                 cite(found.reference, found.reference_lines),
                 found.fingerprints
+            )?;
+        }
+        if hidden > 0 {
+            writeln!(
+                output,
+                "- and {hidden} weaker matches: give `entries` to see those of some entries"
             )?;
         }
     }

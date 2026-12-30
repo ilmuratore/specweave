@@ -149,3 +149,28 @@ fn files_shorter_than_a_run_or_with_odd_text_are_handled() {
     );
     assert_eq!(comparison.matches, vec![]);
 }
+
+#[test]
+fn tables_of_constants_match_nothing() {
+    // Two unrelated tables: the same shape repeated, which every table of constants shares.
+    let table = |name: &str, base: u32| {
+        let rows: String = (0..40)
+            .map(|row| {
+                format!(
+                    "    {{ 0x{:04x}, 0x{:02x}, {} }},\n",
+                    base + row,
+                    row % 7,
+                    row % 3
+                )
+            })
+            .collect();
+        format!("static const struct quirk {name}[] = {{\n{rows}}};\n")
+    };
+    let reference = table("hda_quirks", 0x8086);
+    let candidate = table("pci_ids", 0x1022);
+    let comparison = compare(
+        &[file("new/ids.c", &candidate)],
+        &[file("ref/quirks.c", &reference)],
+    );
+    assert_eq!(kinds(&comparison), Vec::<MatchKind>::new());
+}
