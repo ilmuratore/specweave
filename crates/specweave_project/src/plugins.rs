@@ -1,6 +1,6 @@
 //! The plugins of a project: folders with a `plugin.json`, named in `plugins` of the project
 //! file, that add what a project or a kind of work needs without changing SpecWeave: skills for
-//! the roles, MCP servers for the agents and tasks. A plugin stays where the project keeps it,
+//! the roles, MCP servers for the agents, tasks and code libraries. A plugin stays where the project keeps it,
 //! even in a private repository; SpecWeave reads it from there.
 
 use std::{
@@ -33,6 +33,8 @@ pub struct Plugin {
     pub mcp_servers: Vec<PluginServer>,
     /// Its tasks, in the format of Zed's `tasks.json`.
     pub tasks: Option<PathBuf>,
+    /// The folders of the code libraries it brings, each with a `catalog.json` of kind `code`.
+    pub code_libraries: Vec<PathBuf>,
 }
 
 /// An MCP server of a plugin, which external agents start as a child process.
@@ -63,6 +65,8 @@ struct Manifest {
     mcp_servers: Vec<ManifestServer>,
     #[serde(default)]
     tasks: Option<String>,
+    #[serde(default)]
+    code_libraries: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +132,20 @@ impl Plugin {
             .as_deref()
             .map(|tasks| inside(tasks, "tasks"))
             .transpose()?;
+        let code_libraries = manifest
+            .code_libraries
+            .iter()
+            .map(|library| {
+                let folder = inside(library, "code library")?;
+                if !folder.join("catalog.json").is_file() {
+                    bail!(
+                        "{}: code library `{library}` has no catalog.json",
+                        path.display()
+                    );
+                }
+                Ok(folder)
+            })
+            .collect::<Result<Vec<_>>>()?;
         let mut names = std::collections::BTreeSet::new();
         let mut mcp_servers = Vec::new();
         for server in manifest.mcp_servers {
@@ -175,6 +193,7 @@ impl Plugin {
             skills,
             mcp_servers,
             tasks,
+            code_libraries,
         })
     }
 }

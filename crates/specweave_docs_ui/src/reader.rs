@@ -74,14 +74,25 @@ pub(crate) fn open_markdown(
             line.starts_with('#') && line.trim_start_matches('#').trim() == section
         })
     });
+    let row = heading_row.and_then(|row| u32::try_from(row).ok());
+    open_at_row(workspace, path, row, window, cx);
+}
+
+/// Opens `path` in an editor, with the cursor on `row` (counted from 0) if given.
+pub(crate) fn open_at_row(
+    workspace: Entity<Workspace>,
+    path: PathBuf,
+    row: Option<u32>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let open = workspace.update(cx, |workspace, cx| {
         workspace.open_abs_path(path, OpenOptions::default(), window, cx)
     });
     window
         .spawn(cx, async move |cx| {
             let item = open.await?;
-            if let (Some(row), Some(editor)) = (heading_row, item.downcast::<Editor>()) {
-                let row = u32::try_from(row)?;
+            if let (Some(row), Some(editor)) = (row, item.downcast::<Editor>()) {
                 editor.update_in(cx, |editor, window, cx| {
                     editor.go_to_singleton_buffer_point(Point::new(row, 0), window, cx);
                 })?;

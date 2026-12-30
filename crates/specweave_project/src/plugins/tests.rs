@@ -26,6 +26,7 @@ const MANIFEST: &str = r#"{
   "version": "0.1.0",
   "skills": "skills",
   "tasks": "tasks.json",
+  "code_libraries": ["refs"],
   "mcp_servers": [
     { "name": "serial-log", "command": "bin/serial-log", "args": ["--follow"], "libraries": false },
     { "name": "register-maps", "command": "python3", "args": ["${plugin}/maps.py"], "env": { "MODE": "read", "DATA": "${plugin}/data" }, "libraries": true }
@@ -41,6 +42,7 @@ fn plugin_folder(root: &Path, folder: &str, manifest: &str) {
     );
     write(root, &format!("{folder}/tasks.json"), "[]");
     write(root, &format!("{folder}/bin/serial-log"), "");
+    write(root, &format!("{folder}/refs/catalog.json"), "{}");
 }
 
 #[test]
@@ -52,6 +54,7 @@ fn a_plugin_lists_its_skills_servers_and_tasks() {
     assert_eq!(plugin.name, "drivers");
     assert_eq!(plugin.skills, Some(folder.join("skills")));
     assert_eq!(plugin.tasks, Some(folder.join("tasks.json")));
+    assert_eq!(plugin.code_libraries, vec![folder.join("refs")]);
     assert_eq!(
         plugin.mcp_servers,
         vec![
@@ -106,6 +109,11 @@ fn invalid_plugins_are_explained() {
     assert!(
         error(r#"{"schema": 1, "name": "x", "version": "1", "tasks": "missing.json"}"#)
             .contains("does not exist")
+    );
+    std::fs::create_dir_all(directory.path().join("bad/empty")).expect("folder");
+    assert!(
+        error(r#"{"schema": 1, "name": "x", "version": "1", "code_libraries": ["empty"]}"#)
+            .contains("has no catalog.json")
     );
     assert!(error(r#"{"schema": 1, "name": "x", "version": "1", "mcp_servers": [{"name": "specweave-docs", "command": "x"}]}"#).contains("not a name an MCP server"));
     assert!(error(r#"{"schema": 1, "name": "x", "version": "1", "mcp_servers": [{"name": "a", "command": "x"}, {"name": "a", "command": "y"}]}"#).contains("listed twice"));

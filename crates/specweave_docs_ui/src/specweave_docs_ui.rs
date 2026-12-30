@@ -14,7 +14,7 @@ use workspace::{Workspace, dock::DockPosition};
 
 pub use panel::DocsPanel;
 pub use reader::{DocsReader, SEND_TO_AGENT_ACTION};
-pub use refs_store::{RefsLibrary, RefsState, RefsStore, code_index_file};
+pub use refs_store::{RefsHit, RefsLibrary, RefsState, RefsStore, code_index_file};
 pub use store::{DocsStore, IndexingState};
 
 actions!(
@@ -30,6 +30,9 @@ actions!(
         SetLibrary,
         /// Adds the folder of a code reference library.
         AddCodeLibrary,
+        /// Searches the documentation and the code libraries for the selection, or the word under
+        /// the cursor, of the active editor.
+        LookUp,
         /// Copies the citation of the page shown in the PDF reader.
         CopyCitation,
         /// Copies the instructions on using the documentation library, to give to an agent.
@@ -93,6 +96,24 @@ impl Settings for DocsSettings {
     }
 }
 
+/// The selection of the active editor, or the word under its cursor, on one line.
+fn word_to_look_up(workspace: &Workspace, cx: &App) -> Option<String> {
+    let editor = workspace.active_item_as::<editor::Editor>(cx)?;
+    let editor = editor.read(cx);
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let selection = editor.selections.newest_anchor();
+    let text: String = if selection.start == selection.end {
+        let (range, _) = snapshot.surrounding_word(selection.head(), None);
+        snapshot.text_for_range(range).collect()
+    } else {
+        snapshot
+            .text_for_range(selection.start..selection.end)
+            .collect()
+    };
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then_some(text)
+}
+
 pub fn init(cx: &mut App) {
     store::init(cx);
     refs_store::init(paths::data_dir().join("docs"), cx);
@@ -115,6 +136,15 @@ pub fn init(cx: &mut App) {
             })
             .register_action(|workspace, _: &AddCodeLibrary, _, cx| {
                 refs_store::add_code_library(workspace.app_state().fs.clone(), cx);
+            })
+            .register_action(|workspace, _: &LookUp, window, cx| {
+                let Some(text) = word_to_look_up(workspace, cx) else {
+                    return;
+                };
+                workspace.focus_panel::<DocsPanel>(window, cx);
+                if let Some(panel) = workspace.panel::<DocsPanel>(cx) {
+                    panel.update(cx, |panel, cx| panel.search_for(&text, window, cx));
+                }
             })
             .register_action(|workspace, _: &DownloadModels, _, cx| {
                 models::download_models(workspace, cx);

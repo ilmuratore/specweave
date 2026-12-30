@@ -99,6 +99,7 @@ mod tests {
             skills: None,
             mcp_servers: vec![server("serial-log", false), server("register-maps", true)],
             tasks: None,
+            code_libraries: Vec::new(),
         };
         let libraries = vec![(
             "refs".to_string(),

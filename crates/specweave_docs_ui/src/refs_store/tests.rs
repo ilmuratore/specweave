@@ -145,3 +145,66 @@ async fn without_code_libraries_there_is_nothing_to_read(cx: &mut TestAppContext
         "{error}"
     );
 }
+
+#[gpui::test]
+async fn plugins_add_code_libraries_and_the_panel_finds_their_files(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let settings_library = directory.path().join("settings");
+    let plugin_library = directory.path().join("plugin/refs");
+    code_library(
+        &settings_library,
+        "settings-refs",
+        "alpha",
+        "alpha_ring_init",
+    );
+    code_library(&plugin_library, "plugin-refs", "gamma", "gamma_ring_init");
+    let root = settings_library.to_string_lossy().into_owned();
+    cx.update(|cx| {
+        let mut settings = SettingsStore::test(cx);
+        settings
+            .set_user_settings(
+                &serde_json::json!({ "specweave": { "docs": { "code_libraries": [root] } } })
+                    .to_string(),
+                cx,
+            )
+            .expect("user settings");
+        cx.set_global(settings);
+        init(directory.path().join("data"), cx);
+    });
+    let store = cx.update(|cx| RefsStore::global(cx));
+    wait_until_idle(&store, cx).await;
+
+    store.update(cx, |store, cx| {
+        store.add_plugin_roots(vec![plugin_library.clone()], cx);
+        // Adding the same folder again changes nothing.
+        store.add_plugin_roots(vec![plugin_library.clone()], cx);
+    });
+    wait_until_idle(&store, cx).await;
+    store.read_with(cx, |store, _| {
+        assert_eq!(
+            store.roots(),
+            [settings_library.clone(), plugin_library.clone()]
+        );
+        assert_eq!(
+            store
+                .searchable()
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>(),
+            vec!["settings-refs", "plugin-refs"]
+        );
+    });
+
+    let access = vec![("plugin-refs".to_string(), LicenseClass::Permissive)];
+    let search = store.read_with(cx, |store, cx| {
+        store.search(&access, "ring init".to_string(), 10, cx)
+    });
+    let hits = search.await.expect("search");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].hit.name.as_deref(), Some("gamma_ring_init"));
+    assert_eq!(
+        hits[0].file,
+        plugin_library.join("sources/gamma/src/ring.c")
+    );
+    assert!(hits[0].file.is_file());
+}

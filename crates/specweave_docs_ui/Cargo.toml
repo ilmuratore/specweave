@@ -27,6 +27,7 @@ settings.workspace = true
 sha2.workspace = true
 smol.workspace = true
 specweave_docs.workspace = true
+specweave_project.workspace = true
 text.workspace = true
 ui.workspace = true
 util.workspace = true

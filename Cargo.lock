@@ -17853,6 +17853,7 @@ dependencies = [
  "sha2 0.10.9",
  "smol",
  "specweave_docs",
+ "specweave_project",
  "tempfile",
  "text",
  "ui",

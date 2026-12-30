@@ -190,8 +190,8 @@ fn sync_skills_in_background(
 }
 
 /// Adds the tasks of the project's plugins to the tasks of the project, each plugin's file as a
-/// source of its own; `always_report` also reports what was added. A plugin that is gone keeps
-/// its tasks until SpecWeave restarts.
+/// source of its own, and their code libraries to those SpecWeave indexes; `always_report` also
+/// reports what was added. A plugin that is gone keeps both until SpecWeave restarts.
 fn register_plugin_tasks(
     workspace: &mut Workspace,
     project_file: Option<&Project>,
@@ -212,6 +212,15 @@ fn register_plugin_tasks(
         return;
     };
     let (plugins, mut problems) = load_plugins(project_file);
+    let code_libraries: Vec<std::path::PathBuf> = plugins
+        .iter()
+        .flat_map(|plugin| plugin.code_libraries.iter().cloned())
+        .collect();
+    if !code_libraries.is_empty()
+        && let Some(store) = RefsStore::try_global(cx)
+    {
+        store.update(cx, |store, cx| store.add_plugin_roots(code_libraries, cx));
+    }
     let mut added = Vec::new();
     for plugin in &plugins {
         let Some(path) = &plugin.tasks else {

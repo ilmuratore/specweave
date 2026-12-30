@@ -20,7 +20,8 @@ use gpui::{App, AppContext as _, Context, Entity, Global, PathPromptOptions, Tas
 use settings::{Settings as _, SettingsStore};
 use sha2::{Digest as _, Sha256};
 use specweave_docs::refs::{
-    CodeIndex, CodeIndexStatus, CodeLibrary, CodeUpdateProgress, LicenseClass,
+    CodeHit, CodeIndex, CodeIndexStatus, CodeLibrary, CodeQuery, CodeUpdateProgress, LicenseClass,
+    SOURCES_DIR,
 };
 use util::ResultExt as _;
 
@@ -31,7 +32,11 @@ const REFS_DIR: &str = "refs";
 
 /// The code libraries, their indexes and the state of their update.
 pub struct RefsStore {
+    /// The folders of the settings, then those of the plugins, each once.
     roots: Vec<PathBuf>,
+    settings_roots: Vec<PathBuf>,
+    /// The code libraries that the plugins of the open projects bring.
+    plugin_roots: Vec<PathBuf>,
     index_dir: PathBuf,
     libraries: Vec<RefsLibrary>,
     /// The index of each searchable library, by the name in its catalog.
@@ -50,6 +55,13 @@ pub struct RefsLibrary {
     pub status: CodeIndexStatus,
     /// Why the library is not searchable, if it is not.
     pub error: Option<String>,
+}
+
+/// A piece of code found for the documentation panel, with the file of its copy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RefsHit {
+    pub hit: CodeHit,
+    pub file: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,8 +90,11 @@ pub fn code_index_file(index_dir: &Path, root: &Path) -> PathBuf {
 
 pub(crate) fn init(index_dir: PathBuf, cx: &mut App) {
     let store = cx.new(|cx| {
+        let settings_roots = DocsSettings::get_global(cx).code_libraries.clone();
         let mut store = RefsStore {
-            roots: DocsSettings::get_global(cx).code_libraries.clone(),
+            roots: settings_roots.clone(),
+            settings_roots,
+            plugin_roots: Vec::new(),
             index_dir,
             libraries: Vec::new(),
             readers: Vec::new(),
@@ -89,9 +104,9 @@ pub(crate) fn init(index_dir: PathBuf, cx: &mut App) {
         };
         cx.observe_global::<SettingsStore>(|store: &mut RefsStore, cx| {
             let roots = DocsSettings::get_global(cx).code_libraries.clone();
-            if roots != store.roots {
-                store.roots = roots;
-                store.reindex(cx);
+            if roots != store.settings_roots {
+                store.settings_roots = roots;
+                store.update_roots(cx);
             }
         })
         .detach();
@@ -165,6 +180,86 @@ impl RefsStore {
                 Some((name, code_index_file(&self.index_dir, &library.root)))
             })
             .collect()
+    }
+
+    /// Adds the code libraries that a project's plugins bring. They stay until SpecWeave
+    /// restarts, like the plugins' tasks.
+    pub fn add_plugin_roots(&mut self, roots: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for root in roots {
+            if !self.plugin_roots.contains(&root) {
+                self.plugin_roots.push(root);
+                changed = true;
+            }
+        }
+        if changed {
+            self.update_roots(cx);
+        }
+    }
+
+    fn update_roots(&mut self, cx: &mut Context<Self>) {
+        let mut roots = self.settings_roots.clone();
+        for root in &self.plugin_roots {
+            if !roots.contains(root) {
+                roots.push(root.clone());
+            }
+        }
+        if roots != self.roots {
+            self.roots = roots;
+            self.reindex(cx);
+        }
+    }
+
+    /// The pieces of code that match `text` in the libraries named in `access`, each with the
+    /// least strict class of code the reader may see in it, best first, for the documentation
+    /// panel.
+    pub fn search(
+        &self,
+        access: &[(String, LicenseClass)],
+        text: String,
+        limit: usize,
+        cx: &App,
+    ) -> Task<Result<Vec<RefsHit>>> {
+        let searched: Vec<(Arc<Mutex<CodeIndex>>, LicenseClass, PathBuf)> = self
+            .readers
+            .iter()
+            .filter_map(|(name, reader)| {
+                let (_, class) = access.iter().find(|(allowed, _)| allowed == name)?;
+                let root = self
+                    .libraries
+                    .iter()
+                    .find(|library| library.name.as_deref() == Some(name.as_str()))?
+                    .root
+                    .clone();
+                Some((reader.clone(), *class, root))
+            })
+            .collect();
+        cx.background_spawn(async move {
+            let mut hits = Vec::new();
+            for (reader, max_class, root) in searched {
+                let index = reader
+                    .lock()
+                    .map_err(|_| anyhow!("a code index is unavailable"))?;
+                let found = index.search(&CodeQuery {
+                    text: text.clone(),
+                    entry: None,
+                    max_class,
+                    limit,
+                })?;
+                hits.extend(found.into_iter().map(|hit| RefsHit {
+                    file: root.join(SOURCES_DIR).join(&hit.entry).join(&hit.path),
+                    hit,
+                }));
+            }
+            hits.sort_by(|a, b| {
+                b.hit
+                    .exact
+                    .cmp(&a.hit.exact)
+                    .then(a.hit.rank.total_cmp(&b.hit.rank))
+            });
+            hits.truncate(limit);
+            Ok(hits)
+        })
     }
 
     pub fn libraries(&self) -> &[RefsLibrary] {

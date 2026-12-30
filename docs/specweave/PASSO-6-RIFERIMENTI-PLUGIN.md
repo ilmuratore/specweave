@@ -1,6 +1,6 @@
 # Passo 6 — Codice di riferimento e plugin
 
-Stato: **approvato** il 2026-12-29 (decisioni D-6.1–D-6.10). Sostituisce la prima stesura dello stesso giorno, che mescolava SpecWeave con un progetto che lo usa. Cinque lotti: 6a–6e; 6a, 6c, 6d e 6e realizzati; 6b diviso in 6b-1 (motore), 6b-2 (più biblioteche, interfaccia e strumenti per gli agenti), entrambi realizzati, e 6b-3 (rimandi dall'editor), da fare. Le prove su Windows con una biblioteca vera si fanno alla fine del passo.
+Stato: **approvato** il 2026-12-29 (decisioni D-6.1–D-6.10). Sostituisce la prima stesura dello stesso giorno, che mescolava SpecWeave con un progetto che lo usa. Cinque lotti: 6a–6e, tutti realizzati; 6b diviso in 6b-1 (motore), 6b-2 (più biblioteche, interfaccia e strumenti per gli agenti), e 6b-3 (rimandi dall'editor), tutti realizzati. Le prove su Windows con una biblioteca vera si fanno alla fine del passo.
 
 ## Obiettivo
 
@@ -71,7 +71,11 @@ Una biblioteca di codice è un repository con un `catalog.json`, come le bibliot
 - Le istruzioni per gli agenti (prompt `library` e istruzioni del server MCP) spiegano gli strumenti `refs_` e la citazione del codice; il codice mostra come hanno fatto altri, l'autorità sull'hardware resta nei manuali.
 - Test: argomenti del server MCP, strumenti `refs_` elencati e serviti solo con biblioteche, codice copyleft nascosto (`specweave_docs_mcp`); due biblioteche indicizzate e lette insieme, id ripetuto, nessuna biblioteca (`refs_store/tests.rs`); comando del server con gli indici e profili predefiniti (`specweave_docs_agent`); ricerca e lettura su più indici (`refs/index/tests.rs`).
 
-**6b-3, da fare:** i rimandi dall'editor, da un identificatore del codice aperto alle sezioni dei documenti e alle funzioni delle biblioteche di codice.
+**6b-3 come realizzato:**
+
+- Comando `docs: look up`: prende il testo selezionato nell'editor attivo, o la parola sotto il cursore, apre il pannello della documentazione e lo cerca. Il pannello mostra, dopo i documenti, i pezzi delle biblioteche di codice (tipo, nome, voce, file e riga, frammento), con il pulsante per copiare la citazione; un clic apre il file della copia scaricata (`sources/<id>/…`) alla prima riga del pezzo.
+- **Il pannello mostra solo codice permissivo**, delle biblioteche che il file di progetto lascia leggere a chi non ha un ruolo: l'editor del maintainer è anche quello in cui si scrive il codice, e il codice copyleft resta ai ruoli che lo leggono, attraverso i loro agenti. Un file di progetto non valido non dà biblioteche di codice, come per gli agenti.
+- La ricerca nel codice segue le regole di `refs_search` (nome identico per primo, poi bm25); la ricerca nei documenti resta quella di prima, e un errore delle biblioteche di codice non la blocca.
 
 ## Lotto 6c — biblioteche consentite per ruolo
 
@@ -153,7 +157,8 @@ Un plugin aggiunge a SpecWeave quello che serve a un progetto o a un tipo di lav
 - **Server MCP:** arrivano agli agenti esterni attraverso un secondo aggancio in `agent_servers`, `register_mcp_server_provider`, solo per i progetti locali. Un server con `"libraries": true` riceve per ogni agente gli stessi `--refs` e `--refs-all` che il ruolo consente (6c), e nessun altro: un plugin non vede più biblioteche dell'agente che lo usa.
 - **Task:** si aggiungono ai task del progetto quando si apre la cartella con il file di progetto e con `project: reload plugins`, ciascun file come una fonte sua, senza toccare i file dell'utente.
 - **Plugin di prova** in [`modelli/plugin-esempio`](modelli/plugin-esempio/plugin.json): una skill, un task e un server MCP in Python (`plugin_arguments`) che restituisce gli argomenti con cui è stato avviato, così si vede quali biblioteche riceve ogni ruolo. Su Windows il programma può chiamarsi `python` o `py` invece di `python3`: va cambiato in `command`.
-- Limiti: i server MCP dei plugin non arrivano all'agente integrato, che è secondario (SW-D18); i task di un plugin tolto restano fino al riavvio di SpecWeave; i cataloghi portati dai plugin e i rimandi restano per il lotto 6b-3.
+- **Biblioteche di codice dei plugin** (aggiunte con il 6b-3): `code_libraries` elenca cartelle del plugin con un `catalog.json` di tipo `code`. Si aggiungono a quelle delle impostazioni quando si apre la cartella con il file di progetto e con `project: reload plugins`, e si indicizzano come le altre; le copie si scaricano con `script/sync-refs` nella cartella della biblioteca.
+- Limiti: i server MCP dei plugin non arrivano all'agente integrato, che è secondario (SW-D18); i task e le biblioteche di codice di un plugin tolto restano fino al riavvio di SpecWeave.
 - Test: lettura del manifesto, errori, plugin di un progetto con percorsi relativi e assoluti, nomi ripetuti, plugin di prova valido (`specweave_project/src/plugins/tests.rs`); skills da più fonti (`skills.rs`); argomenti dei server con e senza biblioteche (`specweave_docs_agent/src/plugins.rs`). La registrazione dei task e l'arrivo dei server a un agente vero sono da provare su Windows.
 
 ## Test
