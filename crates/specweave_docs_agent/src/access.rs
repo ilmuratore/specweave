@@ -17,7 +17,7 @@ pub(crate) const REFS_ALL_ARGUMENT: &str = "--refs-all";
 
 /// The project file of the first folder of `project`. An invalid file is an error: the caller
 /// gives no code library then, since a typo must not widen what an agent reads.
-fn project_file(
+pub(crate) fn project_file(
     project: &Entity<Project>,
     cx: &App,
 ) -> anyhow::Result<Option<specweave_project::Project>> {

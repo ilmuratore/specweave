@@ -1,6 +1,6 @@
 # Passo 6 — Codice di riferimento e plugin
 
-Stato: **approvato** il 2026-12-29 (decisioni D-6.1–D-6.10). Sostituisce la prima stesura dello stesso giorno, che mescolava SpecWeave con un progetto che lo usa. Cinque lotti: 6a–6e; 6a, 6c e 6d realizzati; 6b diviso in 6b-1 (motore), 6b-2 (più biblioteche, interfaccia e strumenti per gli agenti), entrambi realizzati, e 6b-3 (rimandi dall'editor), da fare. Le prove su Windows con una biblioteca vera si fanno alla fine del passo.
+Stato: **approvato** il 2026-12-29 (decisioni D-6.1–D-6.10). Sostituisce la prima stesura dello stesso giorno, che mescolava SpecWeave con un progetto che lo usa. Cinque lotti: 6a–6e; 6a, 6c, 6d e 6e realizzati; 6b diviso in 6b-1 (motore), 6b-2 (più biblioteche, interfaccia e strumenti per gli agenti), entrambi realizzati, e 6b-3 (rimandi dall'editor), da fare. Le prove su Windows con una biblioteca vera si fanno alla fine del passo.
 
 ## Obiettivo
 
@@ -144,6 +144,17 @@ Un plugin aggiunge a SpecWeave quello che serve a un progetto o a un tipo di lav
 - I plugin si dichiarano nel file di progetto (`plugins:`) con il percorso, e stanno dove li tiene il progetto, anche in un repository privato. SpecWeave li installa come le skills: copia segnata, aggiornamento per impronta, rimozione solo di ciò che ha installato lui.
 - Un plugin non vede più biblioteche di quelle del ruolo che lo usa (6c).
 - Le estensioni di Zed restano disponibili (SW-D19) e sono un'altra cosa: servono all'editor (linguaggi, temi), non ai ruoli e alle biblioteche.
+
+**6e come realizzato:**
+
+- `plugin.json` (schema 1): `name` (minuscole, cifre, `-` e `_`), `version`, `skills` (la cartella delle skills, ciascuna nella sua cartella con `SKILL.md`), `tasks` (un file nel formato di `tasks.json` di Zed) e `mcp_servers`, ciascuno con `name`, `command`, `args`, `env` e `libraries`. Un `command` con `/` è un file del plugin, altrimenti un programma cercato nel `PATH`; `${plugin}` in `args` ed `env` è la cartella del plugin, perché gli agenti avviano i server nella propria. Percorsi fuori dal plugin, file mancanti, server con lo stesso nome o con il nome del server di SpecWeave sono errori.
+- File di progetto, schema 2: `plugins` elenca le cartelle dei plugin, relative al repository o assolute (anche in un repository privato accanto). Due plugin con lo stesso nome, o con server MCP con lo stesso nome, tengono il primo; i problemi si segnalano.
+- **Skills:** `project: sync skills` (e l'apertura dell'elenco degli agenti) copia le skills della biblioteca e poi quelle dei plugin, con le stesse regole del passo 4b; una skill con lo stesso nome in due fonti tiene la prima e lo segnala.
+- **Server MCP:** arrivano agli agenti esterni attraverso un secondo aggancio in `agent_servers`, `register_mcp_server_provider`, solo per i progetti locali. Un server con `"libraries": true` riceve per ogni agente gli stessi `--refs` e `--refs-all` che il ruolo consente (6c), e nessun altro: un plugin non vede più biblioteche dell'agente che lo usa.
+- **Task:** si aggiungono ai task del progetto quando si apre la cartella con il file di progetto e con `project: reload plugins`, ciascun file come una fonte sua, senza toccare i file dell'utente.
+- **Plugin di prova** in [`modelli/plugin-esempio`](modelli/plugin-esempio/plugin.json): una skill, un task e un server MCP in Python (`plugin_arguments`) che restituisce gli argomenti con cui è stato avviato, così si vede quali biblioteche riceve ogni ruolo. Su Windows il programma può chiamarsi `python` o `py` invece di `python3`: va cambiato in `command`.
+- Limiti: i server MCP dei plugin non arrivano all'agente integrato, che è secondario (SW-D18); i task di un plugin tolto restano fino al riavvio di SpecWeave; i cataloghi portati dai plugin e i rimandi restano per il lotto 6b-3.
+- Test: lettura del manifesto, errori, plugin di un progetto con percorsi relativi e assoluti, nomi ripetuti, plugin di prova valido (`specweave_project/src/plugins/tests.rs`); skills da più fonti (`skills.rs`); argomenti dei server con e senza biblioteche (`specweave_docs_agent/src/plugins.rs`). La registrazione dei task e l'arrivo dei server a un agente vero sono da provare su Windows.
 
 ## Test
 

@@ -87,6 +87,28 @@ pub fn register_mcp_command_adjuster(
         .push(Rc::new(adjust));
 }
 
+/// SpecWeave: MCP servers to add to a session for the agent that starts it, given the agent and
+/// the project, each with its name and command.
+type McpServerProvider =
+    Rc<dyn Fn(&AgentId, &Entity<Project>, &App) -> Vec<(String, ContextServerCommand)>>;
+
+#[derive(Default)]
+struct McpServerProviders(Vec<McpServerProvider>);
+
+impl gpui::Global for McpServerProviders {}
+
+/// SpecWeave: adds MCP servers that do not come from the settings, such as those of a project's
+/// plugins, to the sessions of external agents. Only for local projects; a server named as one
+/// of the settings is left out.
+pub fn register_mcp_server_provider(
+    cx: &mut App,
+    provide: impl Fn(&AgentId, &Entity<Project>, &App) -> Vec<(String, ContextServerCommand)> + 'static,
+) {
+    cx.default_global::<McpServerProviders>()
+        .0
+        .push(Rc::new(provide));
+}
+
 fn mcp_configurations_for_project(
     agent_id: &AgentId,
     project: &Entity<Project>,
@@ -95,7 +117,7 @@ fn mcp_configurations_for_project(
     let store = project.read(cx).context_server_store().read(cx);
     let is_local = project.read(cx).is_local();
     let adjusters = cx.try_global::<McpCommandAdjusters>();
-    store
+    let mut configurations: Vec<(String, Arc<ContextServerConfiguration>)> = store
         .configured_server_ids()
         .iter()
         .filter_map(|id| {
@@ -119,7 +141,25 @@ fn mcp_configurations_for_project(
                 }
             }
         })
-        .collect()
+        .collect();
+    if is_local && let Some(providers) = cx.try_global::<McpServerProviders>() {
+        for provide in &providers.0 {
+            for (name, command) in provide(agent_id, project, cx) {
+                if configurations.iter().any(|(existing, _)| *existing == name) {
+                    continue;
+                }
+                configurations.push((
+                    name,
+                    Arc::new(ContextServerConfiguration::Custom {
+                        command,
+                        remote: false,
+                        launcher: None,
+                    }),
+                ));
+            }
+        }
+    }
+    configurations
 }
 
 /// `configuration` with the command the adjusters give for `agent_id`, if any changes it.

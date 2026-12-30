@@ -4,6 +4,7 @@
 //! project file allows (`access`).
 
 mod access;
+mod plugins;
 
 use std::{
     path::{Path, PathBuf},
@@ -70,6 +71,10 @@ pub fn init(cx: &mut App) {
         let mut command = command.clone();
         command.args = with_code_arguments(&command.args, &libraries);
         Some(command)
+    });
+    // The MCP servers of the project's plugins, for the external agents.
+    agent_servers::register_mcp_server_provider(cx, |agent, project, cx| {
+        plugins::plugin_servers(&agent.0, project, cx)
     });
     register_mcp_server(cx);
 }

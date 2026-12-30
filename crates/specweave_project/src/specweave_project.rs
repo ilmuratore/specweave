@@ -15,8 +15,10 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 
+mod plugins;
 mod skills;
 
+pub use plugins::{PLUGIN_FILE, PLUGIN_PLACEHOLDER, Plugin, PluginServer, load_plugins};
 pub use skills::{MARKER_FILE, SkillsReport, agent_skills_directory, sync_skills};
 
 /// Where the project file sits in a repository.
@@ -36,6 +38,8 @@ pub struct Project {
     /// The libraries of the project by the `name` in their catalogs, documents and code; when
     /// given, other code libraries configured in SpecWeave are not used for this project.
     pub libraries: Option<Vec<String>>,
+    /// The folders of the project's plugins, relative to its repository or absolute.
+    pub plugins: Vec<String>,
     /// Each role by name, such as `reviewer` or `implementer`.
     pub roles: BTreeMap<String, Role>,
     /// What every agent is told about the project, in Markdown.
@@ -121,6 +125,8 @@ struct Header {
     #[serde(default)]
     libraries: Option<Vec<String>>,
     #[serde(default)]
+    plugins: Option<Vec<String>>,
+    #[serde(default)]
     roles: BTreeMap<String, Role>,
 }
 
@@ -158,6 +164,9 @@ impl Project {
             || header.roles.values().any(|role| role.libraries.is_some());
         if uses_libraries && header.schema < 2 {
             bail!("`libraries` needs schema 2");
+        }
+        if header.plugins.is_some() && header.schema < 2 {
+            bail!("`plugins` needs schema 2");
         }
         if let Some(libraries) = &header.libraries {
             let mut seen = std::collections::BTreeSet::new();
@@ -209,6 +218,7 @@ impl Project {
             name: header.name,
             library: header.library,
             libraries: header.libraries,
+            plugins: header.plugins.unwrap_or_default(),
             roles: header.roles,
             text: text.trim().to_string(),
         })

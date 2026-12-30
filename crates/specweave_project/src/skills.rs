@@ -1,5 +1,5 @@
 //! The skills of a project: `SKILL.md` folders in the `skills/` folder of its documentation
-//! library, each naming the roles it is for in `metadata.roles` of its YAML header, copied into
+//! library and in the skills folders of its plugins, each naming the roles it is for in `metadata.roles` of its YAML header, copied into
 //! the folder where the agent of each role reads its personal skills. Each copy carries a marker
 //! file, so that only copies SpecWeave made are updated or removed.
 
@@ -51,14 +51,32 @@ impl SkillsReport {
 /// `project` the skill names, under `home`, replacing the copies SpecWeave made before, and
 /// removes the copies of this project that no skill assigns any more. Folders without the
 /// marker, or with the marker of another project, are never touched.
-pub fn sync_skills(project: &Project, library_skills: &Path, home: &Path) -> Result<SkillsReport> {
+pub fn sync_skills(project: &Project, sources: &[PathBuf], home: &Path) -> Result<SkillsReport> {
     let mut report = SkillsReport::default();
     let mut wanted: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
     for directory in known_directories(home) {
         wanted.entry(directory).or_default();
     }
+    // Each skill by name with the folder it comes from: the first of `sources` that has it.
+    let mut found: BTreeMap<String, (PathBuf, Vec<String>)> = BTreeMap::new();
+    for source in sources {
+        for (skill, roles) in library_skills_with_roles(source, &mut report)? {
+            match found.get(&skill) {
+                Some((first, _)) => report.problems.push(format!(
+                    "Skill `{skill}` is both in {} and in {}: the first is used.",
+                    first.display(),
+                    source.display()
+                )),
+                None => {
+                    found.insert(skill, (source.clone(), roles));
+                }
+            }
+        }
+    }
     let mut unknown_agents = Vec::new();
-    for (skill, roles) in library_skills_with_roles(library_skills, &mut report)? {
+    for (skill, (_, roles)) in &found {
+        let skill = skill.clone();
+        let roles = roles.clone();
         for role_name in roles {
             // A role the project does not have means the skill is not for this project.
             let Some(role) = project.roles.get(&role_name) else {
@@ -84,7 +102,10 @@ pub fn sync_skills(project: &Project, library_skills: &Path, home: &Path) -> Res
     let owner = format!("project: {}", project.name);
     for (directory, skills) in &wanted {
         for skill in skills {
-            let source = library_skills.join(skill);
+            let Some((origin, _)) = found.get(skill) else {
+                continue;
+            };
+            let source = origin.join(skill);
             let target = directory.join(skill);
             let existing = marker_of(&target);
             if target.exists()
@@ -288,7 +309,7 @@ mod tests {
         std::fs::create_dir_all(codex.join("verify")).expect("own skill");
         std::fs::write(codex.join("verify").join(SKILL_FILE), "mine").expect("own skill");
 
-        let report = sync_skills(&project(), &library, &home).expect("sync");
+        let report = sync_skills(&project(), std::slice::from_ref(&library), &home).expect("sync");
         // Folders in path order: `.agents` before `.claude`.
         assert_eq!(
             report.installed,
@@ -312,19 +333,19 @@ mod tests {
         assert!(!claude.join("elsewhere").exists());
 
         // An unchanged skill is not copied again.
-        let report = sync_skills(&project(), &library, &home).expect("sync");
+        let report = sync_skills(&project(), std::slice::from_ref(&library), &home).expect("sync");
         assert_eq!(report.installed, Vec::new());
 
         // A new version replaces the copy; a skill assigned to no role of the project goes.
         write_skill(&library, "review", "reviewer", "v2");
-        let report = sync_skills(&project(), &library, &home).expect("sync");
+        let report = sync_skills(&project(), std::slice::from_ref(&library), &home).expect("sync");
         assert_eq!(
             report.installed,
             vec![("review".to_string(), claude.clone())]
         );
         assert_eq!(body(&claude.join("review")), "v2");
         write_skill(&library, "review", "", "v2");
-        let report = sync_skills(&project(), &library, &home).expect("sync");
+        let report = sync_skills(&project(), std::slice::from_ref(&library), &home).expect("sync");
         assert_eq!(report.removed, vec![claude.join("review")]);
         assert!(claude.join("sources").exists());
     }
@@ -339,7 +360,7 @@ mod tests {
         std::fs::create_dir_all(&other).expect("other copy");
         std::fs::write(other.join(SKILL_FILE), "theirs").expect("skill");
         std::fs::write(other.join(MARKER_FILE), "project: Other\n").expect("marker");
-        let report = sync_skills(&project(), &library, &home).expect("sync");
+        let report = sync_skills(&project(), std::slice::from_ref(&library), &home).expect("sync");
         assert!(
             report
                 .problems
@@ -349,7 +370,7 @@ mod tests {
             report.problems
         );
         write_skill(&library, "review", "", "ours");
-        sync_skills(&project(), &library, &home).expect("sync");
+        sync_skills(&project(), std::slice::from_ref(&library), &home).expect("sync");
         assert_eq!(
             std::fs::read_to_string(other.join(SKILL_FILE)).expect("theirs"),
             "theirs"
@@ -365,7 +386,8 @@ mod tests {
         write_skill(&library, "helper", "helper", "help");
         let source = "---\nschema: 1\nname: X\nroles:\n  helper:\n    agent: gemini\n---\n";
         let project = Project::parse(source, PathBuf::from("p.md")).expect("project");
-        let report = sync_skills(&project, &library, directory.path()).expect("sync");
+        let report =
+            sync_skills(&project, std::slice::from_ref(&library), directory.path()).expect("sync");
         assert_eq!(
             report.problems,
             vec![
@@ -375,7 +397,8 @@ mod tests {
             ]
         );
         assert_eq!(
-            sync_skills(&project, &directory.path().join("none"), directory.path()).expect("sync"),
+            sync_skills(&project, &[directory.path().join("none")], directory.path())
+                .expect("sync"),
             SkillsReport::default()
         );
     }

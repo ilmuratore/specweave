@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "name": "esempio",
+  "version": "0.1.0",
+  "skills": "skills",
+  "tasks": "tasks.json",
+  "mcp_servers": [
+    {
+      "name": "esempio-arguments",
+      "command": "python3",
+      "args": ["${plugin}/server.py"],
+      "libraries": true
+    }
+  ]
+}
