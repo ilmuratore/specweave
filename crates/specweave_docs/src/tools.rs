@@ -400,6 +400,11 @@ pub fn read_compared_files(
 /// Runs `refs_compare`: the files of the project in `candidates` against the code of `indexes`
 /// that the reader may see, limited to `entries` if given. The report names the references only
 /// by citation, so that it carries none of their text.
+/// The most matches `refs_compare` lists for each file, the strongest first.
+const MAX_COMPARED_MATCHES: usize = 12;
+/// The most entries it names for each file.
+const MAX_COMPARED_ENTRIES: usize = 5;
+
 pub fn refs_compare(
     indexes: &CodeIndexes<'_>,
     candidates: &[(String, String)],
@@ -457,15 +462,55 @@ pub fn refs_compare(
         for problem in specification.iter().flatten() {
             writeln!(output, "- {problem}")?;
         }
-        let matches: Vec<_> = comparison
+        let mut matches: Vec<_> = comparison
             .matches
             .iter()
             .filter(|found| found.candidate == number)
             .collect();
         if matches.is_empty() {
             output.push_str("- no shared text found\n");
+            continue;
         }
-        for found in matches {
+        // Which entries it resembles, the most fingerprints first.
+        let mut by_entry: Vec<(&str, usize, usize)> = Vec::new();
+        for found in &matches {
+            let entry = references[found.reference].entry.as_str();
+            match by_entry.iter_mut().find(|(name, _, _)| *name == entry) {
+                Some((_, count, fingerprints)) => {
+                    *count += 1;
+                    *fingerprints += found.fingerprints;
+                }
+                None => by_entry.push((entry, 1, found.fingerprints)),
+            }
+        }
+        by_entry.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(b.0)));
+        let listed: Vec<String> = by_entry
+            .iter()
+            .take(MAX_COMPARED_ENTRIES)
+            .map(|(entry, count, fingerprints)| {
+                format!("`{entry}` ({count} matches, {fingerprints} fingerprints)")
+            })
+            .collect();
+        let others = by_entry.len().saturating_sub(MAX_COMPARED_ENTRIES);
+        writeln!(
+            output,
+            "- entries: {}{}",
+            listed.join(", "),
+            if others > 0 {
+                format!(" and {others} more")
+            } else {
+                String::new()
+            }
+        )?;
+        // Verbatim first, then renamed and comments; within each, the strongest first.
+        matches.sort_by(|a, b| {
+            a.kind
+                .cmp(&b.kind)
+                .then(b.fingerprints.cmp(&a.fingerprints))
+                .then(a.candidate_lines.cmp(&b.candidate_lines))
+        });
+        let hidden = matches.len().saturating_sub(MAX_COMPARED_MATCHES);
+        for found in matches.into_iter().take(MAX_COMPARED_MATCHES) {
             writeln!(
                 output,
                 "- {}, lines {}–{} ↔ `{}` ({} fingerprints)",
@@ -474,6 +519,12 @@ pub fn refs_compare(
                 found.candidate_lines.1,
                 cite(found.reference, found.reference_lines),
                 found.fingerprints
+            )?;
+        }
+        if hidden > 0 {
+            writeln!(
+                output,
+                "- and {hidden} weaker matches: give `entries` to see those of some entries"
             )?;
         }
     }

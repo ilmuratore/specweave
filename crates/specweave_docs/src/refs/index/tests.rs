@@ -547,6 +547,10 @@ static int ring_expand(struct xhci_hcd *xhci, struct xhci_ring *ring, unsigned i
         report.contains("## `docs/ring.md` (specification)"),
         "{report}"
     );
+    assert!(
+        report.contains("- entries: `gpl-ring` (1 matches, "),
+        "{report}"
+    );
     assert!(report.contains("`review` is `pending`"), "{report}");
     assert!(report.contains("code blocks start at lines 8"), "{report}");
     assert!(
