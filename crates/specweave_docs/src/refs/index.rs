@@ -14,7 +14,7 @@ use super::{
     chunks::{Language, chunks, identifier_words},
     file_license, license_class,
 };
-use crate::{HIGHLIGHT_END, HIGHLIGHT_START, fts_query, library::sha256_hex};
+use crate::{HIGHLIGHT_END, HIGHLIGHT_START, fts_query, index::fts_any_query, library::sha256_hex};
 
 const MIGRATION_DOMAIN: &str = "specweave_refs";
 const MIGRATIONS: &[&str] = &[r#"
@@ -98,6 +98,9 @@ pub struct CodeQuery {
     /// The least strict class the reader may see: `Permissive` hides copyleft code.
     pub max_class: LicenseClass,
     pub limit: usize,
+    /// Whether a piece with any of the words matches, ranked by how well it matches, rather than
+    /// only a piece with all of them.
+    pub any_word: bool,
 }
 
 /// One piece of code that matches a search.
@@ -467,7 +470,12 @@ impl CodeIndex {
     /// as the query comes first; then a match in a name counts most, then one in the words of the
     /// identifiers, then one in the text.
     pub fn search(&self, query: &CodeQuery) -> Result<Vec<CodeHit>> {
-        let Some(fts_query) = fts_query(&query.text) else {
+        let words = if query.any_word {
+            fts_any_query(&query.text)
+        } else {
+            fts_query(&query.text)
+        };
+        let Some(fts_query) = words else {
             return Ok(Vec::new());
         };
         let limit = u32::try_from(query.limit).unwrap_or(u32::MAX);

@@ -40,8 +40,8 @@ pub const REFS_SEARCH_TOOL_DESCRIPTION: &str = "Searches the code reference libr
 of other projects, each pinned to a commit, split into functions, types, macros and runs of lines. \
 Search by the name of a function, type, macro, register or constant (`xhci_ring_alloc`, \
 `XhcCreateUsbHc`), by words of such names (`create usb`) or by words of the code and its comments. \
-Words are all required; use \"double quotes\" for exact phrases and a trailing `*` for prefixes. \
-The results are short snippets: read the code you use with `refs_read`, and quote its citation, \
+Pieces with all the words come first; when none has them all, those with some of them, the best \
+first. Use \"double quotes\" for exact phrases and a trailing `*` for prefixes. The results are short snippets: read the code you use with `refs_read`, and quote its citation, \
 such as `edk2-xhci@<commit>:MdeModulePkg/Bus/Pci/XhciDxe/Xhci.c:120-180`.";
 
 pub const REFS_READ_TOOL_DESCRIPTION: &str = "Reads lines of a file of the code reference \
@@ -260,22 +260,36 @@ pub fn refs_search(
         .unwrap_or(DEFAULT_REFS_RESULTS)
         .clamp(1, MAX_REFS_RESULTS);
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    let mut hits = Vec::new();
-    for (index, max_class) in indexes {
-        hits.extend(index.search(&CodeQuery {
-            text: query.to_string(),
-            entry: entry.clone(),
-            max_class: *max_class,
-            limit,
-        })?);
-    }
-    // Each index ranks its own hits; the exact names and then the bm25 ranks order them all.
-    hits.sort_by(|a, b| b.exact.cmp(&a.exact).then(a.rank.total_cmp(&b.rank)));
-    hits.truncate(limit);
-    if hits.is_empty() {
-        return Ok(format!("No code for “{query}”."));
-    }
+    let search = |any_word: bool| -> Result<Vec<_>> {
+        let mut hits = Vec::new();
+        for (index, max_class) in indexes {
+            hits.extend(index.search(&CodeQuery {
+                text: query.to_string(),
+                entry: entry.clone(),
+                max_class: *max_class,
+                limit,
+                any_word,
+            })?);
+        }
+        // Each index ranks its own hits; the exact names and then the bm25 ranks order them all.
+        hits.sort_by(|a, b| b.exact.cmp(&a.exact).then(a.rank.total_cmp(&b.rank)));
+        hits.truncate(limit);
+        Ok(hits)
+    };
+    let mut hits = search(false)?;
     let mut output = String::new();
+    // A description of what the code does rarely has all its words in one piece: then the pieces
+    // with some of them, the best first.
+    if hits.is_empty() {
+        hits = search(true)?;
+        if hits.is_empty() {
+            return Ok(format!("No code for “{query}”."));
+        }
+        writeln!(
+            output,
+            "No piece has all the words of “{query}”; these have some of them, the best first."
+        )?;
+    }
     for (number, hit) in (1..).zip(&hits) {
         let piece = match &hit.name {
             Some(name) => format!("{} `{name}`", hit.kind),

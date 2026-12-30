@@ -238,30 +238,37 @@ impl RefsStore {
             })
             .collect();
         cx.background_spawn(async move {
-            let mut hits = Vec::new();
-            for (reader, max_class, root) in searched {
-                let index = reader
-                    .lock()
-                    .map_err(|_| anyhow!("a code index is unavailable"))?;
-                let found = index.search(&CodeQuery {
-                    text: text.clone(),
-                    entry: None,
-                    max_class,
-                    limit,
-                })?;
-                hits.extend(found.into_iter().map(|hit| RefsHit {
-                    file: root.join(SOURCES_DIR).join(&hit.entry).join(&hit.path),
-                    hit,
-                }));
+            // As `refs_search`: all the words first, then any of them.
+            for any_word in [false, true] {
+                let mut hits = Vec::new();
+                for (reader, max_class, root) in &searched {
+                    let index = reader
+                        .lock()
+                        .map_err(|_| anyhow!("a code index is unavailable"))?;
+                    let found = index.search(&CodeQuery {
+                        text: text.clone(),
+                        entry: None,
+                        max_class: *max_class,
+                        limit,
+                        any_word,
+                    })?;
+                    hits.extend(found.into_iter().map(|hit| RefsHit {
+                        file: root.join(SOURCES_DIR).join(&hit.entry).join(&hit.path),
+                        hit,
+                    }));
+                }
+                if !hits.is_empty() {
+                    hits.sort_by(|a, b| {
+                        b.hit
+                            .exact
+                            .cmp(&a.hit.exact)
+                            .then(a.hit.rank.total_cmp(&b.hit.rank))
+                    });
+                    hits.truncate(limit);
+                    return Ok(hits);
+                }
             }
-            hits.sort_by(|a, b| {
-                b.hit
-                    .exact
-                    .cmp(&a.hit.exact)
-                    .then(a.hit.rank.total_cmp(&b.hit.rank))
-            });
-            hits.truncate(limit);
-            Ok(hits)
+            Ok(Vec::new())
         })
     }
 

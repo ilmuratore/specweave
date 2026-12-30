@@ -100,6 +100,7 @@ fn search(index: &CodeIndex, text: &str, max_class: LicenseClass) -> Vec<(String
             entry: None,
             max_class,
             limit: 10,
+            any_word: false,
         })
         .expect("searching")
         .into_iter()
@@ -170,6 +171,7 @@ fn entries_are_indexed_once_and_found_by_name_words_and_text() {
             entry: Some("bsd-xhci".to_string()),
             max_class: copyleft,
             limit: 5,
+            any_word: false,
         })
         .expect("searching")
         .remove(0);
@@ -573,5 +575,30 @@ fn compared_files_are_read_relative_to_the_project() {
     assert!(tools::read_compared_files(&[], Some(directory.path())).is_err());
     assert!(
         tools::read_compared_files(&["missing.c".to_string()], Some(directory.path())).is_err()
+    );
+}
+
+#[test]
+fn a_description_finds_the_pieces_with_some_of_its_words() {
+    let library = mixed_library();
+    let index = CodeIndex::open_in_memory().expect("index");
+    update(&index, &library.load());
+    let indexes = [(&index, LicenseClass::Permissive)];
+    // No piece has all these words; the one with most of them comes first.
+    let listing = tools::refs_search(
+        &indexes,
+        "allocate command ring of controller shadow stack",
+        None,
+        None,
+    )
+    .expect("searching");
+    assert!(
+        listing.starts_with("No piece has all the words of “allocate command ring of controller shadow stack”; these have some of them, the best first.\n1. "),
+        "{listing}"
+    );
+    assert!(listing.contains("function `xhci_ring_alloc`"), "{listing}");
+    assert_eq!(
+        tools::refs_search(&indexes, "nothing matches here", None, None).expect("searching"),
+        "No code for “nothing matches here”."
     );
 }

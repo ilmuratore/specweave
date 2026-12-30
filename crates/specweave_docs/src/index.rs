@@ -761,7 +761,7 @@ const STOP_WORDS: &[&str] = &[
 
 /// Like [`fts_query`], but any term may match and plain words that say nothing about the
 /// subject are left out: for questions, ranked by how well paragraphs match.
-fn fts_any_query(input: &str) -> Option<String> {
+pub(crate) fn fts_any_query(input: &str) -> Option<String> {
     let terms: Vec<String> = fts_terms(input)
         .into_iter()
         .filter(|(_, word)| {
