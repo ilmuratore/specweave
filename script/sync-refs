@@ -2,8 +2,12 @@
 """Downloads the entries of a code reference library.
 
 Each valid entry of the library's catalog.json (kind "code") is fetched into
-sources/<id>, with only its paths and the license files at the root of the
-project (sparse checkout), and left detached at the commit of the catalog.
+sources/<id> with a partial clone and a sparse checkout in cone mode: the
+folders of its paths (for a file, the folder it is in), the files at the root
+of the project, where its license is, and nothing else; the copy is left
+detached at the commit of the catalog. With a sparse index, git never lists
+the files outside those folders, so a project with names that Windows cannot
+hold (such as names with ':') still downloads.
 
 A copy with local changes is never touched. A copy whose entry has left the
 catalog is removed, but only if this script made it. With --check nothing is
@@ -19,10 +23,13 @@ On Windows: python script\\sync-refs LIBRARY [--check]
 
 import argparse
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import time
 from pathlib import Path, PurePosixPath
 
 SCHEMA = 1
@@ -31,7 +38,10 @@ SOURCES = "sources"
 MARKER = "specweave-refs.json"
 ID = re.compile(r"[a-z0-9_-][a-z0-9._-]*")
 COMMIT = re.compile(r"[0-9a-f]{40}")
-LICENSE_PATTERNS = ["/LICENSE*", "/LICENCE*", "/COPYING*", "/NOTICE*", "/LICENSES/"]
+# Folders of license texts at the root of a project, downloaded with every entry when present.
+LICENSE_FOLDERS = ["LICENSES"]
+# Tries of a fetch: servers and networks fail now and then.
+FETCH_TRIES = 3
 
 
 class SyncError(Exception):
@@ -110,8 +120,52 @@ def head(directory):
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-def patterns_of(entry):
-    return [f"/{path.strip('/')}" for path in entry["paths"]] + LICENSE_PATTERNS
+def remove_tree(directory):
+    """Removes a copy; git leaves its object files read-only, which Windows does not delete."""
+
+    def make_writable(function, path, _):
+        os.chmod(path, stat.S_IWRITE)
+        function(path)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(directory, onexc=make_writable)
+    else:
+        shutil.rmtree(directory, onerror=make_writable)
+
+
+def cone_folders(directory, entry):
+    """The folders of the sparse checkout: each path that is a folder at the commit, and the
+    folder of each path that is a file, plus the license folders of the project."""
+    folders = []
+    for path in [path.strip("/") for path in entry["paths"]] + LICENSE_FOLDERS:
+        listing = git(directory, "ls-tree", entry["commit"], "--", path).stdout.split()
+        if len(listing) >= 2 and listing[1] == "tree":
+            folder = path
+        elif path in LICENSE_FOLDERS:
+            continue
+        else:
+            folder = str(PurePosixPath(path).parent)
+        if folder not in (".", "") and folder not in folders:
+            folders.append(folder)
+    return folders
+
+
+def fetch(directory, commit):
+    """Fetches `commit` alone; a partial clone downloads only the files that are checked out,
+    but not every server allows it."""
+    last = None
+    for attempt in range(FETCH_TRIES):
+        if attempt:
+            time.sleep(5 * attempt)
+        for filtered in (True, False):
+            arguments = ["fetch", "-q", "--depth", "1"]
+            if filtered:
+                arguments.append("--filter=blob:none")
+            result = git(directory, *arguments, "origin", commit, check=False)
+            if result.returncode == 0:
+                return
+            last = result.stderr.strip()
+    raise SyncError(f"git fetch of {commit}: {last}")
 
 
 def state(root, entry):
@@ -137,10 +191,13 @@ def sync_entry(root, entry):
     fresh = not directory.exists()
     try:
         return update_copy(directory, entry, fresh)
-    except SyncError:
+    except SyncError as error:
         # A first download that fails leaves nothing behind, so the next run starts again.
         if fresh and directory.exists():
-            shutil.rmtree(directory)
+            try:
+                remove_tree(directory)
+            except OSError as removal:
+                raise SyncError(f"{error}; removing the partial copy failed too: {removal}")
         raise
 
 
@@ -155,20 +212,14 @@ def update_copy(directory, entry, fresh):
         git(directory, "init", "-q")
         git(directory, "remote", "add", "origin", entry["url"])
     git(directory, "remote", "set-url", "origin", entry["url"])
-    git(directory, "config", "core.sparseCheckout", "true")
-    git(directory, "config", "core.sparseCheckoutCone", "false")
-    info = directory / ".git" / "info"
-    info.mkdir(exist_ok=True)
-    (info / "sparse-checkout").write_text("\n".join(patterns_of(entry)) + "\n", encoding="utf-8")
 
-    if head(directory) != entry["commit"]:
-        fetch = ["fetch", "-q", "--depth", "1", "origin", entry["commit"]]
-        # A partial clone downloads only the files of the paths; not every server allows it.
-        if git(directory, *fetch[:1], "--filter=blob:none", *fetch[1:], check=False).returncode != 0:
-            git(directory, *fetch)
+    moving = head(directory) != entry["commit"]
+    if moving:
+        fetch(directory, entry["commit"])
+    # Cone mode with a sparse index: also for copies made before, which this turns into it.
+    git(directory, "sparse-checkout", "set", "--cone", "--sparse-index", *cone_folders(directory, entry))
+    if moving:
         git(directory, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach", entry["commit"])
-    else:
-        git(directory, "sparse-checkout", "reapply")
 
     if head(directory) != entry["commit"]:
         raise SyncError(f"{directory} is not at {entry['commit']} after the checkout")
@@ -194,8 +245,11 @@ def remove_stale(root, ids):
         elif is_dirty(directory):
             errors.append(f"{directory.name}: not in the catalog, but it has local changes: left as it is")
         else:
-            shutil.rmtree(directory)
-            messages.append(f"{directory.name}: not in the catalog, removed")
+            try:
+                remove_tree(directory)
+                messages.append(f"{directory.name}: not in the catalog, removed")
+            except OSError as error:
+                errors.append(f"{directory.name}: not in the catalog, but removing it failed: {error}")
     return messages, errors
 
 
