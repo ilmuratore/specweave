@@ -78,7 +78,7 @@ const MIGRATIONS: &[&str] = &[r#"
 "#];
 
 /// Raised when the pieces or the files indexed change, so that every entry is indexed again.
-const INDEXER_VERSION: u32 = 1;
+const INDEXER_VERSION: u32 = 2;
 /// Files past this size are not indexed: they are generated tables or data, not code to read.
 const MAX_FILE_BYTES: u64 = 1 << 20;
 const SNIPPET_TOKENS: i32 = 24;

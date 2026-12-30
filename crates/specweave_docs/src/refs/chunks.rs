@@ -1,6 +1,7 @@
 //! Splits a source file into the pieces that the code index searches: functions, types, macros
-//! and declarations for C and Rust, found with tree-sitter, and runs of lines for the rest of the
-//! file and for other languages. Every line of the file with text belongs to exactly one piece.
+//! and declarations for C and Rust, found with tree-sitter; labels and macros for assembly; and
+//! runs of lines for the rest of the file and for other languages. Every line of the file with
+//! text belongs to exactly one piece.
 
 use tree_sitter::{Node, Parser};
 
@@ -11,6 +12,8 @@ const MAX_RUN_LINES: u32 = 60;
 pub enum Language {
     C,
     Rust,
+    /// GNU, NASM or MASM assembly.
+    Asm,
     Other,
 }
 
@@ -20,6 +23,9 @@ impl Language {
         match extension {
             Some("c" | "h") => Language::C,
             Some("rs") => Language::Rust,
+            Some("s" | "S" | "asm") => Language::Asm,
+            // Such as `spinup.asm_uefi_x86_64`, assembly built for one target.
+            Some(extension) if extension.starts_with("asm_") => Language::Asm,
             _ => Language::Other,
         }
     }
@@ -28,6 +34,7 @@ impl Language {
         match self {
             Language::C => "c",
             Language::Rust => "rust",
+            Language::Asm => "asm",
             Language::Other => "other",
         }
     }
@@ -48,6 +55,7 @@ pub fn chunks(language: Language, text: &str) -> Vec<Chunk> {
     let mut items = match language {
         Language::C => parse(text, tree_sitter_c::LANGUAGE.into(), c_item, C_CONTAINERS),
         Language::Rust => parse(text, tree_sitter_rust::LANGUAGE.into(), rust_item, &[]),
+        Language::Asm => asm_items(text),
         Language::Other => Vec::new(),
     };
     items.sort_by_key(|chunk| chunk.start_line);
@@ -294,6 +302,130 @@ fn rust_item(node: Node, source: &[u8], prefix: &str) -> Item {
         }
         _ => Item::Other,
     }
+}
+
+/// The pieces of an assembly file: each global label or macro with the lines up to the next one,
+/// and the comments right before it. Local labels (`.L…` in GNU syntax, `.…` in NASM, numeric)
+/// stay inside the piece they are in.
+fn asm_items(text: &str) -> Vec<Chunk> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut starts: Vec<(usize, &'static str, String)> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if let Some((kind, name)) = asm_symbol(line) {
+            starts.push((index, kind, name));
+        }
+    }
+    let mut items = Vec::new();
+    for (position, (index, kind, name)) in starts.iter().enumerate() {
+        // The comments and declarations right before the symbol belong to it.
+        let floor = if position == 0 {
+            0
+        } else {
+            starts[position - 1].0 + 1
+        };
+        let mut first = *index;
+        while first > floor
+            && (is_asm_comment(lines[first - 1]) || is_asm_declaration(lines[first - 1]))
+        {
+            first -= 1;
+        }
+        let next = starts
+            .get(position + 1)
+            .map_or(lines.len(), |(next, _, _)| *next);
+        let mut last = next.saturating_sub(1).max(*index);
+        // Comments and declarations of the next symbol, and blank lines, are not part of this one.
+        while last > *index
+            && (lines[last].trim().is_empty()
+                || is_asm_comment(lines[last])
+                || is_asm_declaration(lines[last]))
+        {
+            last -= 1;
+        }
+        items.push(Chunk {
+            kind,
+            name: Some(name.clone()),
+            start_line: line_of(first),
+            end_line: line_of(last),
+        });
+    }
+    items
+}
+
+/// The macro or global label that `line` starts, if any.
+fn asm_symbol(line: &str) -> Option<(&'static str, String)> {
+    let code = line
+        .split([';', '#'])
+        .next()
+        .unwrap_or_default()
+        .split("//")
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let mut words = code.split_whitespace();
+    let first = words.next()?;
+    match first.to_ascii_lowercase().as_str() {
+        ".macro" | "%macro" | "%imacro" => {
+            return words
+                .next()
+                .map(|name| ("macro", name.trim_end_matches(',').to_string()));
+        }
+        _ => {}
+    }
+    // MASM: `name PROC` and `name MACRO`.
+    if let Some(second) = words.next() {
+        match second.to_ascii_lowercase().as_str() {
+            "proc" if is_asm_name(first) => return Some(("label", first.to_string())),
+            "macro" if is_asm_name(first) => return Some(("macro", first.to_string())),
+            _ => {}
+        }
+    }
+    let label = code.split_once(':')?.0.trim();
+    let local = label.starts_with('.') || label.starts_with("@@");
+    (is_asm_name(label) && !local).then(|| ("label", label.to_string()))
+}
+
+fn is_asm_name(name: &str) -> bool {
+    name.chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_' || first == '.')
+        && name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '$' | '@' | '?')
+        })
+}
+
+/// A declaration that goes with the symbol after it: visibility, type or alignment.
+fn is_asm_declaration(line: &str) -> bool {
+    let directive = line
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(
+        directive.as_str(),
+        ".globl"
+            | ".global"
+            | "global"
+            | ".type"
+            | ".hidden"
+            | ".weak"
+            | ".align"
+            | ".p2align"
+            | ".balign"
+            | "align"
+            | "public"
+    )
+}
+
+fn is_asm_comment(line: &str) -> bool {
+    let line = line.trim_start();
+    !line.is_empty()
+        && (line.starts_with(';')
+            || line.starts_with('#')
+                && !line.starts_with("#include")
+                && !line.starts_with("#define")
+            || line.starts_with("//")
+            || line.starts_with("/*")
+            || line.starts_with('*'))
 }
 
 fn field_text(node: Node, field: &str, source: &[u8]) -> Option<String> {
