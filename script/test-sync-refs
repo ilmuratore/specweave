@@ -38,6 +38,8 @@ class SyncRefsTest(unittest.TestCase):
         self.write_project("drivers/bus/core.c", "int core;\n")
         self.write_project("drivers/net/eth.c", "int eth;\n")
         self.write_project("README", "readme\n")
+        # A name that Windows cannot hold, outside the paths of the entries.
+        self.write_project("tests/fuzz/id:000,src:1", "fuzz\n")
         self.first = self.commit("first")
         self.write_project("drivers/bus/core.c", "int core = 2;\n")
         self.second = self.commit("second")
@@ -82,7 +84,7 @@ class SyncRefsTest(unittest.TestCase):
     def copy(self, id="bus"):
         return self.library / "sources" / id
 
-    def test_downloads_only_the_paths_and_the_license_at_the_commit(self):
+    def test_downloads_the_folders_of_the_paths_and_the_root_at_the_commit(self):
         self.catalog(self.entry())
         code, output = self.sync()
         self.assertEqual(code, 0, output)
@@ -90,9 +92,28 @@ class SyncRefsTest(unittest.TestCase):
         copy = self.copy()
         self.assertEqual(git(copy, "rev-parse", "HEAD"), self.first)
         self.assertEqual((copy / "drivers/bus/core.c").read_text(), "int core;\n")
+        # Cone mode: the folders of the paths, and the files at the root (the license).
         self.assertTrue((copy / "LICENSE").is_file())
+        self.assertTrue((copy / "README").is_file())
         self.assertFalse((copy / "drivers/net").exists())
-        self.assertFalse((copy / "README").exists())
+        self.assertFalse((copy / "tests").exists())
+
+    def test_files_outside_the_paths_never_enter_the_index(self):
+        """With a sparse index, a folder outside the paths stays one entry: git never checks the
+        names inside it, which on Windows would stop the checkout."""
+        self.catalog(self.entry())
+        self.assertEqual(self.sync()[0], 0)
+        index = git(self.copy(), "ls-files", "--sparse").splitlines()
+        self.assertIn("tests/", index)
+        self.assertIn("drivers/net/", index)
+        self.assertFalse(any(":" in line for line in index), index)
+
+    def test_a_path_that_is_a_file_brings_its_folder(self):
+        self.catalog(self.entry(paths=["drivers/bus/core.c"]))
+        code, output = self.sync()
+        self.assertEqual(code, 0, output)
+        self.assertTrue((self.copy() / "drivers/bus/core.c").is_file())
+        self.assertFalse((self.copy() / "drivers/net").exists())
 
         code, output = self.sync("--check")
         self.assertEqual(code, 0, output)
