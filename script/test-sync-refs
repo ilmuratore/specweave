@@ -130,6 +130,8 @@ class SyncRefsTest(unittest.TestCase):
         (copy / ".git" / "specweave-refs.json").write_text(json.dumps(
             {"id": "bus", "url": self.project.as_uri(), "commit": self.first, "paths": ["drivers/bus"]}))
         self.assertTrue((copy / "drivers/net/eth.c").is_file())
+        # A lock left by a git command that failed in it does not stop the conversion.
+        (copy / ".git" / "index.lock").write_text("")
         code, output = self.sync("--check")
         self.assertEqual(code, 1, output)
         self.assertIn("made by an older sync-refs", output)

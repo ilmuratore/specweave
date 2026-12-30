@@ -220,10 +220,11 @@ def state(root, entry):
     marker = marker_of(directory)
     if marker is None:
         return "not made by sync-refs"
-    if is_dirty(directory, entry["paths"]):
-        return "local changes"
+    # Before anything that reads the index, which in such a copy can be sparse.
     if old_layout(directory):
         return "made by an older sync-refs: run it to update the copy"
+    if is_dirty(directory, entry["paths"]):
+        return "local changes"
     actual = head(directory)
     if actual != entry["commit"]:
         return f"at commit {actual}, the catalog says {entry['commit']}"
@@ -247,11 +248,35 @@ def sync_entry(root, entry):
         raise
 
 
+def clear_old_layout(directory):
+    """Empties a copy made with a sparse checkout, keeping its .git with the objects already
+    downloaded. Its index is dropped rather than read: reading a sparse index expands it to every
+    file of the commit, and on Windows that fails on names it cannot hold."""
+    git_dir = directory / ".git"
+    for name in ("index", "index.lock"):
+        (git_dir / name).unlink(missing_ok=True)
+    for child in directory.iterdir():
+        if child.name == ".git":
+            continue
+        if child.is_dir() and not child.is_symlink():
+            remove_tree(child)
+        else:
+            os.chmod(child, stat.S_IWRITE)
+            child.unlink()
+
+
 def update_copy(directory, entry, fresh):
     if not fresh:
         if marker_of(directory) is None:
             raise SyncError(f"{directory} was not made by sync-refs: left as it is")
-        if is_dirty(directory, entry["paths"]):
+        if old_layout(directory):
+            # A copy of an older version of this script holds whole folders, and checking it
+            # for changes could expand its index; it is rebuilt from the objects it has.
+            try:
+                clear_old_layout(directory)
+            except OSError as error:
+                raise SyncError(f"{directory}: emptying the copy made by an older sync-refs failed: {error}")
+        elif is_dirty(directory, entry["paths"]):
             raise SyncError(f"{directory} has local changes: left as it is")
     else:
         directory.mkdir(parents=True)
@@ -340,7 +365,10 @@ def main():
             failed = True
             continue
         if args.check:
-            result = state(root, entry)
+            try:
+                result = state(root, entry)
+            except SyncError as error:
+                result = f"error: {error}"
             print(f"{entry['id']}: {result}")
             failed |= result != "ok"
             continue
