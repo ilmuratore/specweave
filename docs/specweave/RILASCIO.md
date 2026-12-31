@@ -63,7 +63,9 @@ Procedura aggiornata con la 0.1.1, che aggiunge i pacchetti Linux.
    - `specweave_<versione>-1_amd64.deb`;
    - `specweave-<versione>-1.x86_64.rpm`;
    - `specweave-remote-server-linux-x86_64.gz`.
-   In alternativa lo stesso script gira in locale, con Docker (anche in WSL), e i file si allegano a mano.
+   In alternativa lo stesso script gira in locale, con Docker (anche in WSL), e i file si allegano a mano. Se il workflow resta in coda senza runner, va annullato prima di allegare i file a mano, perché li sovrascriverebbe.
+
+   **Con Docker Desktop su Windows** (usato per la 0.2.0): lo script è bash, ma gli stessi passi girano da PowerShell in un container `ubuntu:20.04` che clona il tag dentro un volume Docker, così non si passa dal disco di Windows (lento, e con fine riga CRLF). Le variabili sono `CARGO_TARGET_DIR`, `CARGO_HOME` e `RUSTUP_HOME` nel volume; i file finiscono in `target/release/` e `target/` del volume e si copiano fuori con un secondo container. Docker Desktop usa il backend WSL 2, quindi la memoria si imposta in `%USERPROFILE%\.wslconfig` (`[wsl2]`, `memory=48GB` su un PC con 64 GB) e si applica con `wsl --shutdown`; con la metà della RAM predefinita e tutti i core, la compilazione ha bloccato la macchina virtuale senza errori. Con 48 GB e `CARGO_BUILD_JOBS=8` richiede circa un quarto d'ora.
 4. **Installer Windows.** Scaricare dalla bozza `specweave-remote-server-linux-x86_64.gz`, poi `script/bundle-windows.ps1 -LinuxRemoteServer <file>`, così l'installer contiene il server per SSH e WSL verso Linux. Allegare `SpecWeave-x86_64.exe`.
 5. **Pubblicazione.** Controllare che i cinque file ci siano, con questi nomi esatti, e pubblicare la release, non come pre-release.
 
