@@ -46,15 +46,47 @@ SpecWeave è un ambiente di sviluppo locale: un editor di codice completo (Git, 
 
 ```mermaid
 flowchart LR
-    L["📚 Biblioteca<br/>PDF · documenti del progetto · skills"] --> I["🗂️ Indice<br/>parole + significato"]
-    G["🧠 Modelli locali<br/>scheda video, Vulkan"] --> I
-    R["💻 Biblioteche di codice<br/>sorgenti a un commit · licenze"] --> CI["🗂️ Indice del codice<br/>funzioni · tipi · macro"]
-    I --> M["🔌 specweave-docs<br/>server MCP"]
+    subgraph SRC["Le tue fonti"]
+        direction TB
+        L["📚 <b>Documentazione</b><br/>PDF · documenti del progetto · skills"]
+        R["💻 <b>Codice di riferimento</b><br/>altri progetti a un commit"]
+    end
+
+    subgraph SW["SpecWeave"]
+        direction TB
+        I["🗂️ <b>Indice dei documenti</b><br/>parole + significato<br/>modelli locali su GPU"]
+        CI["🧩 <b>Indice del codice</b><br/>funzioni · tipi · macro"]
+        M(["🔌 <b>specweave-docs</b><br/>server MCP"])
+        P["📄 <b>project.md</b><br/>ruoli · biblioteche · plugin"]
+    end
+
+    subgraph AG["Agenti AI · ⇄ Invia a…"]
+        direction TB
+        C["🤖 <b>Claude Agent</b>"]
+        X["🤖 <b>Codex</b>"]
+    end
+
+    L --> I
+    R --> CI
+    I --> M
     CI --> M
-    P["📄 project.md<br/>ruoli · biblioteche · plugin"] -. "cosa legge ogni ruolo" .-> M
-    M --> C["Claude Agent"]
-    M --> X["Codex"]
-    C <-- "Invia a…" --> X
+    P -. "chi legge cosa" .-> M
+    M --> C
+    M --> X
+
+    classDef src fill:#e3f2f7,stroke:#2b8fb3,stroke-width:2px,color:#0d3b4a
+    classDef core fill:#eef0fd,stroke:#3d4fc4,stroke-width:2px,color:#1b2466
+    classDef hub fill:#3d4fc4,stroke:#2a389a,stroke-width:2px,color:#ffffff
+    classDef rule fill:#fff7e0,stroke:#d4a017,stroke-width:2px,color:#5a4300
+    classDef agent fill:#e2f6f3,stroke:#1ab0a3,stroke-width:2px,color:#0b4740
+    class L,R src
+    class I,CI core
+    class M hub
+    class P rule
+    class C,X agent
+    style SRC fill:transparent,stroke:#2b8fb3,stroke-dasharray:4 4,color:#2b8fb3
+    style SW fill:transparent,stroke:#3d4fc4,stroke-dasharray:4 4,color:#3d4fc4
+    style AG fill:transparent,stroke:#1ab0a3,stroke-dasharray:4 4,color:#1ab0a3
 ```
 
 ## Avvio rapido

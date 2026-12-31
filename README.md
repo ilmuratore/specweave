@@ -46,15 +46,47 @@ It was born to develop the Torven operating system, and it works for any project
 
 ```mermaid
 flowchart LR
-    L["📚 Library<br/>PDFs · project docs · skills"] --> I["🗂️ Index<br/>words + meaning"]
-    G["🧠 Local models<br/>GPU, Vulkan"] --> I
-    R["💻 Code libraries<br/>sources at a commit · licenses"] --> CI["🗂️ Code index<br/>functions · types · macros"]
-    I --> M["🔌 specweave-docs<br/>MCP server"]
+    subgraph SRC["Your sources"]
+        direction TB
+        L["📚 <b>Documentation</b><br/>PDFs · project docs · skills"]
+        R["💻 <b>Reference code</b><br/>other projects at a commit"]
+    end
+
+    subgraph SW["SpecWeave"]
+        direction TB
+        I["🗂️ <b>Docs index</b><br/>words + meaning<br/>local GPU models"]
+        CI["🧩 <b>Code index</b><br/>functions · types · macros"]
+        M(["🔌 <b>specweave-docs</b><br/>MCP server"])
+        P["📄 <b>project.md</b><br/>roles · libraries · plugins"]
+    end
+
+    subgraph AG["AI agents · ⇄ Send to…"]
+        direction TB
+        C["🤖 <b>Claude Agent</b>"]
+        X["🤖 <b>Codex</b>"]
+    end
+
+    L --> I
+    R --> CI
+    I --> M
     CI --> M
-    P["📄 project.md<br/>roles · libraries · plugins"] -. "what each role may read" .-> M
-    M --> C["Claude Agent"]
-    M --> X["Codex"]
-    C <-- "Send to agent" --> X
+    P -. "who reads what" .-> M
+    M --> C
+    M --> X
+
+    classDef src fill:#e3f2f7,stroke:#2b8fb3,stroke-width:2px,color:#0d3b4a
+    classDef core fill:#eef0fd,stroke:#3d4fc4,stroke-width:2px,color:#1b2466
+    classDef hub fill:#3d4fc4,stroke:#2a389a,stroke-width:2px,color:#ffffff
+    classDef rule fill:#fff7e0,stroke:#d4a017,stroke-width:2px,color:#5a4300
+    classDef agent fill:#e2f6f3,stroke:#1ab0a3,stroke-width:2px,color:#0b4740
+    class L,R src
+    class I,CI core
+    class M hub
+    class P rule
+    class C,X agent
+    style SRC fill:transparent,stroke:#2b8fb3,stroke-dasharray:4 4,color:#2b8fb3
+    style SW fill:transparent,stroke:#3d4fc4,stroke-dasharray:4 4,color:#3d4fc4
+    style AG fill:transparent,stroke:#1ab0a3,stroke-dasharray:4 4,color:#1ab0a3
 ```
 
 ## Quick start
