@@ -24,7 +24,7 @@
 
 ---
 
-SpecWeave is a local development environment: a full code editor (Git, terminal, language servers) with a **library of technical documentation** and the **Claude Agent** and **Codex** AI agents side by side. Point it at your manuals and specifications, and the agents answer with the exact paragraphs, whole tables and citations, so you can check every value they give you.
+SpecWeave is a local development environment: a full code editor (Git, terminal, language servers) with a **library of technical documentation**, **libraries of reference code** and the **Claude Agent** and **Codex** AI agents side by side. Point it at your manuals and specifications, and the agents answer with the exact paragraphs, whole tables and citations, so you can check every value they give you; point it at other projects' sources, and they show how real implementations solve the same problem, with each role reading only the code its license allows.
 
 It was born to develop the Torven operating system, and it works for any project that has documents to follow.
 
@@ -35,8 +35,10 @@ It was born to develop the Torven operating system, and it works for any project
 | 📚 **Documentation library** | Index your PDFs and your project's Markdown documentation. Full-text search with filters, a built-in PDF reader and citations in one click. |
 | 🔎 **Agents that cite the manuals** | The `specweave-docs` server gives the agents `docs_extract`, `docs_search` and `docs_read_page`: paragraphs copied 1:1 from the documents, with tables and citations. |
 | 🧠 **Local AI on your GPU** | Search by meaning, also across languages, and a local reranker (llama.cpp with Vulkan, Qwen3 models). It never writes text: it only finds and orders paragraphs. |
-| 🤝 **Roles and hand-offs** | `.specweave/project.md` gives each agent a role, a model and a reasoning level. One button hands a response to the other agent's conversation. |
-| 🧩 **Skills per role** | Skills from the library are installed in the folder each agent reads, only for the roles they are meant for. |
+| 💻 **Reference code** | Sources of other projects pinned to a commit, with their SPDX license, split into functions, types and macros (C, Rust, assembly). The agents get `refs_search`, `refs_read` and `refs_compare`, with citations like `id@commit:path:lines`. |
+| 🤝 **Roles and hand-offs** | `.specweave/project.md` gives each agent a role, a model, a reasoning level and the libraries it may read, copyleft code only by explicit choice. One button hands a response to the other agent's conversation. |
+| 🧪 **Clean room** | The analyst reads copyleft code and writes a specification; the implementer works from it and permissive code only; `refs_compare` checks the result against the references without showing their text. |
+| 🧩 **Skills and plugins** | Skills from the library are installed in the folder each agent reads, only for the roles they are meant for. Plugins add skills, tasks, MCP servers and code libraries for a project, without changing SpecWeave. |
 | 🌍 **Translation next to the original** | English, German, French, Spanish or Italian, with registers, values and normative words left untouched. |
 | 🔄 **Automatic updates** | New versions arrive from the GitHub releases of SpecWeave. No telemetry. |
 
@@ -44,12 +46,47 @@ It was born to develop the Torven operating system, and it works for any project
 
 ```mermaid
 flowchart LR
-    L["📚 Library<br/>PDFs · project docs · skills"] --> I["🗂️ Index<br/>words + meaning"]
-    G["🧠 Local models<br/>GPU, Vulkan"] --> I
-    I --> M["🔌 specweave-docs<br/>MCP server"]
-    M --> C["Claude Agent"]
-    M --> X["Codex"]
-    C <-- "Send to agent" --> X
+    subgraph SRC["Your sources"]
+        direction TB
+        L["📚 <b>Documentation</b><br/>PDFs · project docs · skills"]
+        R["💻 <b>Reference code</b><br/>other projects at a commit"]
+    end
+
+    subgraph SW["SpecWeave"]
+        direction TB
+        I["🗂️ <b>Docs index</b><br/>words + meaning<br/>local GPU models"]
+        CI["🧩 <b>Code index</b><br/>functions · types · macros"]
+        M(["🔌 <b>specweave-docs</b><br/>MCP server"])
+        P["📄 <b>project.md</b><br/>roles · libraries · plugins"]
+    end
+
+    subgraph AG["AI agents · ⇄ Send to…"]
+        direction TB
+        C["🤖 <b>Claude Agent</b>"]
+        X["🤖 <b>Codex</b>"]
+    end
+
+    L --> I
+    R --> CI
+    I --> M
+    CI --> M
+    P -. "who reads what" .-> M
+    M --> C
+    M --> X
+
+    classDef src fill:#e3f2f7,stroke:#2b8fb3,stroke-width:2px,color:#0d3b4a
+    classDef core fill:#eef0fd,stroke:#3d4fc4,stroke-width:2px,color:#1b2466
+    classDef hub fill:#3d4fc4,stroke:#2a389a,stroke-width:2px,color:#ffffff
+    classDef rule fill:#fff7e0,stroke:#d4a017,stroke-width:2px,color:#5a4300
+    classDef agent fill:#e2f6f3,stroke:#1ab0a3,stroke-width:2px,color:#0b4740
+    class L,R src
+    class I,CI core
+    class M hub
+    class P rule
+    class C,X agent
+    style SRC fill:transparent,stroke:#2b8fb3,stroke-dasharray:4 4,color:#2b8fb3
+    style SW fill:transparent,stroke:#3d4fc4,stroke-dasharray:4 4,color:#3d4fc4
+    style AG fill:transparent,stroke:#1ab0a3,stroke-dasharray:4 4,color:#1ab0a3
 ```
 
 ## Quick start
@@ -62,6 +99,7 @@ flowchart LR
 2. **Choose your library** — open the Docs panel and pick the folder with your `catalog.json` and PDFs ([format](docs/guida/en.md#4-the-library)). Indexing starts by itself.
 3. **Add the local models** (optional) — run `docs: download models` (about 1.3 GB) for search by meaning and the reranker.
 4. **Ask an agent** — open Claude Agent or Codex, sign in, and ask: the answers quote the library.
+5. **Add reference code** (optional) — download a code library with `script/sync-refs <folder>` and add it with `docs: add code library`; give it to the roles in `.specweave/project.md` ([how](docs/guida/en.md#10-reference-code)).
 
 Everything else is in the [user guide](docs/guida/en.md).
 
